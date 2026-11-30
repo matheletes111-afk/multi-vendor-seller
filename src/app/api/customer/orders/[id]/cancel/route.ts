@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma"
 import { UserRole } from "@prisma/client"
 import { releaseServiceSlotsForOrderItems } from "@/lib/release-service-slot"
 import { ORDER_CANCEL_BLOCKED_DELIVERED } from "@/lib/order-cancel-guard"
+import { notifyCustomerOrderCancelled } from "@/lib/notifications"
 
 /** POST /api/customer/orders/[id]/cancel — cancel own order if all items are still PENDING. */
 export async function POST(
@@ -38,6 +39,10 @@ export async function POST(
   }
 
   await prisma.$transaction(async (tx) => {
+    await tx.order.update({
+      where: { id: order.id },
+      data: { status: "CANCELLED" },
+    })
     await tx.orderItem.updateMany({
       where: { orderId: order.id },
       data: { itemStatus: "CANCELLED" },
@@ -62,6 +67,8 @@ export async function POST(
       order.items.map((i) => i.id)
     )
   })
+
+  await notifyCustomerOrderCancelled(order.id)
 
   return NextResponse.json({ success: true })
 }

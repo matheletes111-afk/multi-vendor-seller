@@ -4,6 +4,14 @@ import { verifyFlotWebhookBasicAuth } from "@/lib/flot"
 import { activateOrQueuePurchase } from "@/lib/subscriptions"
 import { creditHotelSellerForBooking } from "@/lib/hotel-ledger"
 import { PlanType } from "@prisma/client"
+import {
+  notifyFoodOrderConfirmed,
+  notifyHotelBookingConfirmed,
+  notifyPaymentFailed,
+  notifyProductServiceOrderConfirmed,
+  notifySellerAdEvent,
+  notifySubscriptionPaymentFailed,
+} from "@/lib/notifications"
 
 export const dynamic = "force-dynamic"
 
@@ -61,8 +69,8 @@ export async function POST(request: NextRequest) {
 
     if (ad) {
       if (status === "completed") {
-        await prisma.sellerAd.update({
-          where: { id: ad.id },
+        const transitioned = await prisma.sellerAd.updateMany({
+          where: { id: ad.id, paymentStatus: { not: "COMPLETED" } },
           data: {
             paymentStatus: "COMPLETED",
             paymentMethod: "FLOAT",
@@ -70,16 +78,22 @@ export async function POST(request: NextRequest) {
             paidAt: ad.paidAt || new Date(),
           },
         })
+        if (transitioned.count > 0) {
+          await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_COMPLETED" })
+        }
         console.log(`[Flot Webhook] SellerAd ${ad.id} marked COMPLETED`)
       } else if (status === "failed") {
         if (ad.paymentStatus !== "COMPLETED") {
-          await prisma.sellerAd.update({
-            where: { id: ad.id },
+          const transitionedFail = await prisma.sellerAd.updateMany({
+            where: { id: ad.id, paymentStatus: "PENDING" },
             data: {
               paymentStatus: "FAILED",
               flotRequestId: flotRequestId || ad.flotRequestId,
             },
           })
+          if (transitionedFail.count > 0) {
+            await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_FAILED" })
+          }
           console.log(`[Flot Webhook] SellerAd ${ad.id} marked FAILED`)
         }
       }
@@ -120,10 +134,13 @@ export async function POST(request: NextRequest) {
         })
         console.log(`[Flot Webhook] SubscriptionPurchase ${purchase.id} activated/queued via Float`)
       } else if (status === "failed") {
-        await prisma.subscriptionPurchase.update({
-          where: { id: purchase.id },
+        const transitionedFail = await prisma.subscriptionPurchase.updateMany({
+          where: { id: purchase.id, status: "PENDING_PAYMENT" },
           data: { status: "FAILED" },
         })
+        if (transitionedFail.count > 0) {
+          await notifySubscriptionPaymentFailed(purchase.id)
+        }
         console.log(`[Flot Webhook] SubscriptionPurchase ${purchase.id} marked FAILED (active subscription untouched)`)
       }
       return NextResponse.json({ success: true, type: "subscription_purchase" })
@@ -206,79 +223,103 @@ export async function POST(request: NextRequest) {
 
     if (productOrder) {
       if (status === "completed") {
-        await prisma.order.update({
-          where: { id: productOrder.id },
+        const transitioned = await prisma.order.updateMany({
+          where: { id: productOrder.id, paymentStatus: { not: "COMPLETED" } },
           data: {
             paymentStatus: "COMPLETED",
             paymentMethod: "FLOAT",
             status: productOrder.status === "PENDING" ? "CONFIRMED" : productOrder.status,
             flotOrderId: orderId,
-            flotRequestId: flotRequestId || productOrder.flotRequestId,
+            flotRequestId:
+              flotRequestId ||
+              (productOrder.flotRequestId?.startsWith("FAIL:") ? null : productOrder.flotRequestId),
             paidAt: productOrder.paidAt || new Date(),
           },
         })
 
-        await prisma.orderItem.updateMany({
-          where: { orderId: productOrder.id, itemStatus: "PENDING" },
-          data: { itemStatus: "CONFIRMED", settlementStatus: "ESCROW_HELD" },
-        })
-        await prisma.orderItem.updateMany({
-          where: { orderId: productOrder.id, settlementStatus: "PENDING" },
-          data: { settlementStatus: "ESCROW_HELD" },
-        })
+        if (transitioned.count > 0) {
+          await prisma.orderItem.updateMany({
+            where: { orderId: productOrder.id, itemStatus: "PENDING" },
+            data: { itemStatus: "CONFIRMED", settlementStatus: "ESCROW_HELD" },
+          })
+          await prisma.orderItem.updateMany({
+            where: { orderId: productOrder.id, settlementStatus: "PENDING" },
+            data: { settlementStatus: "ESCROW_HELD" },
+          })
 
-        const orderLineItems = await prisma.orderItem.findMany({
-          where: { orderId: productOrder.id },
-          select: { id: true },
-        })
-        if (orderLineItems.length > 0) {
-          await prisma.orderItemStatusHistory.createMany({
-            data: orderLineItems.map((item) => ({
-              orderItemId: item.id,
-              status: "CONFIRMED",
-              note: `Float card payment verified: ${orderId}`,
-              location: "Flot Webhook",
-            })),
+          const orderLineItems = await prisma.orderItem.findMany({
+            where: { orderId: productOrder.id },
+            select: { id: true },
+          })
+          if (orderLineItems.length > 0) {
+            await prisma.orderItemStatusHistory.createMany({
+              data: orderLineItems.map((item) => ({
+                orderItemId: item.id,
+                status: "CONFIRMED",
+                note: `Float card payment verified: ${orderId}`,
+                location: "Flot Webhook",
+              })),
+            }).catch(() => null)
+          }
+
+          await prisma.cartItem.deleteMany({
+            where: { userId: productOrder.customerId },
           }).catch(() => null)
-        }
 
-        await prisma.cartItem.deleteMany({
-          where: { userId: productOrder.customerId },
-        }).catch(() => null)
-
-        // Upsert Payment table record
-        const existingPayment = await prisma.payment.findFirst({
-          where: { orderId: productOrder.id },
-          orderBy: { createdAt: "desc" },
-        })
-
-        if (existingPayment) {
-          await prisma.payment.update({
-            where: { id: existingPayment.id },
-            data: {
-              status: "COMPLETED",
-              method: "FLOAT",
-              gatewayReferenceId: orderId || existingPayment.gatewayReferenceId,
-              metadata: body,
-            },
+          // Upsert Payment table record
+          const existingPayment = await prisma.payment.findFirst({
+            where: { orderId: productOrder.id },
+            orderBy: { createdAt: "desc" },
           })
-        } else {
-          await prisma.payment.create({
-            data: {
-              orderId: productOrder.id,
-              amount: productOrder.totalAmount,
-              status: "COMPLETED",
-              method: "FLOAT",
-              gatewayReferenceId: orderId || null,
-              metadata: body,
-            },
-          })
+
+          if (existingPayment) {
+            await prisma.payment.update({
+              where: { id: existingPayment.id },
+              data: {
+                status: "COMPLETED",
+                method: "FLOAT",
+                gatewayReferenceId: orderId || existingPayment.gatewayReferenceId,
+                metadata: body,
+              },
+            })
+          } else {
+            await prisma.payment.create({
+              data: {
+                orderId: productOrder.id,
+                amount: productOrder.totalAmount,
+                status: "COMPLETED",
+                method: "FLOAT",
+                gatewayReferenceId: orderId || null,
+                metadata: body,
+              },
+            })
+          }
+
+          await notifyProductServiceOrderConfirmed(productOrder.id)
         }
 
         console.log(`[Flot Webhook] Product/Service Order ${productOrder.id} marked COMPLETED`)
       } else if (status === "failed") {
         if (productOrder.paymentStatus !== "COMPLETED") {
+          const failMarker = flotRequestId ? `FAIL:${flotRequestId}` : `FAIL:${orderId}`
+          const transitionedFail = await prisma.order.updateMany({
+            where: {
+              id: productOrder.id,
+              paymentStatus: { not: "COMPLETED" },
+              OR: [{ flotRequestId: null }, { flotRequestId: { not: failMarker } }],
+            },
+            data: { flotRequestId: failMarker },
+          })
           console.log(`[Flot Webhook] Product/Service Order ${productOrder.id} payment attempt failed; left in pending state for customer retry`)
+          if (transitionedFail.count > 0) {
+            await notifyPaymentFailed({
+              userId: productOrder.customerId,
+              entityType: "ORDER",
+              reference: productOrder.orderNumber,
+              entityId: productOrder.id,
+              amount: productOrder.totalAmount,
+            })
+          }
         }
       }
       return NextResponse.json({ success: true, type: "order" })
@@ -300,22 +341,45 @@ export async function POST(request: NextRequest) {
 
     if (foodOrder) {
       if (status === "completed") {
-        await prisma.foodOrder.update({
-          where: { id: foodOrder.id },
+        const transitioned = await prisma.foodOrder.updateMany({
+          where: { id: foodOrder.id, paymentStatus: { not: "COMPLETED" } },
           data: {
             paymentStatus: "COMPLETED",
             paymentMethod: "FLOAT",
             status: "CONFIRMED",
             settlementStatus: "ESCROW_HELD",
             flotOrderId: orderId,
-            flotRequestId: flotRequestId || foodOrder.flotRequestId,
+            flotRequestId:
+              flotRequestId ||
+              (foodOrder.flotRequestId?.startsWith("FAIL:") ? null : foodOrder.flotRequestId),
             paidAt: foodOrder.paidAt || new Date(),
           },
         })
+        if (transitioned.count > 0) {
+          await notifyFoodOrderConfirmed(foodOrder.id)
+        }
         console.log(`[Flot Webhook] FoodOrder ${foodOrder.id} marked COMPLETED`)
       } else if (status === "failed") {
         if (foodOrder.paymentStatus !== "COMPLETED") {
+          const failMarker = flotRequestId ? `FAIL:${flotRequestId}` : `FAIL:${orderId}`
+          const transitionedFail = await prisma.foodOrder.updateMany({
+            where: {
+              id: foodOrder.id,
+              paymentStatus: { not: "COMPLETED" },
+              OR: [{ flotRequestId: null }, { flotRequestId: { not: failMarker } }],
+            },
+            data: { flotRequestId: failMarker },
+          })
           console.log(`[Flot Webhook] FoodOrder ${foodOrder.id} payment attempt failed; left in pending state for customer retry`)
+          if (transitionedFail.count > 0) {
+            await notifyPaymentFailed({
+              userId: foodOrder.customerId,
+              entityType: "FOOD_ORDER",
+              reference: foodOrder.orderNumber,
+              entityId: foodOrder.id,
+              amount: foodOrder.totalAmount,
+            })
+          }
         }
       }
       return NextResponse.json({ success: true, type: "food_order" })
@@ -336,15 +400,17 @@ export async function POST(request: NextRequest) {
 
     if (hotelBooking) {
       if (status === "completed") {
-        await prisma.hotelBooking.update({
-          where: { id: hotelBooking.id },
+        const transitioned = await prisma.hotelBooking.updateMany({
+          where: { id: hotelBooking.id, paymentStatus: { not: "COMPLETED" } },
           data: {
             paymentStatus: "COMPLETED",
             paymentMethod: "FLOAT",
             status: "CONFIRMED",
             settlementStatus: "ESCROW_HELD",
             flotOrderId: orderId,
-            flotRequestId: flotRequestId || hotelBooking.flotRequestId,
+            flotRequestId:
+              flotRequestId ||
+              (hotelBooking.flotRequestId?.startsWith("FAIL:") ? null : hotelBooking.flotRequestId),
             paidAt: hotelBooking.paidAt || new Date(),
           },
         })
@@ -352,10 +418,31 @@ export async function POST(request: NextRequest) {
         await creditHotelSellerForBooking(prisma, hotelBooking.id).catch((err) =>
           console.error("[Flot Webhook] Error crediting hotel seller:", err)
         )
+        if (transitioned.count > 0) {
+          await notifyHotelBookingConfirmed(hotelBooking.id)
+        }
         console.log(`[Flot Webhook] HotelBooking ${hotelBooking.id} marked COMPLETED`)
       } else if (status === "failed") {
         if (hotelBooking.paymentStatus !== "COMPLETED") {
+          const failMarker = flotRequestId ? `FAIL:${flotRequestId}` : `FAIL:${orderId}`
+          const transitionedFail = await prisma.hotelBooking.updateMany({
+            where: {
+              id: hotelBooking.id,
+              paymentStatus: { not: "COMPLETED" },
+              OR: [{ flotRequestId: null }, { flotRequestId: { not: failMarker } }],
+            },
+            data: { flotRequestId: failMarker },
+          })
           console.log(`[Flot Webhook] HotelBooking ${hotelBooking.id} payment attempt failed; left in pending state for customer retry`)
+          if (transitionedFail.count > 0) {
+            await notifyPaymentFailed({
+              userId: hotelBooking.userId,
+              entityType: "HOTEL_BOOKING",
+              reference: hotelBooking.id,
+              entityId: hotelBooking.id,
+              amount: hotelBooking.totalPrice,
+            })
+          }
         }
       }
       return NextResponse.json({ success: true, type: "hotel_booking" })

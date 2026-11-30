@@ -8,6 +8,7 @@ import {
 } from "@/lib/flot"
 import { validateSellerCoupon, recordSellerCouponUsage } from "@/lib/coupons"
 import { SubscriptionPlan, PlanType, SubscriptionLedgerStatus, SubscriptionStatus } from "@prisma/client"
+import { notifySubscriptionActivated, notifySubscriptionPaymentFailed } from "@/lib/notifications"
 
 export interface SubscriptionLimits {
   maxProducts: number | null
@@ -1162,6 +1163,21 @@ export async function activateOrQueuePurchase(input: ActivateOrQueuePurchaseInpu
     }
   }
 
+  if (paymentMethod !== "FREE_TRIAL") {
+    try {
+      await notifySubscriptionActivated({
+        sellerType,
+        sellerId: effectiveSellerId,
+        planName: plan.name,
+        status: targetStatus,
+        periodEnd,
+        paymentMethod,
+      })
+    } catch (notifyErr) {
+      console.error("[activateOrQueuePurchase] Failed to send subscription activation notification:", notifyErr)
+    }
+  }
+
   return {
     success: true,
     status: targetStatus,
@@ -1613,14 +1629,16 @@ export async function verifySubscriptionPaymentStatus(purchaseId: string) {
 
     const ageMs = Date.now() - purchase.createdAt.getTime()
     if (ageMs > 15 * 60 * 1000) {
-      const updated = await prisma.subscriptionPurchase.update({
-        where: { id: purchase.id },
+      const transitionedFail = await prisma.subscriptionPurchase.updateMany({
+        where: { id: purchase.id, status: SubscriptionLedgerStatus.PENDING_PAYMENT },
         data: { status: SubscriptionLedgerStatus.FAILED },
-        include: { plan: true },
       })
+      if (transitionedFail.count > 0) {
+        await notifySubscriptionPaymentFailed(purchase.id)
+      }
       return {
         success: true,
-        purchaseId: updated.id,
+        purchaseId: purchase.id,
         status: SubscriptionLedgerStatus.FAILED,
         isReady: false,
         isFailed: true,
@@ -1913,10 +1931,13 @@ export async function reconcileFloatSubscriptionPurchase(purchaseId: string) {
           status: activation.status,
         }
       } else if (attempt?.status === "failed") {
-        await prisma.subscriptionPurchase.update({
-          where: { id: purchase.id },
-          data: { status: "FAILED" },
+        const transitionedFail = await prisma.subscriptionPurchase.updateMany({
+          where: { id: purchase.id, status: SubscriptionLedgerStatus.PENDING_PAYMENT },
+          data: { status: SubscriptionLedgerStatus.FAILED },
         })
+        if (transitionedFail.count > 0) {
+          await notifySubscriptionPaymentFailed(purchase.id)
+        }
         return {
           success: true,
           paid: false,

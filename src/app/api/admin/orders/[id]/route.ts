@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { isAdmin } from "@/lib/rbac"
-import { sendOrderItemStatusUpdateEmail } from "@/lib/email"
+import { notifyOrderItemStatusUpdated } from "@/lib/notifications"
 
 import type {
   AdminOrderDetailApi,
@@ -533,12 +533,51 @@ export async function PATCH(
     }
     const orderItems = await prisma.orderItem.findMany({
       where: { orderId },
-      select: { id: true },
+      select: {
+        id: true,
+        productId: true,
+        sellerId: true,
+        isSelfDelivery: true,
+        productNameSnapshot: true,
+        serviceNameSnapshot: true,
+      },
     })
+
+    let bulkOtpData: { otp: string; expiry: Date } | null = null
+    if (status === "OUT_FOR_DELIVERY" && orderItems.some((i) => i.productId)) {
+      const fullOrder = await prisma.order.findUnique({
+        where: { id: orderId },
+        include: { customer: { select: { id: true, email: true, phone: true, phoneCountryCode: true, name: true } } },
+      })
+      if (!fullOrder || !fullOrder.customer) {
+        return NextResponse.json({ error: "Customer details not found for OTP" }, { status: 404 })
+      }
+      const combinedPhone =
+        fullOrder.customer.phoneCountryCode && fullOrder.customer.phone
+          ? `+${fullOrder.customer.phoneCountryCode.replace(/\D/g, "")}${fullOrder.customer.phone.replace(/\D/g, "")}`
+          : fullOrder.customer.phone
+      bulkOtpData = await sendDeliveryOtp({
+        toEmail: fullOrder.customer.email,
+        toPhone: combinedPhone,
+        phoneCountryCode: fullOrder.customer.phoneCountryCode,
+        userId: fullOrder.customer.id,
+        orderId: fullOrder.id,
+        orderNumber: fullOrder.orderNumber,
+        customerName: fullOrder.customer.name,
+      })
+    }
+
     await prisma.$transaction(async (tx) => {
       await tx.orderItem.updateMany({
         where: { orderId },
-        data: { itemStatus: status } as any,
+        data:
+          status === "OUT_FOR_DELIVERY" && bulkOtpData
+            ? ({ itemStatus: status as any, deliveryOtp: bulkOtpData.otp, deliveryOtpExpires: bulkOtpData.expiry } as any)
+            : ({ itemStatus: status } as any),
+      })
+      await tx.order.update({
+        where: { id: orderId },
+        data: { status: status as any },
       })
       if (orderItems.length > 0) {
         await tx.orderItemStatusHistory.createMany({
@@ -551,6 +590,44 @@ export async function PATCH(
         })
       }
     })
+
+    if (!(status === "OUT_FOR_DELIVERY" && bulkOtpData)) {
+      try {
+        const fullOrder = await prisma.order.findUnique({
+          where: { id: orderId },
+          include: {
+            customer: { select: { id: true, email: true, name: true, phone: true, phoneCountryCode: true } },
+          },
+        })
+        if (fullOrder && fullOrder.customer && orderItems.length > 0) {
+          await notifyOrderItemStatusUpdated({
+            orderId: fullOrder.id,
+            orderNumber: fullOrder.orderNumber,
+            customer: fullOrder.customer,
+            items: orderItems,
+            status,
+          })
+        }
+      } catch (emailErr) {
+        console.error("Failed to send bulk admin status update notification:", emailErr)
+      }
+    }
+
+    if (status === "CANCELLED") {
+      cancelAcceptedRiderAssignment(orderId, undefined, "ADMIN", "Order cancelled by Admin").catch(() => null)
+    }
+
+    if (status === "SHIPPED") {
+      const sellerIds = [...new Set(orderItems.filter((i) => i.productId != null && !i.isSelfDelivery).map((i) => i.sellerId))]
+      for (const sId of sellerIds) {
+        if (!sId) continue
+        triggerOrderAutoDispatch(orderId, sId, {
+          forceRedispatch: false,
+          allowReofferRejected: true,
+        }).catch((err) => console.error("[Admin AutoDispatch] Bulk trigger failed:", err?.message || err))
+      }
+    }
+
     return NextResponse.json({ success: true, status, updatedAllItems: true })
   }
 
@@ -611,7 +688,7 @@ export async function PATCH(
   if (status === "OUT_FOR_DELIVERY" && targetItems.some(i => i.productId)) {
     const fullOrder = await prisma.order.findUnique({
       where: { id: orderId },
-      include: { customer: { select: { email: true, phone: true, phoneCountryCode: true, name: true } } }
+      include: { customer: { select: { id: true, email: true, phone: true, phoneCountryCode: true, name: true } } }
     })
     if (!fullOrder || !fullOrder.customer) {
       return NextResponse.json({ error: "Customer details not found for OTP" }, { status: 404 })
@@ -625,6 +702,9 @@ export async function PATCH(
     otpData = await sendDeliveryOtp({
       toEmail: fullOrder.customer.email,
       toPhone: combinedPhone,
+      phoneCountryCode: fullOrder.customer.phoneCountryCode,
+      userId: fullOrder.customer.id,
+      orderId: fullOrder.id,
       orderNumber: fullOrder.orderNumber,
       customerName: fullOrder.customer.name,
     })
@@ -669,30 +749,28 @@ export async function PATCH(
     return NextResponse.json({ error: message }, { status: 500 })
   }
 
-  // ── Send Email Notifications ───────────────────────────────────────────────
-  try {
-    const fullOrder = await prisma.order.findUnique({
-      where: { id: orderId },
-      include: {
-        customer: { select: { email: true, name: true, phone: true, phoneCountryCode: true } },
-        items: { where: { id: { in: targetItemIds } } },
-      },
-    })
-    if (fullOrder && fullOrder.customer) {
-      for (const item of fullOrder.items) {
-        await sendOrderItemStatusUpdateEmail({
-          to: fullOrder.customer.email,
-          toPhone: fullOrder.customer.phone,
-          phoneCountryCode: fullOrder.customer.phoneCountryCode,
-          name: fullOrder.customer.name ?? "Customer",
+  // ── Send Email, SMS & Mobile FCM Push Notifications ────────────────────────
+  if (!(status === "OUT_FOR_DELIVERY" && otpData)) {
+    try {
+      const fullOrder = await prisma.order.findUnique({
+        where: { id: orderId },
+        include: {
+          customer: { select: { id: true, email: true, name: true, phone: true, phoneCountryCode: true } },
+          items: { where: { id: { in: targetItemIds } } },
+        },
+      })
+      if (fullOrder && fullOrder.customer) {
+        await notifyOrderItemStatusUpdated({
+          orderId: fullOrder.id,
           orderNumber: fullOrder.orderNumber,
-          itemName: item.productNameSnapshot ?? item.serviceNameSnapshot ?? "Item",
+          customer: fullOrder.customer,
+          items: fullOrder.items,
           status,
         })
       }
+    } catch (emailErr) {
+      console.error("Failed to send status update notification:", emailErr)
     }
-  } catch (emailErr) {
-    console.error("Failed to send status update email:", emailErr)
   }
 
   // If order was cancelled by admin, revoke any active assignments and notify riders via push & email

@@ -7,6 +7,7 @@ import {
 } from "@/lib/return-request-validation"
 import { uploadPublicFile } from "@/lib/upload-public-file"
 import path from "path"
+import { notifyReturnRequestSubmitted } from "@/lib/notifications"
 
 export const dynamic = "force-dynamic"
 
@@ -200,6 +201,14 @@ export async function POST(
         refundStatus: true,
         resolutionType: true,
       },
+    })
+
+    await notifyReturnRequestSubmitted({
+      returnRequestId: created.id,
+      orderId: item.orderId,
+      orderItemId: item.id,
+      resolutionType,
+      reason,
     })
 
     return NextResponse.json({ success: true, message: "Return request created", data: created })

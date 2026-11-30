@@ -5,7 +5,7 @@ import type { PlaceOrderResponse } from "@/app/api/customer/checkout/types"
 import { getMobileCustomerAuth } from "@/app/mobileapi/_helpers/customer-auth"
 import { UserRole, PlanType } from "@prisma/client"
 import { isSellerSubscriptionActive } from "@/lib/subscriptions"
-import { sendOrderConfirmationEmail, sendSellerNewOrderEmail, sendAdminNewOrderEmail } from "@/lib/email"
+import { notifyProductServiceOrderConfirmed } from "@/lib/notifications"
 import { validateCoupon } from "@/lib/coupons"
 import { calculateShippingBreakup, getRegionDeliveryCharge } from "@/lib/shipping-calculator"
 import { initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
@@ -561,111 +561,9 @@ export async function POST(request: NextRequest) {
     await prisma.cartItem.deleteMany({ where: { userId: auth.userId } })
   }
 
-  // ── Send Email Notifications (Only for COD here; for online prepaid (AfriMoney & Float), sent upon payment confirmation)
+  // ── Send Email, SMS & Mobile FCM Push Notifications (Only for COD here; prepaid sent on payment confirmation)
   if (requestedPaymentMethod === "COD") {
-    try {
-      const customerUser = await prisma.user.findUnique({
-      where: { id: auth.userId },
-      select: { email: true, name: true, phone: true, phoneCountryCode: true },
-    })
-
-    if (customerUser) {
-      const emailItems = normalizedItems.map((row) => {
-        const { productName, serviceName } = getItemName(row.item)
-        const name = productName ?? serviceName ?? "Item"
-        return {
-          name,
-          quantity: row.item.quantity,
-          price: row.item.unitPrice,
-          subtotal: row.item.totalPrice,
-          sellerId: row.sellerId,
-        }
-      })
-
-      const fullAddressString = [
-        address.fullName,
-        address.phone,
-        address.addressLine1,
-        address.addressLine2,
-        `${address.city}, ${address.state} ${address.postalCode}`,
-        address.country,
-      ].filter(Boolean).join(", ")
-
-      // Send Customer Email / SMS fallback
-      await sendOrderConfirmationEmail({
-        to: customerUser.email,
-        toPhone: customerUser.phone,
-        phoneCountryCode: customerUser.phoneCountryCode,
-        name: customerUser.name ?? "Customer",
-        orderNumber: order.orderNumber,
-        items: emailItems.map(i => ({ name: i.name, quantity: i.quantity, price: i.price, subtotal: i.subtotal })),
-        subtotal,
-        tax,
-        shipping,
-        totalAmount,
-        shippingAddress: fullAddressString,
-        paymentMethod: order.paymentMethod ?? "COD",
-      })
-
-      // Send Seller Emails / SMS fallback
-      const uniqueSellerIds = [...new Set(normalizedItems.map((n) => n.sellerId))]
-      const sellers = await prisma.seller.findMany({
-        where: { id: { in: uniqueSellerIds } },
-        include: {
-          user: { select: { email: true, name: true, phone: true, phoneCountryCode: true } },
-          store: { select: { name: true } },
-        },
-      })
-
-      for (const seller of sellers) {
-        if (seller.user?.email || seller.user?.phone) {
-          const sellerItems = emailItems.filter((i) => i.sellerId === seller.id)
-          await sendSellerNewOrderEmail({
-            to: seller.user?.email,
-            toPhone: seller.user?.phone,
-            phoneCountryCode: seller.user?.phoneCountryCode,
-            sellerName: seller.store?.name ?? seller.user?.name ?? "Seller",
-            orderNumber: order.orderNumber,
-            items: sellerItems.map(i => ({ name: i.name, quantity: i.quantity, subtotal: i.subtotal })),
-            customerName: customerUser.name ?? "Customer",
-            shippingAddress: fullAddressString,
-            shippingPhone: address.phone,
-          })
-        }
-      }
-
-      // Send Admin Emails
-      const admins = await prisma.user.findMany({
-        where: { role: UserRole.ADMIN },
-        select: { email: true, phone: true, phoneCountryCode: true },
-      })
-
-      const adminItems = emailItems.map((i) => {
-        const seller = sellers.find((s) => s.id === i.sellerId)
-        return {
-          name: i.name,
-          quantity: i.quantity,
-          sellerStoreName: seller?.store?.name ?? seller?.user?.name ?? "Unknown Seller",
-          subtotal: i.subtotal,
-        }
-      })
-
-      for (const admin of admins) {
-        await sendAdminNewOrderEmail({
-          to: admin.email,
-          toPhone: admin.phone,
-          phoneCountryCode: admin.phoneCountryCode,
-          orderNumber: order.orderNumber,
-          customerName: customerUser.name ?? "Customer",
-          items: adminItems,
-          totalAmount,
-          commissionAmount: totalOrderCommission,
-        })
-      }
-    }
-  } catch (emailErr) {
-    console.error("Failed to send order placement emails:", emailErr)
-  }
+    await notifyProductServiceOrderConfirmed(order.id)
   }
 
   const response: PlaceOrderResponse = {

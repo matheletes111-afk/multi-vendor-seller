@@ -4,6 +4,7 @@ import { getMobileCustomerAuth } from "@/app/mobileapi/_helpers/customer-auth"
 import { prisma } from "@/lib/prisma"
 import { queryAfriMoneyTransaction } from "@/lib/afrimoney"
 import { verifyFlotPaymentAttempt } from "@/lib/flot"
+import { notifyPaymentFailed, notifyProductServiceOrderConfirmed } from "@/lib/notifications"
 
 export const dynamic = "force-dynamic"
 
@@ -69,8 +70,8 @@ export async function GET(
 
       if (isSuccess) {
         const txnId = enqRes?.COMMAND?.TXNID || enqRes?.transaction_id || null
-        await prisma.order.update({
-          where: { id: order.id },
+        const transitioned = await prisma.order.updateMany({
+          where: { id: order.id, paymentStatus: { not: "COMPLETED" } },
           data: {
             paymentStatus: "COMPLETED",
             status: order.status === "PENDING" ? "CONFIRMED" : order.status,
@@ -79,61 +80,65 @@ export async function GET(
           },
         })
 
-        await prisma.orderItem.updateMany({
-          where: { orderId: order.id, itemStatus: "PENDING" },
-          data: { itemStatus: "CONFIRMED", settlementStatus: "ESCROW_HELD" },
-        })
-        await prisma.orderItem.updateMany({
-          where: { orderId: order.id, settlementStatus: "PENDING" },
-          data: { settlementStatus: "ESCROW_HELD" },
-        })
+        if (transitioned.count > 0) {
+          await prisma.orderItem.updateMany({
+            where: { orderId: order.id, itemStatus: "PENDING" },
+            data: { itemStatus: "CONFIRMED", settlementStatus: "ESCROW_HELD" },
+          })
+          await prisma.orderItem.updateMany({
+            where: { orderId: order.id, settlementStatus: "PENDING" },
+            data: { settlementStatus: "ESCROW_HELD" },
+          })
 
-        // Record CONFIRMED status history for all items
-        const orderLineItems = await prisma.orderItem.findMany({
-          where: { orderId: order.id },
-          select: { id: true },
-        })
-        if (orderLineItems.length > 0) {
-          await prisma.orderItemStatusHistory.createMany({
-            data: orderLineItems.map((item) => ({
-              orderItemId: item.id,
-              status: "CONFIRMED",
-              note: `AfriMoney payment verified: ${txnId || "SUCCESS"}`,
-              location: "Verify Payment Poll",
-            })),
+          // Record CONFIRMED status history for all items
+          const orderLineItems = await prisma.orderItem.findMany({
+            where: { orderId: order.id },
+            select: { id: true },
+          })
+          if (orderLineItems.length > 0) {
+            await prisma.orderItemStatusHistory.createMany({
+              data: orderLineItems.map((item) => ({
+                orderItemId: item.id,
+                status: "CONFIRMED",
+                note: `AfriMoney payment verified: ${txnId || "SUCCESS"}`,
+                location: "Verify Payment Poll",
+              })),
+            }).catch(() => null)
+          }
+
+          // Clear cart for the customer upon verified payment
+          await prisma.cartItem.deleteMany({
+            where: { userId: order.customerId },
           }).catch(() => null)
-        }
 
-        // Clear cart for the customer upon verified payment
-        await prisma.cartItem.deleteMany({
-          where: { userId: order.customerId },
-        }).catch(() => null)
-
-        // Upsert Payment record for AfriMoney
-        const existingAfriPayment = await prisma.payment.findFirst({
-          where: { orderId: order.id },
-          orderBy: { createdAt: "desc" },
-        })
-
-        if (existingAfriPayment) {
-          await prisma.payment.update({
-            where: { id: existingAfriPayment.id },
-            data: {
-              status: "COMPLETED",
-              method: "AFRIMONEY",
-              gatewayReferenceId: txnId || order.afriTxnId || existingAfriPayment.gatewayReferenceId,
-            },
+          // Upsert Payment record for AfriMoney
+          const existingAfriPayment = await prisma.payment.findFirst({
+            where: { orderId: order.id },
+            orderBy: { createdAt: "desc" },
           })
-        } else {
-          await prisma.payment.create({
-            data: {
-              orderId: order.id,
-              amount: order.totalAmount,
-              status: "COMPLETED",
-              method: "AFRIMONEY",
-              gatewayReferenceId: txnId || order.afriTxnId || null,
-            },
-          })
+
+          if (existingAfriPayment) {
+            await prisma.payment.update({
+              where: { id: existingAfriPayment.id },
+              data: {
+                status: "COMPLETED",
+                method: "AFRIMONEY",
+                gatewayReferenceId: txnId || order.afriTxnId || existingAfriPayment.gatewayReferenceId,
+              },
+            })
+          } else {
+            await prisma.payment.create({
+              data: {
+                orderId: order.id,
+                amount: order.totalAmount,
+                status: "COMPLETED",
+                method: "AFRIMONEY",
+                gatewayReferenceId: txnId || order.afriTxnId || null,
+              },
+            })
+          }
+
+          await notifyProductServiceOrderConfirmed(order.id)
         }
 
         return NextResponse.json({
@@ -144,37 +149,47 @@ export async function GET(
           afriTxnId: txnId || order.afriTxnId,
         })
       } else if (isFailed) {
-        await prisma.order.update({
-          where: { id: order.id },
+        const transitionedFail = await prisma.order.updateMany({
+          where: { id: order.id, paymentStatus: "PENDING" },
           data: {
             paymentStatus: "FAILED",
             status: "CANCELLED",
           },
         })
 
-        await prisma.orderItem.updateMany({
-          where: { orderId: order.id, itemStatus: "PENDING" },
-          data: { itemStatus: "CANCELLED", settlementStatus: "CANCELLED" },
-        })
+        if (transitionedFail.count > 0) {
+          await prisma.orderItem.updateMany({
+            where: { orderId: order.id, itemStatus: "PENDING" },
+            data: { itemStatus: "CANCELLED", settlementStatus: "CANCELLED" },
+          })
 
-        // Restore inventory & coupon
-        for (const item of order.items) {
-          if (item.productVariantId) {
-            await prisma.productVariant.update({
-              where: { id: item.productVariantId },
-              data: { stock: { increment: item.quantity } },
-            }).catch(() => null)
+          // Restore inventory & coupon
+          for (const item of order.items) {
+            if (item.productVariantId) {
+              await prisma.productVariant.update({
+                where: { id: item.productVariantId },
+                data: { stock: { increment: item.quantity } },
+              }).catch(() => null)
+            }
+            if (item.serviceSlotId) {
+              await prisma.serviceSlot.update({
+                where: { id: item.serviceSlotId },
+                data: { isBooked: false },
+              }).catch(() => null)
+            }
           }
-          if (item.serviceSlotId) {
-            await prisma.serviceSlot.update({
-              where: { id: item.serviceSlotId },
-              data: { isBooked: false },
-            }).catch(() => null)
-          }
+          await prisma.couponUsage.deleteMany({
+            where: { orderId: order.id },
+          }).catch(() => null)
+
+          await notifyPaymentFailed({
+            userId: order.customerId,
+            entityType: "ORDER",
+            reference: order.orderNumber,
+            entityId: order.id,
+            amount: order.totalAmount,
+          })
         }
-        await prisma.couponUsage.deleteMany({
-          where: { orderId: order.id },
-        }).catch(() => null)
 
         return NextResponse.json({
           success: false,
@@ -196,8 +211,8 @@ export async function GET(
       })
 
       if (attempt?.status === "completed") {
-        await prisma.order.update({
-          where: { id: order.id },
+        const transitioned = await prisma.order.updateMany({
+          where: { id: order.id, paymentStatus: { not: "COMPLETED" } },
           data: {
             paymentStatus: "COMPLETED",
             paymentMethod: "FLOAT",
@@ -206,60 +221,64 @@ export async function GET(
           },
         })
 
-        await prisma.orderItem.updateMany({
-          where: { orderId: order.id, itemStatus: "PENDING" },
-          data: { itemStatus: "CONFIRMED", settlementStatus: "ESCROW_HELD" },
-        })
-        await prisma.orderItem.updateMany({
-          where: { orderId: order.id, settlementStatus: "PENDING" },
-          data: { settlementStatus: "ESCROW_HELD" },
-        })
+        if (transitioned.count > 0) {
+          await prisma.orderItem.updateMany({
+            where: { orderId: order.id, itemStatus: "PENDING" },
+            data: { itemStatus: "CONFIRMED", settlementStatus: "ESCROW_HELD" },
+          })
+          await prisma.orderItem.updateMany({
+            where: { orderId: order.id, settlementStatus: "PENDING" },
+            data: { settlementStatus: "ESCROW_HELD" },
+          })
 
-        const orderLineItems = await prisma.orderItem.findMany({
-          where: { orderId: order.id },
-          select: { id: true },
-        })
-        if (orderLineItems.length > 0) {
-          await prisma.orderItemStatusHistory.createMany({
-            data: orderLineItems.map((item) => ({
-              orderItemId: item.id,
-              status: "CONFIRMED",
-              note: `Float card payment verified: ${order.flotOrderId}`,
-              location: "Verify Payment Poll",
-            })),
+          const orderLineItems = await prisma.orderItem.findMany({
+            where: { orderId: order.id },
+            select: { id: true },
+          })
+          if (orderLineItems.length > 0) {
+            await prisma.orderItemStatusHistory.createMany({
+              data: orderLineItems.map((item) => ({
+                orderItemId: item.id,
+                status: "CONFIRMED",
+                note: `Float card payment verified: ${order.flotOrderId}`,
+                location: "Verify Payment Poll",
+              })),
+            }).catch(() => null)
+          }
+
+          // Clear cart for the customer upon verified payment
+          await prisma.cartItem.deleteMany({
+            where: { userId: order.customerId },
           }).catch(() => null)
-        }
 
-        // Clear cart for the customer upon verified payment
-        await prisma.cartItem.deleteMany({
-          where: { userId: order.customerId },
-        }).catch(() => null)
-
-        // Upsert Payment record for Float
-        const existingFlotPayment = await prisma.payment.findFirst({
-          where: { orderId: order.id },
-          orderBy: { createdAt: "desc" },
-        })
-
-        if (existingFlotPayment) {
-          await prisma.payment.update({
-            where: { id: existingFlotPayment.id },
-            data: {
-              status: "COMPLETED",
-              method: "FLOAT",
-              gatewayReferenceId: order.flotOrderId || existingFlotPayment.gatewayReferenceId,
-            },
+          // Upsert Payment record for Float
+          const existingFlotPayment = await prisma.payment.findFirst({
+            where: { orderId: order.id },
+            orderBy: { createdAt: "desc" },
           })
-        } else {
-          await prisma.payment.create({
-            data: {
-              orderId: order.id,
-              amount: order.totalAmount,
-              status: "COMPLETED",
-              method: "FLOAT",
-              gatewayReferenceId: order.flotOrderId || null,
-            },
-          })
+
+          if (existingFlotPayment) {
+            await prisma.payment.update({
+              where: { id: existingFlotPayment.id },
+              data: {
+                status: "COMPLETED",
+                method: "FLOAT",
+                gatewayReferenceId: order.flotOrderId || existingFlotPayment.gatewayReferenceId,
+              },
+            })
+          } else {
+            await prisma.payment.create({
+              data: {
+                orderId: order.id,
+                amount: order.totalAmount,
+                status: "COMPLETED",
+                method: "FLOAT",
+                gatewayReferenceId: order.flotOrderId || null,
+              },
+            })
+          }
+
+          await notifyProductServiceOrderConfirmed(order.id)
         }
 
         return NextResponse.json({

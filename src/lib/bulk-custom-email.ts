@@ -1,12 +1,14 @@
 import { prisma } from "@/lib/prisma"
 import { sendAdminCustomSellerEmail } from "@/lib/email"
 import { sendNotificationSms } from "@/lib/twilio-sms"
+import { sendPushNotificationToUser } from "@/lib/firebase-messaging"
 
 export type BulkSellerTypeFilter = "ALL" | "PRODUCT" | "SERVICE" | "HOTEL" | "RESTAURANT"
 export type BulkSellerStatusFilter = "ALL" | "ACTIVE" | "PENDING" | "SUSPENDED"
 
 export interface BulkEmailRecipient {
   id: string
+  userId?: string | null
   sellerType: "PRODUCT" | "SERVICE" | "HOTEL" | "RESTAURANT"
   name: string | null
   businessName: string | null
@@ -166,6 +168,7 @@ export async function getBulkCustomEmailRecipients(
 
     recipients.push({
       id: s.id,
+      userId: s.userId || s.user?.id || null,
       sellerType: s.type === "SERVICE" ? "SERVICE" : "PRODUCT",
       name: displayName,
       businessName: bizName,
@@ -195,6 +198,7 @@ export async function getBulkCustomEmailRecipients(
 
     recipients.push({
       id: h.id,
+      userId: h.userId || h.user?.id || null,
       sellerType: "HOTEL",
       name: displayName,
       businessName: bizName,
@@ -224,6 +228,7 @@ export async function getBulkCustomEmailRecipients(
 
     recipients.push({
       id: r.id,
+      userId: r.userId || r.user?.id || null,
       sellerType: "RESTAURANT",
       name: displayName,
       businessName: bizName,
@@ -314,6 +319,43 @@ export async function sendBulkCustomEmailChunk(
   let sent = 0
   let failed = 0
 
+  // Resolve userIds in batch if the caller omitted userId on recipient payloads
+  const resolvedUserIds = new Map<string, string>()
+  if (!dryRun) {
+    const missingSellerIds: string[] = []
+    const missingHotelIds: string[] = []
+    const missingRestaurantIds: string[] = []
+
+    for (const r of recipients) {
+      if (r.userId) {
+        resolvedUserIds.set(r.id, r.userId)
+      } else if (r.sellerType === "HOTEL") {
+        missingHotelIds.push(r.id)
+      } else if (r.sellerType === "RESTAURANT") {
+        missingRestaurantIds.push(r.id)
+      } else {
+        missingSellerIds.push(r.id)
+      }
+    }
+
+    if (missingSellerIds.length > 0 || missingHotelIds.length > 0 || missingRestaurantIds.length > 0) {
+      const [sRows, hRows, rRows] = await Promise.all([
+        missingSellerIds.length > 0
+          ? prisma.seller.findMany({ where: { id: { in: missingSellerIds } }, select: { id: true, userId: true } })
+          : [],
+        missingHotelIds.length > 0
+          ? prisma.hotelSeller.findMany({ where: { id: { in: missingHotelIds } }, select: { id: true, userId: true } })
+          : [],
+        missingRestaurantIds.length > 0
+          ? prisma.restaurantSeller.findMany({ where: { id: { in: missingRestaurantIds } }, select: { id: true, userId: true } })
+          : [],
+      ])
+      for (const row of [...sRows, ...hRows, ...rRows]) {
+        resolvedUserIds.set(row.id, row.userId)
+      }
+    }
+  }
+
   for (const recipient of recipients) {
     const sellerDisplayName =
       recipient.name || recipient.businessName || "Valued MEEEM Partner"
@@ -348,6 +390,25 @@ export async function sendBulkCustomEmailChunk(
     }
 
     try {
+      const recipientUserId = resolvedUserIds.get(recipient.id) || recipient.userId || null
+      const dispatchPush = async () => {
+        if (!recipientUserId) return
+        const cleanMsg = message.trim()
+        const pushBody = cleanMsg.length > 180 ? `${cleanMsg.slice(0, 177)}...` : cleanMsg
+        await sendPushNotificationToUser(recipientUserId, {
+          title: subject?.trim() || "Notice from MEEEM Admin",
+          body: pushBody,
+          data: {
+            type: "ADMIN_BULK_NOTICE",
+            sellerId: recipient.id,
+            sellerType: recipient.sellerType,
+            screen: "seller_dashboard",
+          },
+        }).catch((pushErr) => {
+          console.error(`[bulk-custom-email] FCM push failed for seller ${recipient.id}:`, pushErr)
+        })
+      }
+
       if (recipient.channel === "email" && recipient.email) {
         const emailResult = await sendAdminCustomSellerEmail({
           to: recipient.email,
@@ -359,6 +420,8 @@ export async function sendBulkCustomEmailChunk(
           toPhone: recipient.phone,
           phoneCountryCode: recipient.phoneCountryCode,
         })
+
+        await dispatchPush()
 
         if (emailResult.success) {
           sent++
@@ -399,6 +462,8 @@ export async function sendBulkCustomEmailChunk(
           countryCode: recipient.phoneCountryCode,
           body: smsBody,
         })
+
+        await dispatchPush()
 
         if (smsSent) {
           sent++

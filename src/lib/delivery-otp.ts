@@ -1,13 +1,17 @@
 import { randomInt } from "crypto"
 import { sendEmail } from "./email"
-import { sendSmsViaTwilio, normalizePhoneNumber } from "./twilio-sms"
+import { sendPushNotificationToUser } from "./firebase-messaging"
+import { sendSmsViaTwilio, normalizePhoneNumber, formatFullPhoneNumber } from "./twilio-sms"
 
 /**
- * Generates or uses an existing 6-digit Delivery OTP and sends it to the customer via Email and SMS.
+ * Generates or uses an existing 6-digit Delivery OTP and sends it to the customer via Email, SMS, and Mobile FCM Push.
  */
 export async function sendDeliveryOtp({
   toEmail,
   toPhone,
+  phoneCountryCode,
+  userId,
+  orderId,
   orderNumber,
   customerName,
   otp: providedOtp,
@@ -15,6 +19,9 @@ export async function sendDeliveryOtp({
 }: {
   toEmail?: string | null
   toPhone: string | null
+  phoneCountryCode?: string | null
+  userId?: string | null
+  orderId?: string | null
   orderNumber: string
   customerName: string | null
   otp?: string | null
@@ -54,9 +61,10 @@ export async function sendDeliveryOtp({
     ? sendEmail({ to: toEmail, subject, html, text: message })
     : Promise.resolve({ success: false, error: new Error("No recipient email provided.") })
   
-  let smsPromise = Promise.resolve()
-  if (toPhone) {
-    const normalized = normalizePhoneNumber(toPhone)
+  let smsPromise: Promise<unknown> = Promise.resolve()
+  if (toPhone && toPhone.trim()) {
+    const normalized =
+      formatFullPhoneNumber(toPhone, phoneCountryCode) || normalizePhoneNumber(toPhone)
     if (normalized) {
       smsPromise = sendSmsViaTwilio({ to: normalized, body: message }).catch(err => {
         console.error("Failed to send delivery OTP SMS:", err)
@@ -64,7 +72,24 @@ export async function sendDeliveryOtp({
     }
   }
 
-  await Promise.allSettled([emailPromise, smsPromise])
+  const pushPromise: Promise<unknown> = userId
+    ? sendPushNotificationToUser(userId, {
+        title: `Out for Delivery - #${orderNumber}`,
+        body: `Your package${storeInfo} for Order #${orderNumber} is out for delivery. Delivery OTP: ${otp}`,
+        channelId: "order_alerts",
+        data: {
+          type: "OUT_FOR_DELIVERY",
+          screen: "order_detail",
+          orderId: orderId || "",
+          orderNumber,
+          otp,
+        },
+      }).catch((err) => {
+        console.error("Failed to send delivery OTP FCM push:", err)
+      })
+    : Promise.resolve()
+
+  await Promise.allSettled([emailPromise, smsPromise, pushPromise])
 
   return { otp, expiry }
 }

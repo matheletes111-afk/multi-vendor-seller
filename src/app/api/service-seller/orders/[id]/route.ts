@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { isServiceSeller } from "@/lib/rbac"
-import { sendOrderItemStatusUpdateEmail } from "@/lib/email"
+import { notifyOrderItemStatusUpdated } from "@/lib/notifications"
 
 import type {
   PatchOrderStatusPayload,
@@ -295,30 +295,26 @@ export async function PATCH(
     }
   })
 
-  // ── Send Email Notifications ───────────────────────────────────────────────
+  // ── Send Email, SMS & Mobile FCM Push Notifications ────────────────────────
   try {
     const fullOrder = await prisma.order.findUnique({
       where: { id: orderId },
       include: {
-        customer: { select: { email: true, name: true, phone: true, phoneCountryCode: true } },
+        customer: { select: { id: true, email: true, name: true, phone: true, phoneCountryCode: true } },
         items: { where: { id: { in: targetItemIds } } },
       },
     })
     if (fullOrder && fullOrder.customer) {
-      for (const item of fullOrder.items) {
-        await sendOrderItemStatusUpdateEmail({
-          to: fullOrder.customer.email,
-          toPhone: fullOrder.customer.phone,
-          phoneCountryCode: fullOrder.customer.phoneCountryCode,
-          name: fullOrder.customer.name ?? "Customer",
-          orderNumber: fullOrder.orderNumber,
-          itemName: item.productNameSnapshot ?? item.serviceNameSnapshot ?? "Item",
-          status,
-        })
-      }
+      await notifyOrderItemStatusUpdated({
+        orderId: fullOrder.id,
+        orderNumber: fullOrder.orderNumber,
+        customer: fullOrder.customer,
+        items: fullOrder.items,
+        status,
+      })
     }
   } catch (emailErr) {
-    console.error("Failed to send status update email:", emailErr)
+    console.error("Failed to send status update notification:", emailErr)
   }
 
   return NextResponse.json({ success: true, status, updatedItemIds: targetItemIds })

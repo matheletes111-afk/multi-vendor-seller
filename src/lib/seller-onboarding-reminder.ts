@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma"
 import { evaluateSellerDocuments } from "@/lib/seller-approval-validation"
 import { sendSellerOnboardingReminderEmail } from "@/lib/email"
 import { getAppBaseUrl } from "@/lib/twilio-sms"
+import { sendPushNotificationToUser } from "@/lib/firebase-messaging"
 
 export interface OnboardingReminderOptions {
   dryRun?: boolean
@@ -295,6 +296,29 @@ export async function runSellerOnboardingReminderSweep(
           currentStep: seller.onboardingStep,
           freeMonths,
         })
+
+        if (seller.userId) {
+          const docCount = seller.missingDocuments.length
+          const stepCount = seller.missingSteps.length
+          const pushBody =
+            docCount > 0
+              ? `Complete ${docCount} pending document(s) & ${stepCount} step(s) to unlock ${freeMonths} months free on MEEEM!`
+              : stepCount > 0
+              ? `Finish ${stepCount} remaining onboarding step(s) to get ${freeMonths} months free selling on MEEEM.`
+              : `Your ${seller.businessName || "seller"} onboarding is almost ready. Tap to finish setup!`
+          await sendPushNotificationToUser(seller.userId, {
+            title: "Complete Your MEEEM Seller Onboarding",
+            body: pushBody,
+            data: {
+              type: "SELLER_ONBOARDING_REMINDER",
+              sellerId: seller.id,
+              sellerType: seller.sellerType,
+              screen: "seller_onboarding",
+            },
+          }).catch((pushErr) => {
+            console.error("[onboarding-reminder] Failed to send FCM push:", pushErr)
+          })
+        }
 
         if (result.success) {
           seller.emailSent = true

@@ -8,6 +8,7 @@ export interface SendPushNotificationParams {
   data?: Record<string, string>
   riderId?: string // If provided, invalid tokens will be cleaned from Rider DB
   userId?: string // If provided, invalid tokens will be cleaned from User DB (Customer/Seller)
+  channelId?: string // Android notification channel ID (defaults to delivery_alerts for riders, general_alerts for users)
 }
 
 export interface PushResult {
@@ -26,6 +27,7 @@ export async function sendPushNotification({
   data = {},
   riderId,
   userId,
+  channelId,
 }: SendPushNotificationParams): Promise<PushResult> {
   const cleanTokens = Array.from(
     new Set(tokens.filter((t) => typeof t === "string" && t.trim().length > 0))
@@ -62,7 +64,7 @@ export async function sendPushNotification({
         priority: "high",
         notification: {
           sound: "default",
-          channelId: "delivery_alerts",
+          channelId: channelId || (riderId ? "delivery_alerts" : "general_alerts"),
           priority: "max",
           defaultSound: true,
           defaultVibrateTimings: true,
@@ -244,6 +246,7 @@ export async function sendPushNotificationToUser(
     title: string
     body: string
     data?: Record<string, string>
+    channelId?: string
   }
 ) {
   const user = await prisma.user.findUnique({
@@ -267,6 +270,7 @@ export async function sendPushNotificationToUser(
     title: payload.title,
     body: payload.body,
     data: payload.data,
+    channelId: payload.channelId || "general_alerts",
   })
 }
 
@@ -279,6 +283,7 @@ export async function sendPushNotificationToCustomer(
     title: string
     body: string
     data?: Record<string, string>
+    channelId?: string
   }
 ) {
   return sendPushNotificationToUser(customerUserId, payload)
@@ -293,6 +298,7 @@ export async function sendPushNotificationToSeller(
     title: string
     body: string
     data?: Record<string, string>
+    channelId?: string
   }
 ) {
   return sendPushNotificationToUser(sellerUserId, payload)

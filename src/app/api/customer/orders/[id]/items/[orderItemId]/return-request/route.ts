@@ -6,6 +6,7 @@ import {
   validateReturnImageUrls,
   validateReturnReason,
 } from "@/lib/return-request-validation"
+import { notifyReturnRequestSubmitted } from "@/lib/notifications"
 
 /** POST /api/customer/orders/[id]/items/[orderItemId]/return-request */
 export async function POST(
@@ -125,6 +126,14 @@ export async function POST(
       refundStatus: true,
       resolutionType: true,
     },
+  })
+
+  await notifyReturnRequestSubmitted({
+    returnRequestId: created.id,
+    orderId: item.orderId,
+    orderItemId: item.id,
+    resolutionType,
+    reason,
   })
 
   return NextResponse.json({ success: true, returnRequest: created })

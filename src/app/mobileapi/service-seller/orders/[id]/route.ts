@@ -16,6 +16,7 @@ import { OrderStatus } from "@prisma/client"
 import path from "path"
 import { uploadPublicFile } from "@/lib/upload-public-file"
 import { parseStoredFlotLink } from "@/lib/flot"
+import { notifyOrderItemStatusUpdated } from "@/lib/notifications"
 
 
 function isValidServiceSellerItemStatus(s: string): boolean {
@@ -356,5 +357,28 @@ export async function PATCH(
       await releaseServiceSlotsForOrderItems(tx, targetItemIds)
     }
   })
+
+  // ── Send Email, SMS & Mobile FCM Push Notifications ────────────────────────
+  try {
+    const fullOrder = await prisma.order.findUnique({
+      where: { id: orderId },
+      include: {
+        customer: { select: { id: true, email: true, name: true, phone: true, phoneCountryCode: true } },
+        items: { where: { id: { in: targetItemIds } } },
+      },
+    })
+    if (fullOrder && fullOrder.customer) {
+      await notifyOrderItemStatusUpdated({
+        orderId: fullOrder.id,
+        orderNumber: fullOrder.orderNumber,
+        customer: fullOrder.customer,
+        items: fullOrder.items,
+        status,
+      })
+    }
+  } catch (notifyErr) {
+    console.error("Failed to send mobile service status update notification:", notifyErr)
+  }
+
   return NextResponse.json({ success: true, status, updatedItemIds: targetItemIds })
 }

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { verifyMobileAccessToken } from "@/lib/mobile-jwt"
-import { sendFoodOrderConfirmationEmail, sendRestaurantNewOrderEmail, sendAdminNewOrderEmail } from "@/lib/email"
+import { notifyFoodOrderConfirmed } from "@/lib/notifications"
 import { validateCoupon } from "@/lib/coupons"
 import { isSellerSubscriptionActive } from "@/lib/subscriptions"
 import { PlanType } from "@prisma/client"
@@ -358,96 +358,9 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // ── Send Email Notifications (Only for COD here; for online prepaid (AfriMoney & Float), sent upon payment confirmation)
+    // ── Send Email, SMS & Mobile FCM Push Notifications (Only for COD here; prepaid sent on payment confirmation)
     if (requestedPaymentMethod === "COD") {
-      try {
-        const fullFoodOrder = await prisma.foodOrder.findUnique({
-          where: { id: result.id },
-          include: {
-            customer: { select: { email: true, name: true, phone: true, phoneCountryCode: true } },
-            restaurantSeller: {
-              include: {
-                user: { select: { email: true, name: true, phone: true, phoneCountryCode: true } },
-                businessInfo: { select: { businessName: true } }
-              }
-            },
-            items: {
-              include: {
-                foodItem: { select: { name: true } }
-              }
-            }
-          }
-        })
-
-        if (fullFoodOrder && fullFoodOrder.customer) {
-          const deliveryAddress = [
-            fullFoodOrder.deliveryFullName,
-            fullFoodOrder.deliveryPhone,
-            fullFoodOrder.deliveryAddressLine1,
-            fullFoodOrder.deliveryAddressLine2,
-            `${fullFoodOrder.deliveryCity}, ${fullFoodOrder.deliveryState} ${fullFoodOrder.deliveryPostalCode}`,
-            fullFoodOrder.deliveryCountry
-          ].filter(Boolean).join(", ")
-
-          const emailItems = fullFoodOrder.items.map(item => ({
-            name: item.foodItem.name,
-            quantity: item.quantity,
-            price: item.price,
-            subtotal: item.subtotal
-          }))
-
-          await sendFoodOrderConfirmationEmail({
-            to: fullFoodOrder.customer.email,
-            toPhone: fullFoodOrder.customer.phone,
-            phoneCountryCode: fullFoodOrder.customer.phoneCountryCode,
-            name: fullFoodOrder.customer.name ?? "Customer",
-            orderNumber: fullFoodOrder.orderNumber,
-            items: emailItems,
-            totalAmount: fullFoodOrder.totalAmount,
-            deliveryAddress,
-            paymentMethod: requestedPaymentMethod
-          })
-
-          if (fullFoodOrder.restaurantSeller?.user?.email || fullFoodOrder.restaurantSeller?.user?.phone) {
-            await sendRestaurantNewOrderEmail({
-              to: fullFoodOrder.restaurantSeller.user?.email,
-              toPhone: fullFoodOrder.restaurantSeller.user?.phone,
-              phoneCountryCode: fullFoodOrder.restaurantSeller.user?.phoneCountryCode,
-              restaurantName: fullFoodOrder.restaurantSeller.businessInfo?.businessName ?? fullFoodOrder.restaurantSeller.user?.name ?? "Restaurant",
-              orderNumber: fullFoodOrder.orderNumber,
-              items: emailItems.map(i => ({ name: i.name, quantity: i.quantity })),
-              customerName: fullFoodOrder.customer.name ?? "Customer",
-              deliveryAddress,
-              deliveryPhone: fullFoodOrder.deliveryPhone
-            })
-          }
-
-          const admins = await prisma.user.findMany({
-            where: { role: "ADMIN" },
-            select: { email: true, phone: true, phoneCountryCode: true }
-          })
-          const adminItems = emailItems.map(i => ({
-            name: i.name,
-            quantity: i.quantity,
-            sellerStoreName: fullFoodOrder.restaurantSeller.businessInfo?.businessName ?? fullFoodOrder.restaurantSeller.user.name ?? "Restaurant",
-            subtotal: i.subtotal
-          }))
-          for (const admin of admins) {
-            await sendAdminNewOrderEmail({
-              to: admin.email,
-              toPhone: admin.phone,
-              phoneCountryCode: admin.phoneCountryCode,
-              orderNumber: fullFoodOrder.orderNumber,
-              customerName: fullFoodOrder.customer.name ?? "Customer",
-              items: adminItems,
-              totalAmount: fullFoodOrder.totalAmount,
-              commissionAmount: fullFoodOrder.commissionAmount || 0
-            })
-          }
-        }
-      } catch (emailErr) {
-        console.error("Failed to send food order placement emails:", emailErr)
-      }
+      await notifyFoodOrderConfirmed(result.id)
     }
 
     return NextResponse.json({

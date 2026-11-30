@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { isAdmin } from "@/lib/rbac"
 import { Prisma } from "@prisma/client"
+import { notifyPayoutDisbursed } from "@/lib/notifications"
 
 export async function POST(request: NextRequest) {
   try {
@@ -413,6 +414,14 @@ export async function POST(request: NextRequest) {
         remainingBalance: currentBalance - disburseAmount,
         payoutRequest,
       }
+    })
+
+    await notifyPayoutDisbursed({
+      sellerSector,
+      sellerId,
+      amount: disburseAmount,
+      payoutMethod: trimmedMethod,
+      payoutReference: trimmedReference,
     })
 
     return NextResponse.json({

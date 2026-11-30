@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { creditHotelSellerForBooking } from "@/lib/hotel-ledger"
-import { sendHotelBookingConfirmationEmail, sendHotelNewBookingEmail, sendAdminNewOrderEmail } from "@/lib/email"
+import { notifyHotelBookingConfirmed } from "@/lib/notifications"
 import { validateCoupon } from "@/lib/coupons"
 import { isSellerSubscriptionActive } from "@/lib/subscriptions"
 import { PlanType } from "@prisma/client"
@@ -337,84 +337,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       }
     }
 
-    // ── Send Email Notifications (Only for COD here; for online prepaid (AfriMoney & Float), sent upon payment confirmation)
+    // ── Send Email, SMS & Mobile FCM Push Notifications (Only for COD here; prepaid sent on payment confirmation)
     if (requestedPaymentMethod === "COD") {
-      try {
-      const customerUser = await prisma.user.findUnique({
-        where: { id: session.user.id! },
-        select: { email: true, name: true, phone: true, phoneCountryCode: true }
-      })
-
-      if (customerUser) {
-        // Send Customer Email / SMS fallback
-        await sendHotelBookingConfirmationEmail({
-          to: customerUser.email,
-          toPhone: customerUser.phone,
-          phoneCountryCode: customerUser.phoneCountryCode,
-          name: customerUser.name ?? "Customer",
-          hotelName: room.hotel.name,
-          roomName: room.name,
-          guestName: booking.guestName,
-          guestPhone: booking.guestPhone,
-          checkInDate: checkInDate.toLocaleDateString(),
-          checkOutDate: checkOutDate.toLocaleDateString(),
-          numberOfRooms: roomsToBook,
-          totalPrice: finalPrice,
-        })
-
-        // Send Hotel Seller Email / SMS fallback
-        const hotelSeller = await prisma.hotelSeller.findUnique({
-          where: { id: room.hotel.hotelSellerId },
-          include: { user: { select: { email: true, name: true, phone: true, phoneCountryCode: true } } }
-        })
-
-        if (hotelSeller?.user?.email || hotelSeller?.user?.phone) {
-          await sendHotelNewBookingEmail({
-            to: hotelSeller.user?.email,
-            toPhone: hotelSeller.user?.phone,
-            phoneCountryCode: hotelSeller.user?.phoneCountryCode,
-            hotelSellerName: hotelSeller.user?.name ?? "Hotel Partner",
-            hotelName: room.hotel.name,
-            roomName: room.name,
-            guestName: booking.guestName,
-            guestPhone: booking.guestPhone,
-            checkInDate: checkInDate.toLocaleDateString(),
-            checkOutDate: checkOutDate.toLocaleDateString(),
-            numberOfRooms: roomsToBook,
-            totalPrice: finalPrice,
-          })
-        }
-
-        // Send Admin Emails
-        const admins = await prisma.user.findMany({
-          where: { role: "ADMIN" },
-          select: { email: true, phone: true, phoneCountryCode: true }
-        })
-
-        const adminItems = [{
-          name: `Booking - Room: ${room.name} at ${room.hotel.name}`,
-          quantity: roomsToBook,
-          sellerStoreName: room.hotel.name,
-          subtotal: finalPrice,
-        }]
-
-        for (const admin of admins) {
-          await sendAdminNewOrderEmail({
-            to: admin.email,
-            toPhone: admin.phone,
-            phoneCountryCode: admin.phoneCountryCode,
-            orderNumber: booking.id,
-            customerName: customerUser.name ?? "Customer",
-            items: adminItems,
-            totalAmount: finalPrice,
-            commissionAmount: commAmount,
-          })
-        }
-      }
-    } catch (emailErr) {
-      console.error("Failed to send hotel booking confirmation emails:", emailErr)
+      await notifyHotelBookingConfirmed(booking.id)
     }
-  }
 
     return NextResponse.json({
       success: true,
