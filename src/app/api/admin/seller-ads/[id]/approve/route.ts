@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { isAdmin } from "@/lib/rbac"
+import { notifySellerAdEvent } from "@/lib/notifications"
 
 export async function POST(
   _request: NextRequest,
@@ -29,6 +30,7 @@ export async function POST(
       where: { id },
       data: { status: "ACTIVE" },
     })
+    await notifySellerAdEvent({ adId: id, event: "APPROVED" })
     return NextResponse.json({ success: true })
   } catch (error) {
     return NextResponse.json(

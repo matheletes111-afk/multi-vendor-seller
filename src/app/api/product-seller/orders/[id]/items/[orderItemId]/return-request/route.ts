@@ -5,6 +5,7 @@ import { isProductSeller } from "@/lib/rbac"
 import { createExchangeReplacementOrderItem } from "@/lib/exchange-replacement"
 import { creditReturnRefundToWalletOnPickup } from "@/lib/return-refund-wallet"
 import { applySellerCreditForExchangeTopUpCollected } from "@/lib/seller-customer-wallet-mirror"
+import { notifyReturnRequestUpdated } from "@/lib/notifications"
 
 type ReturnAction =
   | "ACCEPT"
@@ -102,6 +103,13 @@ export async function PATCH(
         },
       })
     })
+    await notifyReturnRequestUpdated({
+      returnRequestId: req.id,
+      orderId,
+      orderItemId,
+      action: "EXCHANGE_TOP_UP_RECEIVED",
+      resolutionType: req.resolutionType,
+    })
     return NextResponse.json({ success: true, returnRequest: updated })
   }
 
@@ -146,6 +154,13 @@ export async function PATCH(
             },
           })
         })
+        await notifyReturnRequestUpdated({
+          returnRequestId: req.id,
+          orderId,
+          orderItemId,
+          action: "ACCEPT",
+          resolutionType: req.resolutionType,
+        })
         return NextResponse.json({ success: true, returnRequest: updated })
       } catch (e) {
         const msg = e instanceof Error ? e.message : "Failed to create exchange replacement"
@@ -158,6 +173,13 @@ export async function PATCH(
       data: { status: "ACCEPTED", pickupStatus: "PENDING", refundStatus: "PENDING" },
       select: { id: true, status: true, pickupStatus: true, refundStatus: true, resolutionType: true },
     })
+    await notifyReturnRequestUpdated({
+      returnRequestId: req.id,
+      orderId,
+      orderItemId,
+      action: "ACCEPT",
+      resolutionType: req.resolutionType,
+    })
     return NextResponse.json({ success: true, returnRequest: updated })
   }
 
@@ -169,6 +191,13 @@ export async function PATCH(
       where: { id: req.id },
       data: { status: "REJECTED" },
       select: { id: true, status: true, pickupStatus: true, refundStatus: true, resolutionType: true },
+    })
+    await notifyReturnRequestUpdated({
+      returnRequestId: req.id,
+      orderId,
+      orderItemId,
+      action: "REJECT",
+      resolutionType: req.resolutionType,
     })
     return NextResponse.json({ success: true, returnRequest: updated })
   }
@@ -212,6 +241,13 @@ export async function PATCH(
           select: { id: true, status: true, pickupStatus: true, refundStatus: true, resolutionType: true },
         })
       })
+      await notifyReturnRequestUpdated({
+        returnRequestId: req.id,
+        orderId,
+        orderItemId,
+        action: "PICKUP_COMPLETED",
+        resolutionType: req.resolutionType,
+      })
       return NextResponse.json({ success: true, returnRequest: updated })
     }
 
@@ -219,6 +255,13 @@ export async function PATCH(
       where: { id: req.id },
       data: { pickupStatus: "COMPLETED" },
       select: { id: true, status: true, pickupStatus: true, refundStatus: true, resolutionType: true },
+    })
+    await notifyReturnRequestUpdated({
+      returnRequestId: req.id,
+      orderId,
+      orderItemId,
+      action: "PICKUP_COMPLETED",
+      resolutionType: req.resolutionType,
     })
     return NextResponse.json({ success: true, returnRequest: updated })
   }
@@ -271,6 +314,14 @@ export async function PATCH(
       where: { id: req.id },
       select: { id: true, status: true, pickupStatus: true, refundStatus: true, resolutionType: true },
     })
+  })
+
+  await notifyReturnRequestUpdated({
+    returnRequestId: req.id,
+    orderId,
+    orderItemId,
+    action: "REFUND_COMPLETED",
+    resolutionType: req.resolutionType,
   })
 
   return NextResponse.json({ success: true, returnRequest: updated })

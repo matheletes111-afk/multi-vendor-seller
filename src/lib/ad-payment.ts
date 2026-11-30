@@ -7,6 +7,7 @@ import {
 } from "@/lib/flot"
 import { validateSellerCoupon, recordSellerCouponUsage } from "@/lib/coupons"
 import { initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
+import { notifySellerAdEvent } from "@/lib/notifications"
 
 export interface InitiateAdPaymentParams {
   adId: string
@@ -88,6 +89,8 @@ export async function initiateAdPayment(
         sellerAdId: adId,
       }).catch((e) => console.warn("[AdPayment] Error recording coupon usage:", e))
     }
+
+    await notifySellerAdEvent({ adId, event: "PAYMENT_COMPLETED" })
 
     return {
       success: true,
@@ -211,31 +214,39 @@ export async function reconcileAdPayment(identifier: { adId?: string; orderId?: 
   }
 
   if (attempt.status === "completed") {
-    const updated = await prisma.sellerAd.update({
-      where: { id: ad.id },
+    const transitioned = await prisma.sellerAd.updateMany({
+      where: { id: ad.id, paymentStatus: { not: "COMPLETED" } },
       data: {
         paymentStatus: "COMPLETED",
         paidAt: new Date(),
       },
     })
+    const updated = await prisma.sellerAd.findUnique({ where: { id: ad.id } })
+    if (transitioned.count > 0) {
+      await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_COMPLETED" })
+    }
     return {
       success: true,
       status: "COMPLETED",
-      ad: updated,
+      ad: updated ?? ad,
     }
   }
 
   if (attempt.status === "failed" && ad.paymentStatus !== "FAILED") {
-    const updated = await prisma.sellerAd.update({
-      where: { id: ad.id },
+    const transitionedFail = await prisma.sellerAd.updateMany({
+      where: { id: ad.id, paymentStatus: "PENDING" },
       data: {
         paymentStatus: "FAILED",
       },
     })
+    const updated = await prisma.sellerAd.findUnique({ where: { id: ad.id } })
+    if (transitionedFail.count > 0) {
+      await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_FAILED" })
+    }
     return {
       success: true,
       status: "FAILED",
-      ad: updated,
+      ad: updated ?? ad,
     }
   }
 
@@ -344,14 +355,17 @@ export async function initiateAfriMoneyAdPayment(
     ad.payableAmount != null ? Number(ad.payableAmount) : Number(ad.totalBudget)
 
   if (payableAmount <= 0) {
-    await prisma.sellerAd.update({
-      where: { id: ad.id },
+    const transitioned = await prisma.sellerAd.updateMany({
+      where: { id: ad.id, paymentStatus: { not: "COMPLETED" } },
       data: {
         paymentStatus: "COMPLETED",
         paymentMethod: "AFRIMONEY",
         paidAt: new Date(),
       },
     })
+    if (transitioned.count > 0) {
+      await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_COMPLETED" })
+    }
     return {
       success: true,
       payableAmount: 0,

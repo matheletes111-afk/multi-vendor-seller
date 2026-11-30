@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { isProductSeller } from "@/lib/rbac"
-import { sendOrderItemStatusUpdateEmail } from "@/lib/email"
+import { notifyOrderItemStatusUpdated } from "@/lib/notifications"
 
 import type {
   PatchOrderStatusPayload,
@@ -657,7 +657,7 @@ export async function PATCH(
     const [fullOrder, sellerStore] = await Promise.all([
       prisma.order.findUnique({
         where: { id: orderId },
-        include: { customer: { select: { email: true, phone: true, phoneCountryCode: true, name: true } } },
+        include: { customer: { select: { id: true, email: true, phone: true, phoneCountryCode: true, name: true } } },
       }),
       prisma.store.findUnique({
         where: { sellerId: seller.id },
@@ -676,6 +676,9 @@ export async function PATCH(
     otpData = await sendDeliveryOtp({
       toEmail: fullOrder.customer.email,
       toPhone: combinedPhone,
+      phoneCountryCode: fullOrder.customer.phoneCountryCode,
+      userId: fullOrder.customer.id,
+      orderId: fullOrder.id,
       orderNumber: fullOrder.orderNumber,
       customerName: fullOrder.customer.name,
       sellerStoreName: sellerStore?.name || "Seller Store",
@@ -799,30 +802,28 @@ export async function PATCH(
     return NextResponse.json({ error: message }, { status: 500 })
   }
 
-  // ── Send Email Notifications ───────────────────────────────────────────────
-  try {
-    const fullOrder = await prisma.order.findUnique({
-      where: { id: orderId },
-      include: {
-        customer: { select: { email: true, name: true, phone: true, phoneCountryCode: true } },
-        items: { where: { id: { in: targetItemIds } } },
-      },
-    })
-    if (fullOrder && fullOrder.customer) {
-      for (const item of fullOrder.items) {
-        await sendOrderItemStatusUpdateEmail({
-          to: fullOrder.customer.email,
-          toPhone: fullOrder.customer.phone,
-          phoneCountryCode: fullOrder.customer.phoneCountryCode,
-          name: fullOrder.customer.name ?? "Customer",
+  // ── Send Email, SMS & Mobile FCM Push Notifications ────────────────────────
+  if (!(status === "OUT_FOR_DELIVERY" && otpData)) {
+    try {
+      const fullOrder = await prisma.order.findUnique({
+        where: { id: orderId },
+        include: {
+          customer: { select: { id: true, email: true, name: true, phone: true, phoneCountryCode: true } },
+          items: { where: { id: { in: targetItemIds } } },
+        },
+      })
+      if (fullOrder && fullOrder.customer) {
+        await notifyOrderItemStatusUpdated({
+          orderId: fullOrder.id,
           orderNumber: fullOrder.orderNumber,
-          itemName: item.productNameSnapshot ?? item.serviceNameSnapshot ?? "Item",
+          customer: fullOrder.customer,
+          items: fullOrder.items,
           status,
         })
       }
+    } catch (emailErr) {
+      console.error("Failed to send status update notification:", emailErr)
     }
-  } catch (emailErr) {
-    console.error("Failed to send status update email:", emailErr)
   }
 
   // If order was cancelled, notify any assigned riders via push & email

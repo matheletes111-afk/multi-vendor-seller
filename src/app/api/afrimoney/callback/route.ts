@@ -2,6 +2,16 @@ import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { activateOrQueuePurchase } from "@/lib/subscriptions"
 import { creditHotelSellerForBooking } from "@/lib/hotel-ledger"
+import { PlanType } from "@prisma/client"
+import {
+  notifyFoodOrderConfirmed,
+  notifyHotelBookingConfirmed,
+  notifyPaymentFailed,
+  notifyProductServiceOrderConfirmed,
+  notifySellerAdEvent,
+  notifySubscriptionActivated,
+  notifySubscriptionPaymentFailed,
+} from "@/lib/notifications"
 
 export const dynamic = "force-dynamic"
 
@@ -134,28 +144,48 @@ export async function POST(request: NextRequest) {
           console.log(`[AfriMoney Callback] Matched Food Order ${foodOrder.orderNumber} (id: ${foodOrder.id})`)
           const wasPending = foodOrder.paymentStatus === "PENDING"
 
-          await prisma.foodOrder.update({
-            where: { id: foodOrder.id },
-            data: {
-              status: isSuccess
-                ? "CONFIRMED"
-                : isFailed
-                ? "CANCELLED"
-                : foodOrder.status,
-              paymentStatus: isSuccess ? "COMPLETED" : isFailed ? "FAILED" : foodOrder.paymentStatus,
-              paymentMethod: "AFRIMONEY",
-              afriTxnId: transactionId || foodOrder.afriTxnId,
-              afriFtxnId: ftxnId || foodOrder.afriFtxnId,
-              afriMsisdn: payerMsisdn || body.msisdn || foodOrder.afriMsisdn,
-              paidAt: isSuccess ? (foodOrder.paidAt || new Date()) : foodOrder.paidAt,
-              settlementStatus: isSuccess ? "ESCROW_HELD" : (isFailed ? "CANCELLED" : foodOrder.settlementStatus),
-            },
-          })
-
-          if (isFailed && wasPending) {
-            await prisma.couponUsage.deleteMany({
-              where: { foodOrderId: foodOrder.id },
-            }).catch(() => null)
+          if (isSuccess) {
+            const transitioned = await prisma.foodOrder.updateMany({
+              where: { id: foodOrder.id, paymentStatus: { not: "COMPLETED" } },
+              data: {
+                status: "CONFIRMED",
+                paymentStatus: "COMPLETED",
+                paymentMethod: "AFRIMONEY",
+                afriTxnId: transactionId || foodOrder.afriTxnId,
+                afriFtxnId: ftxnId || foodOrder.afriFtxnId,
+                afriMsisdn: payerMsisdn || body.msisdn || foodOrder.afriMsisdn,
+                paidAt: foodOrder.paidAt || new Date(),
+                settlementStatus: "ESCROW_HELD",
+              },
+            })
+            if (transitioned.count > 0) {
+              await notifyFoodOrderConfirmed(foodOrder.id)
+            }
+          } else if (isFailed) {
+            const transitionedFail = await prisma.foodOrder.updateMany({
+              where: { id: foodOrder.id, paymentStatus: "PENDING" },
+              data: {
+                status: "CANCELLED",
+                paymentStatus: "FAILED",
+                paymentMethod: "AFRIMONEY",
+                afriTxnId: transactionId || foodOrder.afriTxnId,
+                afriFtxnId: ftxnId || foodOrder.afriFtxnId,
+                afriMsisdn: payerMsisdn || body.msisdn || foodOrder.afriMsisdn,
+                settlementStatus: "CANCELLED",
+              },
+            })
+            if (transitionedFail.count > 0 && wasPending) {
+              await prisma.couponUsage.deleteMany({
+                where: { foodOrderId: foodOrder.id },
+              }).catch(() => null)
+              await notifyPaymentFailed({
+                userId: foodOrder.customerId,
+                entityType: "FOOD_ORDER",
+                reference: foodOrder.orderNumber,
+                entityId: foodOrder.id,
+                amount: foodOrder.totalAmount,
+              })
+            }
           }
         }
       }
@@ -187,17 +217,36 @@ export async function POST(request: NextRequest) {
           matchedCategory = "SELLER_AD";
           console.log(`[AfriMoney Callback] Matched SellerAd ${ad.id} (sellerId: ${ad.sellerId || ad.hotelSellerId || ad.restaurantSellerId || "customer"}, ftxnId: ${ftxnId})`);
 
-          await prisma.sellerAd.update({
-            where: { id: ad.id },
-            data: {
-              paymentStatus: isSuccess ? "COMPLETED" : isFailed ? "FAILED" : ad.paymentStatus,
-              paymentMethod: "AFRIMONEY",
-              paidAt: isSuccess ? (ad.paidAt || new Date()) : ad.paidAt,
-              afriTxnId: transactionId || ad.afriTxnId,
-              afriFtxnId: ftxnId || transactionId || ad.afriFtxnId,
-              afriMsisdn: payerMsisdn || body.msisdn || ad.afriMsisdn,
-            },
-          });
+          if (isSuccess) {
+            const transitioned = await prisma.sellerAd.updateMany({
+              where: { id: ad.id, paymentStatus: { not: "COMPLETED" } },
+              data: {
+                paymentStatus: "COMPLETED",
+                paymentMethod: "AFRIMONEY",
+                paidAt: ad.paidAt || new Date(),
+                afriTxnId: transactionId || ad.afriTxnId,
+                afriFtxnId: ftxnId || transactionId || ad.afriFtxnId,
+                afriMsisdn: payerMsisdn || body.msisdn || ad.afriMsisdn,
+              },
+            })
+            if (transitioned.count > 0) {
+              await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_COMPLETED" })
+            }
+          } else if (isFailed) {
+            const transitionedFail = await prisma.sellerAd.updateMany({
+              where: { id: ad.id, paymentStatus: "PENDING" },
+              data: {
+                paymentStatus: "FAILED",
+                paymentMethod: "AFRIMONEY",
+                afriTxnId: transactionId || ad.afriTxnId,
+                afriFtxnId: ftxnId || transactionId || ad.afriFtxnId,
+                afriMsisdn: payerMsisdn || body.msisdn || ad.afriMsisdn,
+              },
+            })
+            if (transitionedFail.count > 0) {
+              await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_FAILED" })
+            }
+          }
         }
       }
 
@@ -218,53 +267,73 @@ export async function POST(request: NextRequest) {
           console.log(`[AfriMoney Callback] Matched Hotel Booking (id: ${booking.id})`)
           const wasPending = booking.paymentStatus === "PENDING"
 
-          await prisma.hotelBooking.update({
-            where: { id: booking.id },
-            data: {
-              status: isSuccess
-                ? "CONFIRMED"
-                : isFailed
-                ? "CANCELLED"
-                : booking.status,
-              paymentStatus: isSuccess ? "COMPLETED" : isFailed ? "FAILED" : booking.paymentStatus,
-              paymentMethod: "AFRIMONEY",
-              afriTxnId: transactionId || booking.afriTxnId,
-              afriFtxnId: ftxnId || booking.afriFtxnId,
-              afriMsisdn: payerMsisdn || body.msisdn || booking.afriMsisdn,
-              paidAt: isSuccess ? (booking.paidAt || new Date()) : booking.paidAt,
-              settlementStatus: isSuccess ? "ESCROW_HELD" : (isFailed ? "CANCELLED" : booking.settlementStatus),
-            },
-          })
-
           if (isSuccess) {
+            const transitioned = await prisma.hotelBooking.updateMany({
+              where: { id: booking.id, paymentStatus: { not: "COMPLETED" } },
+              data: {
+                status: "CONFIRMED",
+                paymentStatus: "COMPLETED",
+                paymentMethod: "AFRIMONEY",
+                afriTxnId: transactionId || booking.afriTxnId,
+                afriFtxnId: ftxnId || booking.afriFtxnId,
+                afriMsisdn: payerMsisdn || body.msisdn || booking.afriMsisdn,
+                paidAt: booking.paidAt || new Date(),
+                settlementStatus: "ESCROW_HELD",
+              },
+            })
+
             await creditHotelSellerForBooking(prisma, booking.id).catch((err) =>
               console.error("[AfriMoney Callback] creditHotelSellerForBooking error:", err)
             )
-          }
-
-          if (isFailed && wasPending) {
-            // Rollback room availability only if it was pending
-            try {
-              const start = new Date(booking.checkIn)
-              const end = new Date(booking.checkOut)
-              for (let d = new Date(start); d < end; d.setDate(d.getDate() + 1)) {
-                await prisma.roomAvailability.updateMany({
-                  where: {
-                    roomId: booking.roomId,
-                    date: new Date(d.toISOString().split("T")[0]),
-                  },
-                  data: {
-                    bookedCount: { decrement: booking.numberOfRooms },
-                  },
-                })
-              }
-            } catch (availErr) {
-              console.warn("[AfriMoney Callback] Could not release room availability:", availErr)
+            if (transitioned.count > 0) {
+              await notifyHotelBookingConfirmed(booking.id)
             }
+          } else if (isFailed) {
+            const transitionedFail = await prisma.hotelBooking.updateMany({
+              where: { id: booking.id, paymentStatus: "PENDING" },
+              data: {
+                status: "CANCELLED",
+                paymentStatus: "FAILED",
+                paymentMethod: "AFRIMONEY",
+                afriTxnId: transactionId || booking.afriTxnId,
+                afriFtxnId: ftxnId || booking.afriFtxnId,
+                afriMsisdn: payerMsisdn || body.msisdn || booking.afriMsisdn,
+                settlementStatus: "CANCELLED",
+              },
+            })
 
-            await prisma.couponUsage.deleteMany({
-              where: { hotelBookingId: booking.id },
-            }).catch(() => null)
+            if (transitionedFail.count > 0 && wasPending) {
+              // Rollback room availability only if it was pending
+              try {
+                const start = new Date(booking.checkIn)
+                const end = new Date(booking.checkOut)
+                for (let d = new Date(start); d < end; d.setDate(d.getDate() + 1)) {
+                  await prisma.roomAvailability.updateMany({
+                    where: {
+                      roomId: booking.roomId,
+                      date: new Date(d.toISOString().split("T")[0]),
+                    },
+                    data: {
+                      bookedCount: { decrement: booking.numberOfRooms },
+                    },
+                  })
+                }
+              } catch (availErr) {
+                console.warn("[AfriMoney Callback] Could not release room availability:", availErr)
+              }
+
+              await prisma.couponUsage.deleteMany({
+                where: { hotelBookingId: booking.id },
+              }).catch(() => null)
+
+              await notifyPaymentFailed({
+                userId: booking.userId,
+                entityType: "HOTEL_BOOKING",
+                reference: booking.id,
+                entityId: booking.id,
+                amount: booking.totalPrice,
+              })
+            }
           }
         }
       }
@@ -319,8 +388,8 @@ export async function POST(request: NextRequest) {
             })
           } else if (isFailed) {
             // Safe failure update: Only update the pending purchase ledger, never cancel active subscriptions
-            await prisma.subscriptionPurchase.update({
-              where: { id: purchase.id },
+            const transitionedFail = await prisma.subscriptionPurchase.updateMany({
+              where: { id: purchase.id, status: "PENDING_PAYMENT" },
               data: {
                 status: "FAILED",
                 afriTxnId: transactionId || purchase.afriTxnId,
@@ -328,6 +397,9 @@ export async function POST(request: NextRequest) {
                 afriMsisdn: payerMsisdn || body.msisdn || purchase.afriMsisdn,
               },
             })
+            if (transitionedFail.count > 0) {
+              await notifySubscriptionPaymentFailed(purchase.id)
+            }
           }
         }
 
@@ -359,6 +431,10 @@ export async function POST(request: NextRequest) {
               ? new Date(sub.currentPeriodEnd.getTime() + 30 * 24 * 60 * 60 * 1000)
               : new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000)
 
+            const alreadyNotified = Boolean(
+              isSuccess && sub.status === "ACTIVE" && transactionId && sub.afriTxnId === transactionId
+            )
+
             await prisma.subscription.update({
               where: { id: sub.id },
               data: {
@@ -375,6 +451,20 @@ export async function POST(request: NextRequest) {
                 currentPeriodEnd: isSuccess ? periodEnd : sub.currentPeriodEnd,
               },
             })
+
+            if (isSuccess && !alreadyNotified) {
+              const plan = await prisma.plan
+                .findUnique({ where: { id: sub.planId }, select: { name: true, displayName: true } })
+                .catch(() => null)
+              await notifySubscriptionActivated({
+                sellerType: PlanType.PRODUCT_SERVICE,
+                sellerId: sub.sellerId,
+                planName: plan?.displayName || plan?.name || "Subscription",
+                status: "ACTIVE",
+                periodEnd,
+                paymentMethod: "AFRIMONEY",
+              })
+            }
           }
         }
 
@@ -406,6 +496,10 @@ export async function POST(request: NextRequest) {
               ? new Date(hotelSub.currentPeriodEnd.getTime() + 30 * 24 * 60 * 60 * 1000)
               : new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000)
 
+            const alreadyNotified = Boolean(
+              isSuccess && hotelSub.status === "ACTIVE" && transactionId && hotelSub.afriTxnId === transactionId
+            )
+
             await prisma.hotelSubscription.update({
               where: { id: hotelSub.id },
               data: {
@@ -422,6 +516,20 @@ export async function POST(request: NextRequest) {
                 currentPeriodEnd: isSuccess ? periodEnd : hotelSub.currentPeriodEnd,
               },
             })
+
+            if (isSuccess && !alreadyNotified) {
+              const plan = await prisma.plan
+                .findUnique({ where: { id: hotelSub.planId }, select: { name: true, displayName: true } })
+                .catch(() => null)
+              await notifySubscriptionActivated({
+                sellerType: PlanType.HOTEL,
+                sellerId: hotelSub.hotelSellerId,
+                planName: plan?.displayName || plan?.name || "Subscription",
+                status: "ACTIVE",
+                periodEnd,
+                paymentMethod: "AFRIMONEY",
+              })
+            }
           }
         }
 
@@ -453,6 +561,10 @@ export async function POST(request: NextRequest) {
               ? new Date(restSub.currentPeriodEnd.getTime() + 30 * 24 * 60 * 60 * 1000)
               : new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000)
 
+            const alreadyNotified = Boolean(
+              isSuccess && restSub.status === "ACTIVE" && transactionId && restSub.afriTxnId === transactionId
+            )
+
             await prisma.restaurantSubscription.update({
               where: { id: restSub.id },
               data: {
@@ -469,6 +581,20 @@ export async function POST(request: NextRequest) {
                 currentPeriodEnd: isSuccess ? periodEnd : restSub.currentPeriodEnd,
               },
             })
+
+            if (isSuccess && !alreadyNotified) {
+              const plan = await prisma.plan
+                .findUnique({ where: { id: restSub.planId }, select: { name: true, displayName: true } })
+                .catch(() => null)
+              await notifySubscriptionActivated({
+                sellerType: PlanType.RESTAURANT,
+                sellerId: restSub.restaurantSellerId,
+                planName: plan?.displayName || plan?.name || "Subscription",
+                status: "ACTIVE",
+                periodEnd,
+                paymentMethod: "AFRIMONEY",
+              })
+            }
           }
         }
       }
@@ -494,20 +620,39 @@ export async function POST(request: NextRequest) {
           console.log(`[AfriMoney Callback] Matched Product/Service Order ${order.orderNumber} (id: ${order.id})`)
           const wasPending = order.paymentStatus === "PENDING"
 
-          await prisma.order.update({
-            where: { id: order.id },
-            data: {
-              paymentStatus: isSuccess ? "COMPLETED" : isFailed ? "FAILED" : order.paymentStatus,
-              status: isSuccess && order.status === "PENDING" ? "CONFIRMED" : (isFailed && order.status === "PENDING" ? "CANCELLED" : order.status),
-              paymentMethod: "AFRIMONEY",
-              afriTxnId: transactionId || order.afriTxnId,
-              afriFtxnId: ftxnId || order.afriFtxnId,
-              afriMsisdn: payerMsisdn || body.msisdn || order.afriMsisdn,
-              paidAt: isSuccess ? (order.paidAt || new Date()) : order.paidAt,
-            },
-          })
+          let transitionedSuccess = false
+          let transitionedFail = false
 
           if (isSuccess) {
+            const res = await prisma.order.updateMany({
+              where: { id: order.id, paymentStatus: { not: "COMPLETED" } },
+              data: {
+                paymentStatus: "COMPLETED",
+                status: order.status === "PENDING" ? "CONFIRMED" : order.status,
+                paymentMethod: "AFRIMONEY",
+                afriTxnId: transactionId || order.afriTxnId,
+                afriFtxnId: ftxnId || order.afriFtxnId,
+                afriMsisdn: payerMsisdn || body.msisdn || order.afriMsisdn,
+                paidAt: order.paidAt || new Date(),
+              },
+            })
+            transitionedSuccess = res.count > 0
+          } else if (isFailed) {
+            const res = await prisma.order.updateMany({
+              where: { id: order.id, paymentStatus: "PENDING" },
+              data: {
+                paymentStatus: "FAILED",
+                status: order.status === "PENDING" ? "CANCELLED" : order.status,
+                paymentMethod: "AFRIMONEY",
+                afriTxnId: transactionId || order.afriTxnId,
+                afriFtxnId: ftxnId || order.afriFtxnId,
+                afriMsisdn: payerMsisdn || body.msisdn || order.afriMsisdn,
+              },
+            })
+            transitionedFail = res.count > 0
+          }
+
+          if (isSuccess && transitionedSuccess) {
             // Clear cart for customer upon verified payment
             await prisma.cartItem.deleteMany({
               where: { userId: order.customerId },
@@ -542,7 +687,9 @@ export async function POST(request: NextRequest) {
                 })),
               }).catch(() => null)
             }
-          } else if (isFailed && wasPending) {
+
+            await notifyProductServiceOrderConfirmed(order.id)
+          } else if (isFailed && wasPending && transitionedFail) {
             // Update items to CANCELLED
             await prisma.orderItem.updateMany({
               where: { orderId: order.id, itemStatus: "PENDING" },
@@ -572,6 +719,14 @@ export async function POST(request: NextRequest) {
             await prisma.couponUsage.deleteMany({
               where: { orderId: order.id },
             }).catch(() => null)
+
+            await notifyPaymentFailed({
+              userId: order.customerId,
+              entityType: "ORDER",
+              reference: order.orderNumber,
+              entityId: order.id,
+              amount: order.totalAmount,
+            })
           }
 
           // Upsert Payment table record

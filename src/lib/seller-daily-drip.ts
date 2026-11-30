@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma"
 import { sendSellerDripEmail } from "@/lib/email"
 import { getDefaultDripTemplate, DripTemplateItem } from "@/lib/seller-drip-defaults"
+import { sendPushNotificationToUser } from "@/lib/firebase-messaging"
 
 export interface SellerDailyDripOptions {
   dryRun?: boolean
@@ -124,6 +125,7 @@ export async function runSellerDailyDripSweep(
   // Normalise into standard candidate array
   interface Candidate {
     id: string
+    userId: string
     sellerType: "PRODUCT" | "SERVICE" | "HOTEL" | "RESTAURANT"
     email: string | null
     name: string | null
@@ -136,6 +138,7 @@ export async function runSellerDailyDripSweep(
     if (s.user?.email) {
       candidates.push({
         id: s.id,
+        userId: s.userId,
         sellerType: s.type === "SERVICE" ? "SERVICE" : "PRODUCT",
         email: s.user.email,
         name: s.user.name || null,
@@ -148,6 +151,7 @@ export async function runSellerDailyDripSweep(
     if (h.user?.email) {
       candidates.push({
         id: h.id,
+        userId: h.userId,
         sellerType: "HOTEL",
         email: h.user.email,
         name: h.user.name || null,
@@ -160,6 +164,7 @@ export async function runSellerDailyDripSweep(
     if (r.user?.email) {
       candidates.push({
         id: r.id,
+        userId: r.userId,
         sellerType: "RESTAURANT",
         email: r.user.email,
         name: r.user.name || null,
@@ -293,6 +298,22 @@ export async function runSellerDailyDripSweep(
 
         if (sendResult.success) {
           sentCount++
+          const dripMsg = (tpl.headline || tpl.body || "").trim()
+          const dripBody = dripMsg.length > 180 ? `${dripMsg.slice(0, 177)}...` : dripMsg
+          await sendPushNotificationToUser(c.userId, {
+            title: tpl.subject || `MEEEM Day ${nextDayNumber} Growth Tip`,
+            body: dripBody || "Open your MEEEM Seller app to check today's growth tip.",
+            data: {
+              type: "SELLER_DAILY_DRIP",
+              sellerId: c.id,
+              sellerType: c.sellerType,
+              dayNumber: String(nextDayNumber),
+              screen: "seller_dashboard",
+            },
+          }).catch((pushErr) => {
+            console.error(`[seller-daily-drip] FCM push failed for seller ${c.id}:`, pushErr)
+          })
+
           await prisma.sellerDripLog.create({
             data: {
               sellerId: c.id,

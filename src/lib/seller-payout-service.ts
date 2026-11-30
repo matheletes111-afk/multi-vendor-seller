@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma"
+import { notifyPayoutRequested } from "@/lib/notifications"
 
 export type SellerSector = "PRODUCT" | "SERVICE" | "HOTEL" | "RESTAURANT" | "RIDER"
 
@@ -131,6 +132,13 @@ export async function requestSellerPayout({
       },
     }).catch(() => null)
   }
+
+  await notifyPayoutRequested({
+    sellerSector,
+    sellerId,
+    amount: netBalance,
+    payoutMethod,
+  })
 
   return payoutRequest
 }

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { getMobileCustomerAuth } from "@/app/mobileapi/_helpers/customer-auth"
 import { prisma } from "@/lib/prisma"
 import { debitHotelSellerForCancellation } from "@/lib/hotel-ledger"
-import { sendHotelBookingStatusUpdateEmail } from "@/lib/email"
+import { notifyHotelBookingCancelled } from "@/lib/notifications"
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -54,6 +54,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
 
     const roomsToRelease = booking.numberOfRooms
+    const isRefunded = booking.paymentStatus === "COMPLETED" && booking.totalPrice > 0
 
     await prisma.$transaction(async (tx) => {
       // 1. Update Booking status to CANCELLED
@@ -62,7 +63,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         data: { status: "CANCELLED" }
       })
 
-      // Debit the hotel seller balance & create ledger transaction
+      // Debit the hotel seller balance & create ledger transaction (no-op for COD/unpaid)
       await debitHotelSellerForCancellation(tx, bookingId)
 
       // 2. Decrement bookedCount in room availability for each stay date
@@ -91,66 +92,60 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         }
       }
 
-      // 3. Refund to user wallet balance
-      const refundAmount = booking.totalPrice
-      await tx.user.update({
-        where: { id: userId },
-        data: {
-          walletBalance: { increment: refundAmount }
-        }
-      })
+      // 3. Refund to user wallet balance ONLY if prepaid payment was actually completed
+      if (isRefunded) {
+        const refundAmount = booking.totalPrice
+        await tx.user.update({
+          where: { id: userId },
+          data: {
+            walletBalance: { increment: refundAmount }
+          }
+        })
 
-      // 4. Create WalletTransaction log
-      await tx.walletTransaction.create({
-        data: {
-          userId,
-          amount: refundAmount,
-          reason: `Hotel Booking Cancellation Refund`,
-          note: `Refund for booking ID: ${bookingId}`
-        }
-      })
+        // 4. Create WalletTransaction log
+        await tx.walletTransaction.create({
+          data: {
+            userId,
+            amount: refundAmount,
+            reason: `Hotel Booking Cancellation Refund`,
+            note: `Refund for booking ID: ${bookingId}`
+          }
+        })
+      }
     })
 
-    // ── Send Email Notifications ───────────────────────────────────────────────
+    // ── Send Email, SMS & Mobile FCM Push Notifications ──────────────────────
     try {
-      const customerUser = await prisma.user.findUnique({
-        where: { id: userId },
-        select: { email: true, name: true, phone: true, phoneCountryCode: true }
-      })
+      const [customerUser, hotelSeller] = await Promise.all([
+        prisma.user.findUnique({
+          where: { id: userId },
+          select: { id: true, email: true, name: true, phone: true, phoneCountryCode: true },
+        }),
+        prisma.hotelSeller.findUnique({
+          where: { id: booking.room.hotel.hotelSellerId },
+          include: { user: { select: { id: true, email: true, name: true, phone: true, phoneCountryCode: true } } },
+        }),
+      ])
 
       if (customerUser) {
-        // Send Customer Email / SMS fallback
-        await sendHotelBookingStatusUpdateEmail({
-          to: customerUser.email,
-          toPhone: customerUser.phone,
-          phoneCountryCode: customerUser.phoneCountryCode,
-          name: customerUser.name ?? "Customer",
+        await notifyHotelBookingCancelled({
+          bookingId,
           hotelName: booking.room.hotel.name,
-          status: "CANCELLED",
+          customer: customerUser,
+          hotelSellerUser: hotelSeller?.user ?? null,
+          isRefunded,
         })
-
-        // Send Hotel Seller Email / SMS fallback
-        const hotelSeller = await prisma.hotelSeller.findUnique({
-          where: { id: booking.room.hotel.hotelSellerId },
-          include: { user: { select: { email: true, name: true, phone: true, phoneCountryCode: true } } }
-        })
-
-        if (hotelSeller?.user?.email || hotelSeller?.user?.phone) {
-          await sendHotelBookingStatusUpdateEmail({
-            to: hotelSeller.user?.email,
-            toPhone: hotelSeller.user?.phone,
-            phoneCountryCode: hotelSeller.user?.phoneCountryCode,
-            name: hotelSeller.user?.name ?? "Hotel Partner",
-            hotelName: booking.room.hotel.name,
-            status: `CANCELLED BY CUSTOMER (Booking ID: ${bookingId})`,
-          })
-        }
       }
     } catch (emailErr) {
-      console.error("Failed to send booking cancellation emails:", emailErr)
+      console.error("Failed to send booking cancellation notifications:", emailErr)
     }
 
-    return NextResponse.json({ success: true, message: "Booking cancelled and refund processed successfully." })
+    return NextResponse.json({
+      success: true,
+      message: isRefunded
+        ? "Booking cancelled and refund processed successfully."
+        : "Booking cancelled successfully.",
+    })
   } catch (error) {
     console.error("Cancellation error:", error)
     return NextResponse.json({ success: false, error: "Internal server error" }, { status: 500 })

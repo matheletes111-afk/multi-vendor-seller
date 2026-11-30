@@ -3,7 +3,7 @@ import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { isAdmin } from "@/lib/rbac"
 import { validateProductOrServiceSellerApproval } from "@/lib/seller-approval-validation"
-import { sendSellerApprovalEmail } from "@/lib/email"
+import { notifySellerAccountStatus } from "@/lib/notifications"
 import { PlanType } from "@prisma/client"
 import { assignFreePlanOnApproval } from "@/lib/subscriptions"
 
@@ -73,16 +73,28 @@ export async function POST(
             })
         }
 
-        if (action === "approve" && (seller.user?.email || seller.user?.phone)) {
+        const statusAction =
+            action === "approve"
+                ? "APPROVE"
+                : action === "reject"
+                ? "REJECT"
+                : action === "correction"
+                ? "CORRECTION"
+                : null
+
+        if (statusAction) {
             try {
-                await sendSellerApprovalEmail({
-                    to: seller.user?.email,
-                    toPhone: seller.user?.phone,
+                await notifySellerAccountStatus({
+                    userId: seller.userId,
+                    name: seller.user?.name ?? "Seller",
+                    email: seller.user?.email,
+                    phone: seller.user?.phone,
                     phoneCountryCode: seller.user?.phoneCountryCode,
-                    name: seller.user.name ?? "Seller",
+                    action: statusAction,
+                    feedback: feedback ?? null,
                 })
-            } catch (emailErr) {
-                console.error("Failed to send seller approval email:", emailErr)
+            } catch (notifyErr) {
+                console.error("Failed to send seller status notification:", notifyErr)
             }
         }
 

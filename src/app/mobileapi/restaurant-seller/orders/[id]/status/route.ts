@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma"
 import { UserRole, OrderStatus } from "@prisma/client"
 import { getMobileHotelRestaurantSellerAuth } from "../../../../_helpers/hotel-restaurant-seller-auth"
 import { creditRestaurantSellerForDelivery } from "@/lib/restaurant-ledger"
-import { sendFoodOrderStatusUpdateEmail } from "@/lib/email"
+import { notifyFoodOrderStatusUpdated } from "@/lib/notifications"
 
 export const dynamic = "force-dynamic"
 
@@ -58,24 +58,22 @@ export async function PUT(
       return up
     })
 
-    // ── Send Email/SMS Notifications ──────────────────────────────────────────
+    // ── Send Email, SMS & Mobile FCM Push Notifications ──────────────────────
     try {
       const fullFoodOrder = await prisma.foodOrder.findUnique({
         where: { id },
-        include: { customer: { select: { email: true, name: true, phone: true, phoneCountryCode: true } } }
+        include: { customer: { select: { id: true, email: true, name: true, phone: true, phoneCountryCode: true } } }
       })
       if (fullFoodOrder && fullFoodOrder.customer) {
-        await sendFoodOrderStatusUpdateEmail({
-          to: fullFoodOrder.customer.email,
-          name: fullFoodOrder.customer.name ?? "Customer",
+        await notifyFoodOrderStatusUpdated({
+          foodOrderId: fullFoodOrder.id,
           orderNumber: fullFoodOrder.orderNumber,
+          customer: fullFoodOrder.customer,
           status,
-          toPhone: fullFoodOrder.customer.phone,
-          phoneCountryCode: fullFoodOrder.customer.phoneCountryCode,
         })
       }
     } catch (emailErr) {
-      console.error("Failed to send food order status email/SMS:", emailErr)
+      console.error("Failed to send food order status notification:", emailErr)
     }
 
     return NextResponse.json({

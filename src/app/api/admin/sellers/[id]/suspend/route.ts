@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { isAdmin } from "@/lib/rbac"
-import { sendSellerSuspensionEmail } from "@/lib/email"
+import { notifySellerAccountStatus } from "@/lib/notifications"
 
 export async function POST(
   request: NextRequest,
@@ -19,7 +19,7 @@ export async function POST(
 
     const seller = await prisma.seller.findUnique({
       where: { id },
-      include: { user: { select: { email: true, name: true } } }
+      include: { user: { select: { id: true, email: true, name: true, phone: true, phoneCountryCode: true } } }
     })
 
     if (!seller) {
@@ -31,17 +31,18 @@ export async function POST(
       data: { isSuspended: true },
     })
 
-    // ── Send Email Notification ───────────────────────────────────────────────
+    // ── Send Notification (Email + SMS + Mobile Push) ─────────────────────────
     try {
-      if (seller.user?.email) {
-        await sendSellerSuspensionEmail({
-          to: seller.user.email,
-          name: seller.user.name ?? "Seller",
-          isSuspended: true,
-        })
-      }
+      await notifySellerAccountStatus({
+        userId: seller.userId,
+        name: seller.user?.name ?? "Seller",
+        email: seller.user?.email,
+        phone: seller.user?.phone,
+        phoneCountryCode: seller.user?.phoneCountryCode,
+        action: "SUSPEND",
+      })
     } catch (emailErr) {
-      console.error("Failed to send seller suspension email:", emailErr)
+      console.error("Failed to send seller suspension notification:", emailErr)
     }
 
     return NextResponse.json({ success: true })

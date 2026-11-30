@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { isAdmin } from "@/lib/rbac"
 import { sendAdminCustomSellerEmail } from "@/lib/email"
+import { sendPushNotificationToUser } from "@/lib/firebase-messaging"
 
 /**
  * POST /api/admin/sellers/[id]/send-email
@@ -35,6 +36,7 @@ export async function POST(
     let recipientPhoneCountryCode: string | null = null
     let recipientName: string | null = null
     let businessName: string | null = null
+    let recipientUserId: string | null = null
 
     const normalizedType = sellerType ? String(sellerType).toUpperCase() : null
 
@@ -45,6 +47,7 @@ export async function POST(
         include: { user: true, businessInfo: true },
       })
       if (restaurant) {
+        recipientUserId = restaurant.user?.id || restaurant.userId || null
         recipientEmail = restaurant.user?.email?.trim().toLowerCase() || null
         recipientPhone = restaurant.user?.phone?.trim() || restaurant.businessInfo?.pocContact?.trim() || null
         recipientPhoneCountryCode = restaurant.user?.phoneCountryCode?.trim() || null
@@ -59,6 +62,7 @@ export async function POST(
         include: { user: true, businessInfo: true },
       })
       if (hotel) {
+        recipientUserId = hotel.user?.id || hotel.userId || null
         recipientEmail = hotel.user?.email?.trim().toLowerCase() || null
         recipientPhone = hotel.user?.phone?.trim() || hotel.businessInfo?.pocContact?.trim() || null
         recipientPhoneCountryCode = hotel.user?.phoneCountryCode?.trim() || null
@@ -73,6 +77,7 @@ export async function POST(
         include: { user: true, store: true, businessInfo: true },
       })
       if (seller) {
+        recipientUserId = seller.user?.id || seller.userId || null
         recipientEmail = seller.user?.email?.trim().toLowerCase() || null
         recipientPhone = seller.user?.phone?.trim() || seller.store?.phone?.trim() || null
         recipientPhoneCountryCode = seller.user?.phoneCountryCode?.trim() || null
@@ -87,6 +92,7 @@ export async function POST(
         include: { user: true, store: true, businessInfo: true },
       })
       if (seller) {
+        recipientUserId = seller.user?.id || seller.userId || null
         recipientEmail = seller.user?.email?.trim().toLowerCase() || null
         recipientPhone = seller.user?.phone?.trim() || seller.store?.phone?.trim() || null
         recipientPhoneCountryCode = seller.user?.phoneCountryCode?.trim() || null
@@ -98,6 +104,7 @@ export async function POST(
           include: { user: true, businessInfo: true },
         })
         if (hotel) {
+          recipientUserId = hotel.user?.id || hotel.userId || null
           recipientEmail = hotel.user?.email?.trim().toLowerCase() || null
           recipientPhone = hotel.user?.phone?.trim() || hotel.businessInfo?.pocContact?.trim() || null
           recipientPhoneCountryCode = hotel.user?.phoneCountryCode?.trim() || null
@@ -109,6 +116,7 @@ export async function POST(
             include: { user: true, businessInfo: true },
           })
           if (restaurant) {
+            recipientUserId = restaurant.user?.id || restaurant.userId || null
             recipientEmail = restaurant.user?.email?.trim().toLowerCase() || null
             recipientPhone = restaurant.user?.phone?.trim() || restaurant.businessInfo?.pocContact?.trim() || null
             recipientPhoneCountryCode = restaurant.user?.phoneCountryCode?.trim() || null
@@ -155,6 +163,22 @@ export async function POST(
         { error: (emailResult as any).error?.message || "Failed to send notification via mail/SMS service" },
         { status: 500 }
       )
+    }
+
+    if (recipientUserId) {
+      const cleanMessage = message.trim()
+      const pushBody = cleanMessage.length > 180 ? `${cleanMessage.slice(0, 177)}...` : cleanMessage
+      await sendPushNotificationToUser(recipientUserId, {
+        title: effectiveSubject || "Notice from MEEEM Admin",
+        body: pushBody,
+        data: {
+          type: "ADMIN_CUSTOM_NOTICE",
+          sellerId: id,
+          screen: "seller_dashboard",
+        },
+      }).catch((pushErr) => {
+        console.error("Failed to send custom seller FCM push:", pushErr)
+      })
     }
 
     return NextResponse.json({

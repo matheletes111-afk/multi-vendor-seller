@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { isAdmin } from "@/lib/rbac"
-import { sendSellerApprovalEmail } from "@/lib/email"
+import { notifySellerAccountStatus } from "@/lib/notifications"
 import { PlanType } from "@prisma/client"
 import { assignFreePlanOnApproval } from "@/lib/subscriptions"
 
@@ -60,18 +60,18 @@ export async function POST(
       console.error("[approve] Failed to assign free plan on approval:", err)
     })
 
-    // ── Send Email Notification ───────────────────────────────────────────────
+    // ── Send Notification (Email + SMS + Mobile Push) ─────────────────────────
     try {
-      if (seller.user?.email || seller.user?.phone) {
-        await sendSellerApprovalEmail({
-          to: seller.user?.email,
-          toPhone: seller.user?.phone,
-          phoneCountryCode: seller.user?.phoneCountryCode,
-          name: seller.user.name ?? "Seller",
-        })
-      }
+      await notifySellerAccountStatus({
+        userId: seller.userId,
+        name: seller.user?.name ?? "Seller",
+        email: seller.user?.email,
+        phone: seller.user?.phone,
+        phoneCountryCode: seller.user?.phoneCountryCode,
+        action: "APPROVE",
+      })
     } catch (emailErr) {
-      console.error("Failed to send seller approval email:", emailErr)
+      console.error("Failed to send seller approval notification:", emailErr)
     }
 
     return NextResponse.json({ success: true })

@@ -3,6 +3,7 @@ import { getMobileCustomerAuth } from "@/app/mobileapi/_helpers/customer-auth"
 import { prisma } from "@/lib/prisma"
 import { queryAfriMoneyTransaction } from "@/lib/afrimoney"
 import { verifyFlotPaymentAttempt } from "@/lib/flot"
+import { notifyFoodOrderConfirmed, notifyPaymentFailed } from "@/lib/notifications"
 
 export const dynamic = "force-dynamic"
 
@@ -52,8 +53,8 @@ export async function GET(
 
       if (isSuccess) {
         const txnId = enqRes?.COMMAND?.TXNID || enqRes?.transaction_id || null
-        await prisma.foodOrder.update({
-          where: { id: foodOrder.id },
+        const transitioned = await prisma.foodOrder.updateMany({
+          where: { id: foodOrder.id, paymentStatus: { not: "COMPLETED" } },
           data: {
             paymentStatus: "COMPLETED",
             status: "CONFIRMED",
@@ -62,6 +63,9 @@ export async function GET(
             paidAt: new Date(),
           },
         })
+        if (transitioned.count > 0) {
+          await notifyFoodOrderConfirmed(foodOrder.id)
+        }
 
         return NextResponse.json({
           success: true,
@@ -71,8 +75,8 @@ export async function GET(
           afriTxnId: txnId || foodOrder.afriTxnId,
         })
       } else if (isFailed) {
-        await prisma.foodOrder.update({
-          where: { id: foodOrder.id },
+        const transitionedFail = await prisma.foodOrder.updateMany({
+          where: { id: foodOrder.id, paymentStatus: "PENDING" },
           data: {
             paymentStatus: "FAILED",
             status: "CANCELLED",
@@ -80,9 +84,19 @@ export async function GET(
           },
         })
 
-        await prisma.couponUsage.deleteMany({
-          where: { foodOrderId: foodOrder.id },
-        }).catch(() => null)
+        if (transitionedFail.count > 0) {
+          await prisma.couponUsage.deleteMany({
+            where: { foodOrderId: foodOrder.id },
+          }).catch(() => null)
+
+          await notifyPaymentFailed({
+            userId: foodOrder.customerId,
+            entityType: "FOOD_ORDER",
+            reference: foodOrder.orderNumber,
+            entityId: foodOrder.id,
+            amount: foodOrder.totalAmount,
+          })
+        }
 
         return NextResponse.json({
           success: false,
@@ -104,8 +118,8 @@ export async function GET(
       })
 
       if (attempt?.status === "completed") {
-        await prisma.foodOrder.update({
-          where: { id: foodOrder.id },
+        const transitioned = await prisma.foodOrder.updateMany({
+          where: { id: foodOrder.id, paymentStatus: { not: "COMPLETED" } },
           data: {
             paymentStatus: "COMPLETED",
             paymentMethod: "FLOAT",
@@ -114,6 +128,9 @@ export async function GET(
             paidAt: new Date(),
           },
         })
+        if (transitioned.count > 0) {
+          await notifyFoodOrderConfirmed(foodOrder.id)
+        }
 
         return NextResponse.json({
           success: true,

@@ -6,7 +6,7 @@ import { createServiceSlotIfAllowed } from "@/lib/service-slots"
 import { isSellerSubscriptionActive } from "@/lib/subscriptions"
 import { PlanType } from "@prisma/client"
 import { UserRole } from "@prisma/client"
-import { sendOrderConfirmationEmail, sendSellerNewOrderEmail, sendAdminNewOrderEmail } from "@/lib/email"
+import { notifyProductServiceOrderConfirmed } from "@/lib/notifications"
 import { validateCoupon } from "@/lib/coupons"
 import { resolveCheckoutOrderCoords } from "@/lib/order-location"
 
@@ -212,98 +212,8 @@ export async function POST(request: NextRequest) {
     },
   })
 
-  // ── Send Email Notifications ───────────────────────────────────────────────
-  try {
-    const customerUser = await prisma.user.findUnique({
-      where: { id: session.user.id },
-      select: { email: true, name: true, phone: true, phoneCountryCode: true },
-    })
-
-    if (customerUser) {
-      const emailItems = [{
-        name: service.name,
-        quantity: 1,
-        price: unitPrice,
-        subtotal,
-      }]
-
-      const fullAddressString = [
-        address.fullName,
-        address.phone,
-        address.addressLine1,
-        address.addressLine2,
-        `${address.city}, ${address.state} ${address.postalCode}`,
-        address.country,
-      ].filter(Boolean).join(", ")
-
-      // Send Customer Email / SMS fallback
-      await sendOrderConfirmationEmail({
-        to: customerUser.email,
-        toPhone: customerUser.phone,
-        phoneCountryCode: customerUser.phoneCountryCode,
-        name: customerUser.name ?? "Customer",
-        orderNumber: order.orderNumber,
-        items: emailItems,
-        subtotal,
-        tax: totalGst,
-        shipping: 0,
-        totalAmount,
-        shippingAddress: fullAddressString,
-        paymentMethod: order.paymentMethod ?? "COD",
-      })
-
-      // Send Seller Email / SMS fallback
-      const seller = await prisma.seller.findUnique({
-        where: { id: service.sellerId },
-        include: {
-          user: { select: { email: true, name: true, phone: true, phoneCountryCode: true } },
-          store: { select: { name: true } },
-        },
-      })
-
-      if (seller?.user?.email || seller?.user?.phone) {
-        await sendSellerNewOrderEmail({
-          to: seller.user?.email,
-          toPhone: seller.user?.phone,
-          phoneCountryCode: seller.user?.phoneCountryCode,
-          sellerName: seller.store?.name ?? seller.user?.name ?? "Seller",
-          orderNumber: order.orderNumber,
-          items: [{ name: service.name, quantity: 1, subtotal }],
-          customerName: customerUser.name ?? "Customer",
-          shippingAddress: fullAddressString,
-          shippingPhone: address.phone,
-        })
-      }
-
-      // Send Admin Emails
-      const admins = await prisma.user.findMany({
-        where: { role: UserRole.ADMIN },
-        select: { email: true, phone: true, phoneCountryCode: true },
-      })
-
-      const adminItems = [{
-        name: service.name,
-        quantity: 1,
-        sellerStoreName: seller?.store?.name ?? seller?.user?.name ?? "Unknown Seller",
-        subtotal,
-      }]
-
-      for (const admin of admins) {
-        await sendAdminNewOrderEmail({
-          to: admin.email,
-          toPhone: admin.phone,
-          phoneCountryCode: admin.phoneCountryCode,
-          orderNumber: order.orderNumber,
-          customerName: customerUser.name ?? "Customer",
-          items: adminItems,
-          totalAmount,
-          commissionAmount: commission,
-        })
-      }
-    }
-  } catch (emailErr) {
-    console.error("Failed to send order placement emails:", emailErr)
-  }
+  // ── Send Email, SMS & Mobile FCM Push Notifications ────────────────────────
+  await notifyProductServiceOrderConfirmed(order.id)
 
   // ── Customer-facing response — NO commission data ───────────────────────────
   return NextResponse.json({

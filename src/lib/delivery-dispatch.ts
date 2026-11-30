@@ -7,6 +7,7 @@ import { sendDeliveryOtp } from "./delivery-otp"
 import { applySellerCreditForOrderLineDelivered } from "./seller-order-line-settlement"
 import { determineRequiredVehicleForItems, isRiderVehicleCompatible } from "./ai-vehicle-matcher"
 import { resolveDispatchSellerCoords } from "./order-location"
+import { notifyDeliveryMilestone } from "./notifications"
 import { DeliveryAssignmentStatus, DispatchMode, OrderStatus, Prisma } from "@prisma/client"
 
 const OFFER_TIMEOUT_SECONDS = 60
@@ -752,20 +753,17 @@ export async function handleRiderAcceptAssignment(
       return { success: false, message: (txResult as any).error }
     }
 
-    // Notify seller via email or SMS that rider has accepted pickup (outside transaction)
+    // Notify seller & customer via Email/SMS + Mobile FCM Push that rider accepted pickup (outside transaction)
     const targetSellerUser = txResult.seller?.user || txResult.order?.seller?.user
     const riderName = txResult.rider?.user?.name || "A delivery rider"
-    if (targetSellerUser?.email) {
-      sendEmail({
-        to: targetSellerUser.email,
-        subject: `Rider Assigned for Order #${txResult.order?.orderNumber}`,
-        text: `Rider ${riderName} has accepted delivery for Order #${txResult.order?.orderNumber} and is heading to your store.`,
-      }).catch(() => null)
-    } else if (targetSellerUser?.phone) {
-      sendNotificationSms({
-        to: targetSellerUser.phone,
-        countryCode: targetSellerUser.phoneCountryCode,
-        body: `Meeem Alert: Rider ${riderName} has accepted delivery for Order #${txResult.order?.orderNumber} and is heading to your store.`,
+    if (txResult.order?.orderNumber) {
+      notifyDeliveryMilestone({
+        milestone: "RIDER_ACCEPTED",
+        orderId: txResult.order.id,
+        orderNumber: txResult.order.orderNumber,
+        riderName,
+        customer: txResult.order.customer,
+        sellerUser: targetSellerUser,
       }).catch(() => null)
     }
 
@@ -863,6 +861,7 @@ export async function handleRiderStatusUpdate(
   }
 
   const currentStatus = assignment.status
+  let outForDeliveryOtpSent = false
 
   const itemFilter = assignment.orderItemId
     ? { id: assignment.orderItemId }
@@ -1013,8 +1012,9 @@ export async function handleRiderStatusUpdate(
         })
       }
 
-      // Send OTP to customer via Email & SMS with seller store name and exact OTP
-      if ((assignment.order.customer?.email || assignment.order.customer?.phone) && assignment.deliveryOtp) {
+      // Send OTP to customer via Email, SMS & Mobile FCM Push with seller store name and exact OTP
+      if ((assignment.order.customer?.email || assignment.order.customer?.phone || assignment.order.customer?.id) && assignment.deliveryOtp) {
+        outForDeliveryOtpSent = true
         const storeName =
           assignment.seller?.store?.name ||
           assignment.seller?.businessInfo?.businessName ||
@@ -1024,6 +1024,9 @@ export async function handleRiderStatusUpdate(
         sendDeliveryOtp({
           toEmail: assignment.order.customer.email,
           toPhone: assignment.order.customer.phone,
+          phoneCountryCode: assignment.order.customer.phoneCountryCode,
+          userId: assignment.order.customer.id,
+          orderId: assignment.orderId,
           orderNumber: assignment.order.orderNumber,
           customerName: assignment.order.customer.name,
           otp: assignment.deliveryOtp,
@@ -1163,38 +1166,15 @@ export async function handleRiderStatusUpdate(
         return updatedAssignment
       })
 
-      // Notify customer and seller (outside transaction — non-critical)
-      if (assignment.order.customer?.email) {
-        sendEmail({
-          to: assignment.order.customer.email,
-          subject: `Order #${assignment.order.orderNumber} Delivered`,
-          text: `Your items from order #${assignment.order.orderNumber} have been delivered successfully. Thank you for shopping with us!`,
-        }).catch(() => null)
-      } else if (assignment.order.customer?.phone) {
-        sendNotificationSms({
-          to: assignment.order.customer.phone,
-          countryCode: assignment.order.customer.phoneCountryCode,
-          body: `Meeem: Your items from Order #${assignment.order.orderNumber} have been delivered successfully. Thank you for shopping with us!`,
-        }).catch(() => null)
-      }
-
-      // Notify the specific seller whose package was delivered
-      {
-        const targetSellerUser = assignment.seller?.user || assignment.order.seller?.user
-        if (targetSellerUser?.email) {
-          sendEmail({
-            to: targetSellerUser.email,
-            subject: `Order #${assignment.order.orderNumber} Package Delivered`,
-            text: `Your package for Order #${assignment.order.orderNumber} has been successfully delivered by rider ${assignment.rider.user?.name || ""}.`,
-          }).catch(() => null)
-        } else if (targetSellerUser?.phone) {
-          sendNotificationSms({
-            to: targetSellerUser.phone,
-            countryCode: targetSellerUser.phoneCountryCode,
-            body: `Meeem: Package for Order #${assignment.order.orderNumber} has been delivered by rider ${assignment.rider.user?.name || ""}.`,
-          }).catch(() => null)
-        }
-      }
+      // Notify customer and seller via Email + SMS + Mobile FCM Push (outside transaction — non-critical)
+      notifyDeliveryMilestone({
+        milestone: "DELIVERED",
+        orderId: assignment.orderId,
+        orderNumber: assignment.order.orderNumber,
+        riderName: assignment.rider.user?.name || "",
+        customer: assignment.order.customer,
+        sellerUser: assignment.seller?.user || assignment.order.seller?.user,
+      }).catch(() => null)
 
       return { success: true, assignment: txResult }
 
@@ -1221,23 +1201,18 @@ export async function handleRiderStatusUpdate(
       })
       console.log(`[Dispatch] Rider cancelled assignment ${assignmentId} for seller ${assignment.sellerId}. Re-dispatching...`)
 
-      // Notify the specific seller of rider cancellation
+      // Notify the specific seller of rider cancellation via Email + SMS + Mobile FCM Push
       {
         const targetSellerUser = assignment.seller?.user || assignment.order.seller?.user
         const reason = options?.cancellationReason || "Emergency cancellation"
-        if (targetSellerUser?.email) {
-          sendEmail({
-            to: targetSellerUser.email,
-            subject: `⚠️ Rider Cancelled Delivery for Order #${assignment.order.orderNumber}`,
-            text: `The assigned rider cancelled delivery for your package in Order #${assignment.order.orderNumber} (Reason: ${reason}). The system is automatically re-assigning the next available rider.`,
-          }).catch(() => null)
-        } else if (targetSellerUser?.phone) {
-          sendNotificationSms({
-            to: targetSellerUser.phone,
-            countryCode: targetSellerUser.phoneCountryCode,
-            body: `Meeem Alert: Rider cancelled delivery for Order #${assignment.order.orderNumber} (${reason}). Automatically re-assigning next rider.`,
-          }).catch(() => null)
-        }
+        notifyDeliveryMilestone({
+          milestone: "CANCELLED_BY_RIDER",
+          orderId: assignment.orderId,
+          orderNumber: assignment.order.orderNumber,
+          riderName: assignment.rider?.user?.name || "",
+          reason,
+          sellerUser: targetSellerUser,
+        }).catch(() => null)
       }
 
       const reDispatch = await triggerOrderAutoDispatch(assignment.orderId, assignment.sellerId || undefined, {
@@ -1266,6 +1241,21 @@ export async function handleRiderStatusUpdate(
     data: assignmentUpdateData,
   })
 
+  if (
+    newStatus === DeliveryAssignmentStatus.AT_PICKUP ||
+    newStatus === DeliveryAssignmentStatus.PICKED_UP ||
+    (newStatus === DeliveryAssignmentStatus.OUT_FOR_DELIVERY && !outForDeliveryOtpSent)
+  ) {
+    notifyDeliveryMilestone({
+      milestone: newStatus,
+      orderId: assignment.orderId,
+      orderNumber: assignment.order.orderNumber,
+      riderName: assignment.rider?.user?.name || "",
+      customer: assignment.order.customer,
+      sellerUser: assignment.seller?.user || assignment.order.seller?.user,
+    }).catch(() => null)
+  }
+
   return { success: true, assignment: updated }
 }
 
@@ -1282,13 +1272,14 @@ export async function manualAssignRiderToOrder(
   const order = await prisma.order.findUnique({
     where: { id: orderId },
     include: {
-      seller: { include: { businessInfo: true, store: true } },
+      customer: true,
+      seller: { include: { businessInfo: true, store: true, user: true } },
       items: {
         where: { productId: { not: null } },
         include: {
           product: { select: { name: true } },
           productVariant: { select: { name: true, weight: true, height: true, width: true, depth: true } },
-          seller: { include: { businessInfo: true, store: true } },
+          seller: { include: { businessInfo: true, store: true, user: true } },
         },
       },
       deliveryAssignments: true,
@@ -1314,7 +1305,7 @@ export async function manualAssignRiderToOrder(
     (order.sellerId === sellerId ? order.seller : null) ||
     (await prisma.seller.findUnique({
       where: { id: sellerId },
-      include: { businessInfo: true, store: true },
+      include: { businessInfo: true, store: true, user: true },
     }))
 
   const rider = await prisma.rider.findUnique({
@@ -1578,6 +1569,18 @@ export async function manualAssignRiderToOrder(
     }
   }
 
+  const targetSellerUser = (sellerInfo as any)?.user || (order.seller as any)?.user || null
+  if (order.customer || (mode === "MANUAL_ADMIN" && targetSellerUser)) {
+    notifyDeliveryMilestone({
+      milestone: "RIDER_ACCEPTED",
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      riderName: rider.user?.name || "A delivery rider",
+      customer: order.customer,
+      sellerUser: mode === "MANUAL_ADMIN" ? targetSellerUser : null,
+    }).catch(() => null)
+  }
+
   return {
     success: true,
     assignment,
@@ -1815,6 +1818,11 @@ export async function processStaleAssignmentsAndNoShows() {
       },
       acceptedAt: { lt: thirtyMinsAgo },
     },
+    include: {
+      order: { include: { seller: { include: { user: true } } } },
+      seller: { include: { user: true } },
+      rider: { include: { user: true } },
+    },
   })
 
   for (const noShow of noShows) {
@@ -1823,16 +1831,32 @@ export async function processStaleAssignmentsAndNoShows() {
       ? "Pickup timeout (failed to collect parcel within 30m of acceptance)"
       : "No-show timeout (failed to arrive at store within 30m of acceptance)"
 
-    await prisma.riderDeliveryAssignment.update({
-      where: { id: noShow.id },
+    const transitioned = await prisma.riderDeliveryAssignment.updateMany({
+      where: {
+        id: noShow.id,
+        status: { in: [DeliveryAssignmentStatus.ACCEPTED, DeliveryAssignmentStatus.AT_PICKUP] },
+      },
       data: {
         status: DeliveryAssignmentStatus.CANCELLED_BY_RIDER,
         cancellationReason: reason,
         cancelledAt: now,
       },
     })
-    console.log(`[Sweeper] ${reason} for assignment ${noShow.id} (Seller: ${noShow.sellerId}). Re-dispatching...`)
-    await triggerOrderAutoDispatch(noShow.orderId, noShow.sellerId || undefined)
+    if (transitioned.count > 0) {
+      const targetSellerUser = noShow.seller?.user || noShow.order?.seller?.user || null
+      if (noShow.order?.orderNumber && targetSellerUser) {
+        notifyDeliveryMilestone({
+          milestone: "CANCELLED_BY_RIDER",
+          orderId: noShow.orderId,
+          orderNumber: noShow.order.orderNumber,
+          riderName: noShow.rider?.user?.name || "",
+          reason,
+          sellerUser: targetSellerUser,
+        }).catch(() => null)
+      }
+      console.log(`[Sweeper] ${reason} for assignment ${noShow.id} (Seller: ${noShow.sellerId}). Re-dispatching...`)
+      await triggerOrderAutoDispatch(noShow.orderId, noShow.sellerId || undefined)
+    }
   }
 
   return {

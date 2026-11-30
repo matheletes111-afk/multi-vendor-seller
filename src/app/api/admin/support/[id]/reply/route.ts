@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
-import { sendSupportTicketReplyEmail } from "@/lib/email"
+import { notifySupportTicketAdminReply } from "@/lib/notifications"
 
 export async function POST(
   req: NextRequest,
@@ -71,29 +71,19 @@ export async function POST(
       },
     })
 
-    // 3. Dispatch Email Notification (only for public/email-based tickets, not in-app)
-    let emailResult = { success: false }
-    try {
-      if (ticket.email && ticket.source !== "IN_APP") {
-        emailResult = await sendSupportTicketReplyEmail({
-          to: ticket.email,
-          recipientName: ticket.name || "Customer",
-          ticketId: ticket.ticketId,
-          subject: ticket.subject,
-          replyMessage: replyMessage.trim(),
-          isClosed: closeTicket,
-        })
-      }
-    } catch (emailErr) {
-      console.warn("Failed to dispatch email reply notification:", emailErr)
-    }
+    // 3. Dispatch Mobile FCM Push (all registered users including IN_APP) & Email (PUBLIC tickets)
+    const { emailSent } = await notifySupportTicketAdminReply({
+      ticket,
+      replyMessage,
+      isClosed: closeTicket,
+    })
 
     return NextResponse.json({
       success: true,
       message: `Reply sent successfully${closeTicket ? " and ticket marked as closed" : ""}.`,
       ticket: updatedTicket,
       reply: replyRecord,
-      emailSent: emailResult?.success ?? false,
+      emailSent,
     })
   } catch (error: any) {
     console.error("Error replying to support ticket:", error)

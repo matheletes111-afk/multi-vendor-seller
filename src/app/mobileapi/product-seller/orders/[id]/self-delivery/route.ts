@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma"
 import { UserRole } from "@prisma/client"
 import { getMobileSellerAuth } from "../../../../_helpers/seller-auth"
 import { triggerOrderAutoDispatch } from "@/lib/delivery-dispatch"
+import { notifyDeliveryMilestone } from "@/lib/notifications"
 
 /**
  * PATCH /mobileapi/product-seller/orders/[id]/self-delivery
@@ -128,6 +129,24 @@ export async function PATCH(
       })
     }
   })
+
+  // If turning ON self-delivery, notify customer via Email/SMS + Mobile FCM Push
+  if (isSelfDelivery) {
+    const orderInfo = await prisma.order.findUnique({
+      where: { id: orderId },
+      include: {
+        customer: { select: { id: true, name: true, email: true, phone: true, phoneCountryCode: true } },
+      },
+    })
+    if (orderInfo?.customer) {
+      await notifyDeliveryMilestone({
+        milestone: "SELF_DELIVERY_ENABLED",
+        orderId: orderInfo.id,
+        orderNumber: orderInfo.orderNumber,
+        customer: orderInfo.customer,
+      })
+    }
+  }
 
   // If turning OFF self-delivery (restoring platform riders) and order is ready/in-progress, trigger auto-dispatch
   if (!isSelfDelivery) {

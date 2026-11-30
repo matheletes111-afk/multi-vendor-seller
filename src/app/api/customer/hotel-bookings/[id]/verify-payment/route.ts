@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma"
 import { queryAfriMoneyTransaction } from "@/lib/afrimoney"
 import { verifyFlotPaymentAttempt } from "@/lib/flot"
 import { creditHotelSellerForBooking } from "@/lib/hotel-ledger"
+import { notifyHotelBookingConfirmed, notifyPaymentFailed } from "@/lib/notifications"
 
 export const dynamic = "force-dynamic"
 
@@ -61,8 +62,8 @@ export async function GET(
 
       if (isSuccess) {
         const txnId = enqRes?.COMMAND?.TXNID || enqRes?.transaction_id || null
-        await prisma.hotelBooking.update({
-          where: { id: booking.id },
+        const transitioned = await prisma.hotelBooking.updateMany({
+          where: { id: booking.id, paymentStatus: { not: "COMPLETED" } },
           data: {
             paymentStatus: "COMPLETED",
             status: "CONFIRMED",
@@ -75,6 +76,9 @@ export async function GET(
         await creditHotelSellerForBooking(prisma, booking.id).catch((err) =>
           console.error("Error crediting hotel seller:", err)
         )
+        if (transitioned.count > 0) {
+          await notifyHotelBookingConfirmed(booking.id)
+        }
 
         return NextResponse.json({
           success: true,
@@ -84,8 +88,8 @@ export async function GET(
           afriTxnId: txnId || booking.afriTxnId,
         })
       } else if (isFailed) {
-        await prisma.hotelBooking.update({
-          where: { id: booking.id },
+        const transitionedFail = await prisma.hotelBooking.updateMany({
+          where: { id: booking.id, paymentStatus: "PENDING" },
           data: {
             paymentStatus: "FAILED",
             status: "CANCELLED",
@@ -93,28 +97,38 @@ export async function GET(
           },
         })
 
-        // Rollback room availability
-        try {
-          const start = new Date(booking.checkIn)
-          const end = new Date(booking.checkOut)
-          for (let d = new Date(start); d < end; d.setDate(d.getDate() + 1)) {
-            await prisma.roomAvailability.updateMany({
-              where: {
-                roomId: booking.roomId,
-                date: new Date(d.toISOString().split("T")[0]),
-              },
-              data: {
-                bookedCount: { decrement: booking.numberOfRooms },
-              },
-            })
+        if (transitionedFail.count > 0) {
+          // Rollback room availability
+          try {
+            const start = new Date(booking.checkIn)
+            const end = new Date(booking.checkOut)
+            for (let d = new Date(start); d < end; d.setDate(d.getDate() + 1)) {
+              await prisma.roomAvailability.updateMany({
+                where: {
+                  roomId: booking.roomId,
+                  date: new Date(d.toISOString().split("T")[0]),
+                },
+                data: {
+                  bookedCount: { decrement: booking.numberOfRooms },
+                },
+              })
+            }
+          } catch (availErr) {
+            console.warn("[Verify Payment] Could not release room availability:", availErr)
           }
-        } catch (availErr) {
-          console.warn("[Verify Payment] Could not release room availability:", availErr)
-        }
 
-        await prisma.couponUsage.deleteMany({
-          where: { hotelBookingId: booking.id },
-        }).catch(() => null)
+          await prisma.couponUsage.deleteMany({
+            where: { hotelBookingId: booking.id },
+          }).catch(() => null)
+
+          await notifyPaymentFailed({
+            userId: booking.userId,
+            entityType: "HOTEL_BOOKING",
+            reference: booking.id,
+            entityId: booking.id,
+            amount: booking.totalPrice,
+          })
+        }
 
         return NextResponse.json({
           success: false,
@@ -136,8 +150,8 @@ export async function GET(
       })
 
       if (attempt?.status === "completed") {
-        const updatedBooking = await prisma.hotelBooking.update({
-          where: { id: booking.id },
+        const transitioned = await prisma.hotelBooking.updateMany({
+          where: { id: booking.id, paymentStatus: { not: "COMPLETED" } },
           data: {
             paymentStatus: "COMPLETED",
             paymentMethod: "FLOAT",
@@ -146,10 +160,14 @@ export async function GET(
             paidAt: new Date(),
           },
         })
+        const updatedBooking = (await prisma.hotelBooking.findUnique({ where: { id: booking.id } })) ?? booking
 
         await creditHotelSellerForBooking(prisma, booking.id).catch((err) =>
           console.error("Error crediting hotel seller:", err)
         )
+        if (transitioned.count > 0) {
+          await notifyHotelBookingConfirmed(booking.id)
+        }
 
         return NextResponse.json({
           success: true,
