@@ -11,5 +11,5 @@ export default async function CheckoutPage() {
   if (session.user.role !== UserRole.CUSTOMER) {
     redirect("/")
   }
-  return <CheckoutClient />
+  return <CheckoutClient customerPhone={session.user.phone ?? null} />
 }

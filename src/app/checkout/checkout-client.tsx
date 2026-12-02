@@ -26,6 +26,7 @@ import {
 } from "@/components/payments/float-payment-options"
 import {
   AfriMoneyPhoneField,
+  sanitizeAfriMoneyCandidate,
   useAfriMoneyPhone,
   validateAfriMoneyPhone,
 } from "@/components/payments/afrimoney-phone-field"
@@ -58,7 +59,7 @@ const emptyAddressForm: AddressFormState = {
   longitude: null,
 }
 
-export function CheckoutClient() {
+export function CheckoutClient({ customerPhone = null }: { customerPhone?: string | null } = {}) {
   const router = useRouter()
   const { items, isLoading: cartLoading, clearCart } = useCart()
 
@@ -193,11 +194,14 @@ export function CheckoutClient() {
   }, [items, selectedAddressId])
 
   const [paymentMethod, setPaymentMethod] = useState<"COD" | "AFRIMONEY" | "FLOAT">("COD")
+  const validAddressPhone = sanitizeAfriMoneyCandidate(selectedAddress?.phone)
+  const validCustomerPhone = sanitizeAfriMoneyCandidate(customerPhone)
+  const suggestedAfriPhone = validAddressPhone || validCustomerPhone
   const {
     phone: afriPhone,
     setPhone: setAfriPhone,
     resetToSuggested: resetAfriPhone,
-  } = useAfriMoneyPhone(selectedAddress?.phone)
+  } = useAfriMoneyPhone(suggestedAfriPhone)
   const [waitingForAfriMoney, setWaitingForAfriMoney] = useState(false)
   const [afriPromptInfo, setAfriPromptInfo] = useState<{
     orderId: string
@@ -951,37 +955,6 @@ export function CheckoutClient() {
                   </form>
                 )}
               </div>
-
-              {/* 2. Payment Method Section */}
-              <div className="rounded-2xl border border-slate-200/90 bg-white p-3.5 sm:p-6 shadow-xs sm:shadow-sm">
-                <div className="flex items-center gap-2 sm:gap-2.5 border-b border-slate-100 pb-3 sm:pb-3.5">
-                  <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-100 text-amber-800 font-bold shrink-0">
-                    <Banknote className="h-4 w-4" />
-                  </div>
-                  <h2 className="text-sm sm:text-base md:text-lg font-bold text-slate-900">
-                    Payment Method
-                  </h2>
-                </div>
-
-                <div className="mt-3 sm:mt-4 rounded-xl border border-amber-400 bg-gradient-to-r from-amber-50/60 to-orange-50/30 p-3.5 sm:p-4 ring-1 ring-amber-400/30 shadow-xs">
-                  <div className="flex items-start gap-2.5 sm:gap-3">
-                    <div className="mt-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-amber-400 text-amber-950 shadow-xs shrink-0">
-                      <Check className="h-3 w-3 stroke-[3]" />
-                    </div>
-                    <div className="space-y-1 min-w-0 flex-1">
-                      <p className="font-bold text-slate-900 text-xs sm:text-base flex flex-wrap items-center gap-2">
-                        <span>Cash on Delivery (COD)</span>
-                        <span className="rounded-md bg-amber-200/80 px-2 py-0.5 text-[10px] font-black text-amber-950 uppercase tracking-wide">
-                          Pay on Delivery
-                        </span>
-                      </p>
-                      <p className="text-xs text-slate-600 leading-relaxed break-words">
-                        Pay with cash directly to the delivery provider when your items arrive at your doorstep.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              </div>
             </div>
 
             {/* Right Column: Order Summary */}
@@ -1297,9 +1270,9 @@ export function CheckoutClient() {
                       <AfriMoneyPhoneField
                         value={afriPhone}
                         onChange={setAfriPhone}
-                        suggestedPhone={selectedAddress?.phone}
+                        suggestedPhone={suggestedAfriPhone}
                         onResetToSuggested={resetAfriPhone}
-                        suggestedLabel="Use address number"
+                        suggestedLabel={validAddressPhone ? "Use address number" : "Use account number"}
                         disabled={placing}
                         tone="amber"
                       />

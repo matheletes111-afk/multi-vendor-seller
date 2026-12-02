@@ -20,6 +20,7 @@ import {
 } from "@/components/payments/float-payment-options"
 import {
   AfriMoneyPhoneField,
+  sanitizeAfriMoneyCandidate,
   useAfriMoneyPhone,
   validateAfriMoneyPhone,
 } from "@/components/payments/afrimoney-phone-field"
@@ -125,7 +126,9 @@ function CheckoutContent() {
 
   const [paymentMethod, setPaymentMethod] = useState<"COD" | "AFRIMONEY" | "FLOAT">("COD")
   const selectedFoodAddress = addresses.find((a) => a.id === selectedAddressId)
-  const suggestedAfriPhone = selectedFoodAddress?.phone || phone || ""
+  const validFoodAddressPhone = sanitizeAfriMoneyCandidate(selectedFoodAddress?.phone)
+  const validFoodFormPhone = sanitizeAfriMoneyCandidate(phone)
+  const suggestedAfriPhone = validFoodAddressPhone || validFoodFormPhone
   const {
     phone: afriPhone,
     setPhone: setAfriPhone,
@@ -945,25 +948,6 @@ function CheckoutContent() {
               </div>
             )}
           </div>
-
-          {/* Payment Method */}
-          <div className="bg-white rounded-3xl border border-slate-100 p-6 shadow-sm space-y-4">
-            <h2 className="text-lg font-black text-slate-950 flex items-center gap-2">
-              <CreditCard className="h-5 w-5 text-amber-600" /> Payment Mode
-            </h2>
-
-            <div className="border border-amber-500 bg-amber-50/10 rounded-2xl p-4 flex items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <div className="h-5 w-5 rounded-full bg-amber-500 flex items-center justify-center text-amber-950 shrink-0">
-                  <Check className="h-3.5 w-3.5" />
-                </div>
-                <div>
-                  <p className="text-sm font-bold text-slate-800">Cash on Delivery (COD)</p>
-                  <p className="text-[11px] text-slate-400 font-bold mt-0.5">Pay in cash when delivery agent arrives</p>
-                </div>
-              </div>
-            </div>
-          </div>
         </div>
 
         {/* Right Column: Order Summary */}
@@ -1151,7 +1135,7 @@ function CheckoutContent() {
                     onChange={setAfriPhone}
                     suggestedPhone={suggestedAfriPhone}
                     onResetToSuggested={resetAfriPhone}
-                    suggestedLabel="Use address number"
+                    suggestedLabel={validFoodAddressPhone ? "Use address number" : "Use phone number"}
                     disabled={submittingOrder}
                     tone="amber"
                     compact

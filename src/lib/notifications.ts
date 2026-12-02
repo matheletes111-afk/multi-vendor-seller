@@ -2,7 +2,16 @@ import { PlanType, UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
 import { formatCurrency } from "@/lib/utils"
 import { sendPushNotificationToUser } from "@/lib/firebase-messaging"
-import { sendNotificationSms } from "@/lib/twilio-sms"
+import { getAppBaseUrl, sendNotificationSms } from "@/lib/twilio-sms"
+import { PAYMENT_REQUEST_REVIEW_MODULES } from "@/lib/permissions"
+import {
+  PARTNER_TYPE_LABELS,
+  formatPaymentSnapshotSummary,
+  getOfficialSupportEmail,
+  getPartnerAdminDetailHref,
+  getPartnerSettingsHref,
+  resolvePartnerContextById,
+} from "@/lib/payment-lock"
 import {
   sendAdminNewOrderEmail,
   sendEmail,
@@ -41,6 +50,12 @@ export interface DispatchUserNotificationInput {
   customEmailDispatch?: () => Promise<unknown>
   data?: Record<string, string>
   channelId?: string
+  skipPush?: boolean
+  inApp?: {
+    type?: string
+    link?: string
+    metadata?: Record<string, unknown>
+  }
 }
 
 function escapeHtml(value: string): string {
@@ -103,8 +118,28 @@ export async function dispatchUserNotification(input: DispatchUserNotificationIn
   const smsText = (input.smsBody || input.body).trim()
   const tasks: Promise<unknown>[] = []
 
-  // 1. Mobile FCM Push Notification (all priorities)
-  if (input.userId) {
+  // 0. Persistent In-App Notification (Web & Mobile inbox)
+  if (input.userId && input.inApp) {
+    tasks.push(
+      prisma.inAppNotification
+        .create({
+          data: {
+            userId: input.userId,
+            title: input.title,
+            body: input.body,
+            type: input.inApp.type || input.data?.type || "GENERAL",
+            link: input.inApp.link || null,
+            metadata: (input.inApp.metadata ?? input.data ?? null) as any,
+          },
+        })
+        .catch((err) => {
+          console.warn(`[Notify] In-app notification save error for user ${input.userId}:`, err?.message || err)
+        })
+    )
+  }
+
+  // 1. Mobile FCM Push Notification (all priorities unless skipped)
+  if (input.userId && !input.skipPush) {
     tasks.push(
       sendPushNotificationToUser(input.userId, {
         title: input.title,
@@ -2032,4 +2067,317 @@ export async function notifySupportTicketAdminReply({
   }
 
   return { emailSent }
+}
+
+async function getPaymentAdminRecipients() {
+  const admins = await prisma.user.findMany({
+    where: { role: UserRole.ADMIN },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      phone: true,
+      phoneCountryCode: true,
+      isBackofficeUser: true,
+      backofficeRole: { select: { permissions: true } },
+    },
+  })
+
+  return admins.filter((u) => {
+    if (!u.isBackofficeUser) return true
+    const perms = Array.isArray(u.backofficeRole?.permissions)
+      ? (u.backofficeRole!.permissions as string[])
+      : []
+    return (PAYMENT_REQUEST_REVIEW_MODULES as readonly string[]).some((key) =>
+      perms.includes(key)
+    )
+  })
+}
+
+function buildAdminPaymentRequestHtml({
+  partnerName,
+  partnerLabel,
+  requesterEmail,
+  requesterPhone,
+  currentPaymentSummary,
+  reason,
+  dashboardUrl,
+  detailUrl,
+}: {
+  partnerName: string
+  partnerLabel: string
+  requesterEmail?: string | null
+  requesterPhone?: string | null
+  currentPaymentSummary: string
+  reason: string
+  dashboardUrl: string
+  detailUrl: string
+}) {
+  return `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 620px; margin: 0 auto; padding: 20px;">
+      <div style="background-color: #f8fafc; padding: 28px; border-radius: 12px; border: 1px solid #e2e8f0;">
+        <h2 style="color: #1d4ed8; margin: 0 0 12px 0; font-size: 20px;">Official Request: Payment / Bank Details Change</h2>
+        <p style="color: #334155; font-size: 14px; line-height: 1.6; margin: 0 0 16px 0;">
+          Hi Admin,<br/>
+          An approved partner has submitted an official request to unlock and update their payment/bank details.
+        </p>
+        <div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 16px; margin-bottom: 18px; font-size: 14px; color: #334155;">
+          <p style="margin: 4px 0;"><strong>Partner:</strong> ${escapeHtml(partnerName)} (${escapeHtml(partnerLabel)})</p>
+          ${requesterEmail ? `<p style="margin: 4px 0;"><strong>Registered Email:</strong> ${escapeHtml(requesterEmail)}</p>` : ""}
+          ${requesterPhone ? `<p style="margin: 4px 0;"><strong>Phone:</strong> ${escapeHtml(requesterPhone)}</p>` : ""}
+          <p style="margin: 4px 0;"><strong>Current Payment Info:</strong> ${escapeHtml(currentPaymentSummary)}</p>
+          <p style="margin: 10px 0 4px 0;"><strong>Reason for Change:</strong></p>
+          <p style="margin: 0; padding: 10px; background: #f1f5f9; border-radius: 6px; color: #0f172a;">${escapeHtml(reason).replace(/\n/g, "<br/>")}</p>
+        </div>
+        <div style="margin: 20px 0;">
+          <a href="${escapeHtml(dashboardUrl)}" style="display: inline-block; background-color: #2563eb; color: #ffffff; padding: 11px 20px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 14px; margin-right: 10px;">
+            Review &amp; Approve / Reject
+          </a>
+          <a href="${escapeHtml(detailUrl)}" style="display: inline-block; background-color: #ffffff; color: #1e293b; border: 1px solid #cbd5e1; padding: 10px 16px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 14px;">
+            View Partner Profile
+          </a>
+        </div>
+        <p style="color: #94a3b8; font-size: 12px; margin: 18px 0 0 0; border-top: 1px solid #e2e8f0; padding-top: 12px;">
+          MEEEM Administration — Payment Security Lock
+        </p>
+      </div>
+    </div>
+  `
+}
+
+/**
+ * HIGH PRIORITY: Partner requested permission to change bank / payment agent details ->
+ * Notify Admin via Email + SMS + Web In-App Notification (and send to official support email if external).
+ */
+export async function notifyPaymentChangeRequested(requestId: string): Promise<void> {
+  try {
+    const reqRecord = await prisma.paymentChangeRequest.findUnique({
+      where: { id: requestId },
+      include: {
+        user: { select: { id: true, name: true, email: true, phone: true, phoneCountryCode: true } },
+      },
+    })
+    if (!reqRecord) return
+
+    const partnerCtx = await resolvePartnerContextById(reqRecord.partnerType, reqRecord.partnerId)
+    const partnerName = reqRecord.partnerName || partnerCtx?.partnerName || reqRecord.user.name || "Partner"
+    const partnerLabel = PARTNER_TYPE_LABELS[reqRecord.partnerType]
+    const currentPaymentSummary = formatPaymentSnapshotSummary(
+      (reqRecord.previousSnapshot as any) || partnerCtx?.currentSnapshot
+    )
+    const baseUrl = getAppBaseUrl().replace(/\/+$/, "")
+    const dashboardLink = "/admin/payment-requests"
+    const detailLink = getPartnerAdminDetailHref(reqRecord.partnerType, reqRecord.partnerId)
+
+    const title = `Payment Change Request: ${partnerName}`
+    const body = `${partnerName} (${partnerLabel}) requested permission to change payment details (${currentPaymentSummary}). Reason: ${reqRecord.reason}`
+    const smsBody = `MEEEM Admin Alert: ${partnerName} (${partnerLabel}) requested to change bank/payment agent details. Review at ${baseUrl}${dashboardLink}`
+    const emailHtml = buildAdminPaymentRequestHtml({
+      partnerName,
+      partnerLabel,
+      requesterEmail: reqRecord.requesterEmail || reqRecord.user.email,
+      requesterPhone: reqRecord.requesterPhone || reqRecord.user.phone,
+      currentPaymentSummary,
+      reason: reqRecord.reason,
+      dashboardUrl: `${baseUrl}${dashboardLink}`,
+      detailUrl: `${baseUrl}${detailLink}`,
+    })
+
+    const admins = await getPaymentAdminRecipients()
+    const notifiedEmails = new Set<string>()
+
+    for (const admin of admins) {
+      if (admin.email) notifiedEmails.add(admin.email.trim().toLowerCase())
+      await dispatchUserNotification({
+        priority: "HIGH",
+        skipPush: true, // Admin is web-only
+        userId: admin.id,
+        email: admin.email,
+        phone: admin.phone,
+        phoneCountryCode: admin.phoneCountryCode,
+        title,
+        body,
+        smsBody,
+        emailSubject: `[Action Required] ${title}`,
+        emailHtml,
+        inApp: {
+          type: "PAYMENT_CHANGE_REQUESTED",
+          link: dashboardLink,
+          metadata: {
+            requestId: reqRecord.id,
+            partnerType: reqRecord.partnerType,
+            partnerId: reqRecord.partnerId,
+            partnerName,
+          },
+        },
+      })
+    }
+
+    // Also send official email to configured support/finance email if not already an admin account
+    const officialEmail = getOfficialSupportEmail().trim()
+    if (officialEmail && !notifiedEmails.has(officialEmail.toLowerCase())) {
+      await sendEmail({
+        to: officialEmail,
+        subject: `[Action Required] ${title}`,
+        html: emailHtml,
+        text: body,
+      }).catch((err) => {
+        console.warn("[Notify] Official email dispatch failed:", err?.message || err)
+      })
+    }
+  } catch (err) {
+    console.error("[Notify] notifyPaymentChangeRequested error:", err)
+  }
+}
+
+/**
+ * HIGH PRIORITY: Admin approved or rejected a payment change request ->
+ * Notify Partner via Email + SMS + In-App Notification + Mobile FCM Push.
+ */
+export async function notifyPaymentChangeDecision(requestId: string): Promise<void> {
+  try {
+    const reqRecord = await prisma.paymentChangeRequest.findUnique({
+      where: { id: requestId },
+      include: {
+        user: { select: { id: true, name: true, email: true, phone: true, phoneCountryCode: true } },
+      },
+    })
+    if (!reqRecord || !reqRecord.user) return
+
+    const partnerLabel = PARTNER_TYPE_LABELS[reqRecord.partnerType]
+    const settingsLink = getPartnerSettingsHref(reqRecord.partnerType)
+    const baseUrl = getAppBaseUrl().replace(/\/+$/, "")
+    const isApproved = reqRecord.status === "APPROVED"
+
+    const expiresText = reqRecord.unlockExpiresAt
+      ? new Date(reqRecord.unlockExpiresAt).toLocaleString()
+      : "48 hours"
+
+    const title = isApproved
+      ? "Payment Info Change Approved"
+      : "Payment Info Change Request Rejected"
+
+    const body = isApproved
+      ? `Your request to update your payment / agent number has been approved by Admin. You can now update your payment details once from Settings (expires ${expiresText}). It will automatically lock again after saving.${reqRecord.adminNote ? ` Note: ${reqRecord.adminNote}` : ""}`
+      : `Your request to update payment / agent details was declined by Admin.${reqRecord.adminNote ? ` Reason: ${reqRecord.adminNote}` : " Please contact support for assistance."}`
+
+    const smsBody = isApproved
+      ? `MEEEM: Your payment details change request is APPROVED. Update once in Settings before ${expiresText}: ${baseUrl}${settingsLink}`
+      : `MEEEM: Your payment details change request was declined.${reqRecord.adminNote ? ` Reason: ${reqRecord.adminNote}` : ""}`
+
+    await dispatchUserNotification({
+      priority: "HIGH",
+      userId: reqRecord.user.id,
+      email: reqRecord.user.email,
+      phone: reqRecord.user.phone,
+      phoneCountryCode: reqRecord.user.phoneCountryCode,
+      title,
+      body,
+      smsBody,
+      emailSubject: title,
+      emailHtml: buildSimpleNotificationHtml({
+        title,
+        recipientName: reqRecord.partnerName || reqRecord.user.name || partnerLabel,
+        body: `${body}\n\nOpen Settings: ${baseUrl}${settingsLink}`,
+        accentColor: isApproved ? "#059669" : "#dc2626",
+      }),
+      channelId: "general_alerts",
+      data: {
+        type: isApproved ? "PAYMENT_CHANGE_APPROVED" : "PAYMENT_CHANGE_REJECTED",
+        screen: "settings_payment",
+        requestId: reqRecord.id,
+        partnerType: reqRecord.partnerType,
+      },
+      inApp: {
+        type: isApproved ? "PAYMENT_CHANGE_APPROVED" : "PAYMENT_CHANGE_REJECTED",
+        link: settingsLink,
+        metadata: {
+          requestId: reqRecord.id,
+          partnerType: reqRecord.partnerType,
+          status: reqRecord.status,
+          unlockExpiresAt: reqRecord.unlockExpiresAt?.toISOString() || null,
+        },
+      },
+    })
+  } catch (err) {
+    console.error("[Notify] notifyPaymentChangeDecision error:", err)
+  }
+}
+
+/**
+ * HIGH PRIORITY: Partner saved updated payment info ->
+ * Notify Partner & Admins of completion & automatic re-lock.
+ */
+export async function notifyPaymentDetailsUpdated(requestId: string): Promise<void> {
+  try {
+    const reqRecord = await prisma.paymentChangeRequest.findUnique({
+      where: { id: requestId },
+      include: {
+        user: { select: { id: true, name: true, email: true, phone: true, phoneCountryCode: true } },
+      },
+    })
+    if (!reqRecord || !reqRecord.user) return
+
+    const partnerLabel = PARTNER_TYPE_LABELS[reqRecord.partnerType]
+    const partnerName = reqRecord.partnerName || reqRecord.user.name || partnerLabel
+    const oldSummary = formatPaymentSnapshotSummary(reqRecord.previousSnapshot as any)
+    const newSummary = formatPaymentSnapshotSummary(reqRecord.newSnapshot as any)
+    const settingsLink = getPartnerSettingsHref(reqRecord.partnerType)
+
+    // 1. Confirm to Partner
+    await dispatchUserNotification({
+      priority: "HIGH",
+      userId: reqRecord.user.id,
+      email: reqRecord.user.email,
+      phone: reqRecord.user.phone,
+      phoneCountryCode: reqRecord.user.phoneCountryCode,
+      title: "Payment Details Updated & Re-Locked",
+      body: `Your payment details have been updated (${newSummary}) and are now securely locked again.`,
+      smsBody: `MEEEM: Your payment details are updated (${newSummary}) and re-locked for security.`,
+      emailHtml: buildSimpleNotificationHtml({
+        title: "Payment Details Updated & Re-Locked",
+        recipientName: partnerName,
+        body: `Your payment details were successfully updated.\n\nPrevious: ${oldSummary}\nNew: ${newSummary}\n\nFor payout security, your payment details are now locked again.`,
+        accentColor: "#059669",
+      }),
+      channelId: "general_alerts",
+      data: {
+        type: "PAYMENT_DETAILS_UPDATED",
+        screen: "settings_payment",
+        requestId: reqRecord.id,
+        partnerType: reqRecord.partnerType,
+      },
+      inApp: {
+        type: "PAYMENT_DETAILS_UPDATED",
+        link: settingsLink,
+        metadata: { requestId: reqRecord.id },
+      },
+    })
+
+    // 2. Audit confirmation to Admins (Email + Web In-App)
+    const admins = await getPaymentAdminRecipients()
+    for (const admin of admins) {
+      await dispatchUserNotification({
+        priority: "MODERATE",
+        skipPush: true,
+        userId: admin.id,
+        email: admin.email,
+        phone: admin.phone,
+        phoneCountryCode: admin.phoneCountryCode,
+        title: `Payment Info Updated: ${partnerName}`,
+        body: `${partnerName} (${partnerLabel}) completed their approved payment update.\nPrevious: ${oldSummary}\nNew: ${newSummary}`,
+        inApp: {
+          type: "PAYMENT_DETAILS_UPDATED",
+          link: "/admin/payment-requests",
+          metadata: {
+            requestId: reqRecord.id,
+            partnerType: reqRecord.partnerType,
+            partnerId: reqRecord.partnerId,
+          },
+        },
+      })
+    }
+  } catch (err) {
+    console.error("[Notify] notifyPaymentDetailsUpdated error:", err)
+  }
 }

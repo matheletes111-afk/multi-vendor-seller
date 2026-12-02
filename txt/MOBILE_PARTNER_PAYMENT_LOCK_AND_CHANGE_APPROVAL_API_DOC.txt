@@ -1,0 +1,545 @@
+================================================================================
+MEEEM MOBILE API: PARTNER PAYMENT LOCK & CHANGE APPROVAL WORKFLOW
+(PRODUCT SELLER, SERVICE SELLER, HOTEL SELLER, RESTAURANT SELLER & DELIVERY RIDER)
+================================================================================
+Audience : Mobile App Developers (Flutter / React Native / Android / iOS)
+Auth     : Authorization: Bearer <mobile_access_token>
+Admin UI : Web-only (/admin/payment-requests) — no mobile admin approval APIs needed
+
+--------------------------------------------------------------------------------
+1. OVERVIEW & BUSINESS RULE
+--------------------------------------------------------------------------------
+Once a Partner account (any of the 4 Seller types or Delivery Rider) is
+APPROVED / ACCEPTED, its payout and bank/mobile-money agent details are LOCKED
+for security. Partners cannot randomly change their Bank Account, Agent Number,
+or Mobile Money Wallet Number from Onboarding or Settings.
+
+To update locked payment details, the Partner must follow this workflow:
+  1. Partner opens Payment Settings in the mobile app -> sees locked status
+     (`paymentLock.isLocked === true`) and official support email.
+  2. Partner submits a Payment Change Request with a written reason (min 5
+     characters) via `POST /mobileapi/partner/payment-change-request`.
+  3. Backend creates a `PENDING` request and notifies Web Admins via Email, SMS,
+     and Web Dashboard notification.
+  4. Admin reviews the request in the Web Admin Dashboard and either:
+     - APPROVES (UNLOCKS) for a temporary one-time window (default 48 hours), or
+     - REJECTS with an optional `adminNote`.
+  5. Partner receives Email + SMS + In-App Notification + Mobile FCM Push
+     (`PAYMENT_CHANGE_APPROVED` or `PAYMENT_CHANGE_REJECTED`).
+  6. Once unlocked (`lockStatus === "UNLOCKED"`), the Partner can edit & save
+     their payment/bank details ONE TIME from their Settings / Profile screen.
+  7. Immediately after saving, the backend marks the request `COMPLETED`,
+     AUTOMATICALLY RE-LOCKS payment details, and sends a confirmation
+     notification (`PAYMENT_DETAILS_UPDATED`). If the Partner does not save
+     before `unlockExpiresAt`, the unlock window automatically becomes `EXPIRED`
+     and payment details re-lock.
+
+--------------------------------------------------------------------------------
+2. SUPPORTED PARTNER ROLES & ENDPOINT MATRIX
+--------------------------------------------------------------------------------
+All 5 partner roles use the SAME shared Payment Change Request & Notification
+endpoints, alongside their respective Settings / Profile / Onboarding routes:
+
+  Role (`UserRole`)   | `partnerType`       | Accepted Rule
+  --------------------+---------------------+------------------------------------
+  SELLER_PRODUCT      | SELLER_PRODUCT      | `isApproved === true || status === "APPROVED"`
+  SELLER_SERVICE      | SELLER_SERVICE      | `isApproved === true || status === "APPROVED"`
+  SELLER_HOTEL        | SELLER_HOTEL        | `isApproved === true || status === "APPROVED"`
+  SELLER_RESTAURANT   | SELLER_RESTAURANT   | `isApproved === true || status === "APPROVED"`
+  RIDER               | RIDER               | `rider.status === "APPROVED"`
+
+Settings / Profile / Onboarding endpoints covered:
+
+  Partner Type       | GET (includes `paymentLock`)               | Guarded Writes (403 if locked & modified)
+  -------------------+--------------------------------------------+-------------------------------------------
+  Product Seller     | GET /mobileapi/product-seller/settings     | PUT / PATCH /mobileapi/product-seller/settings
+                     | (Use /payment-change-request for lock in   | POST /mobileapi/product-seller/onboarding
+                     |  onboarding flows; GET onboarding omits it)|
+  Service Seller     | GET /mobileapi/service-seller/settings     | PUT / PATCH /mobileapi/service-seller/settings
+                     |                                            | POST /mobileapi/service-seller/onboarding
+  Hotel Seller       | GET /mobileapi/hotel-seller/settings       | PUT / PATCH /mobileapi/hotel-seller/settings
+                     |                                            | POST /mobileapi/hotel-seller/onboarding
+  Restaurant Seller  | GET /mobileapi/restaurant-seller/settings  | PUT / PATCH /mobileapi/restaurant-seller/settings
+                     |                                            | POST /mobileapi/restaurant-seller/onboarding
+  Delivery Rider     | GET /mobileapi/rider/settings              | POST / PUT / PATCH /mobileapi/rider/settings
+                     | GET /mobileapi/rider/profile               | PATCH /mobileapi/rider/profile
+                     |                                            | POST /mobileapi/rider/onboarding
+
+Shared Partner & Notification Endpoints (All 5 Partner Roles):
+  - GET  /mobileapi/partner/payment-change-request
+  - POST /mobileapi/partner/payment-change-request
+  - GET  /mobileapi/v1/notifications
+  - POST /mobileapi/v1/notifications
+  - GET  /mobileapi/v1/notifications/unread-count
+
+--------------------------------------------------------------------------------
+3. `paymentLock` OBJECT CONTRACT & UI STATES
+--------------------------------------------------------------------------------
+The `paymentLock` object returned inside `data` by the Settings GET routes,
+`GET /mobileapi/rider/profile`, and `GET /mobileapi/partner/payment-change-request`:
+
+  {
+    "isAccepted": true,
+    "isLocked": true,
+    "lockStatus": "LOCKED",
+    "activeRequestId": null,
+    "unlockExpiresAt": null,
+    "pendingRequest": null,
+    "lastRejectedRequest": null,
+    "officialSupportEmail": "support@meeemsl.com"
+  }
+
+Field Types:
+  - isAccepted           : boolean
+  - isLocked             : boolean
+  - lockStatus           : "EDITABLE" | "LOCKED" | "PENDING_REQUEST" | "UNLOCKED"
+  - activeRequestId      : string | null   (populated only when "UNLOCKED")
+  - unlockExpiresAt      : string | null   (ISO-8601 UTC timestamp, or null)
+  - pendingRequest       : { id: string, reason: string, createdAt: string } | null
+  - lastRejectedRequest  : { id: string, adminNote: string | null, reviewedAt: string | null } | null
+  - officialSupportEmail : string          (support email shown to user)
+
+How Mobile UI MUST render each `lockStatus`:
+
+  A. `lockStatus === "EDITABLE"` (`isLocked === false`, `isAccepted === false`)
+     - Partner is still in onboarding or not yet accepted/approved.
+     - All bank / agent / mobile wallet fields and upload buttons are editable.
+     - Do not show the change-request banner.
+
+  B. `lockStatus === "LOCKED"` (`isLocked === true`, `isAccepted === true`)
+     - Disable all payment inputs (`paymentOption`, `mobileNumber`, `agentNumber`,
+       bank fields, and bank passbook/letter upload buttons). Keep them visible
+       read-only so partner can see current configured details.
+     - Display a security notice mentioning `officialSupportEmail`.
+     - If `lastRejectedRequest !== null`, display an alert card showing
+       `lastRejectedRequest.adminNote` (if present) and `reviewedAt`.
+     - Show a "Request Payment Change" button that opens a modal/bottom sheet
+       calling `POST /mobileapi/partner/payment-change-request`.
+
+  C. `lockStatus === "PENDING_REQUEST"` (`isLocked === true`)
+     - Keep all payment inputs read-only / disabled.
+     - Show a "Pending Admin Confirmation" banner with:
+       * `pendingRequest.reason`
+       * `pendingRequest.createdAt`
+     - Hide or disable the "Request Payment Change" button (duplicate requests
+       are rejected with HTTP 400).
+
+  D. `lockStatus === "UNLOCKED"` (`isLocked === false`)
+     - Admin confirmed the request (or manually unlocked from Admin Web UI).
+     - Enable all payment/bank inputs for a ONE-TIME update.
+     - Show a prominent countdown / deadline banner using `unlockExpiresAt`
+       telling the user:
+       "Unlocked for one-time update. Saving your changes will automatically
+       lock your payment details again."
+     - Once the partner saves via Settings/Profile, refresh state (`GET /settings`
+       or `GET /mobileapi/partner/payment-change-request`) so UI returns to
+       `lockStatus === "LOCKED"`.
+
+Request Status Enum (`PaymentChangeRequestStatus`, inside `recentRequests`):
+  - "PENDING"   : Waiting for Admin confirmation
+  - "APPROVED"  : Admin unlocked; partner can edit once until `unlockExpiresAt`
+  - "REJECTED"  : Admin declined request
+  - "COMPLETED" : Partner saved new payment details and account re-locked
+  - "EXPIRED"   : Unlock window elapsed (`now > unlockExpiresAt`) before saving
+
+--------------------------------------------------------------------------------
+4. PAYMENT FIELDS & AVOIDING ACCIDENTAL 403 ON OTHER SETTINGS SAVES
+--------------------------------------------------------------------------------
+Locked payment snapshot keys (`PaymentSnapshot`):
+  - paymentOption         : "Bank" | "Orange Money" | "AfriMoney"
+  - preferredPayoutMethod : "Bank Transfer" | "Mobile Wallet" (derived on backend)
+  - mobileMoneyOption     : string | null (derived on backend)
+  - mobileNumber          : string | null
+  - agentNumber           : string | null
+  - bankName              : string | null
+  - bankAddress           : string | null
+  - accountHolderName     : string | null
+  - accountNumber         : string | null
+  - bbanNumber            : string | null
+  - branchName            : string | null
+  - passbookUrl           : string | null (Sellers only)
+  - bankLetterUrl         : string | null (Sellers only)
+
+Comparison keys checked by backend (`arePaymentDetailsChanged`):
+  `paymentOption`, `mobileNumber`, `agentNumber`, `bankName`, `bankAddress`,
+  `accountHolderName`, `accountNumber`, `bbanNumber`, `branchName`,
+  `passbookUrl`, `bankLetterUrl`.
+
+IMPORTANT RULE FOR MOBILE CLIENTS WHEN SAVING NON-PAYMENT SECTIONS:
+  Backend settings endpoints support partial updates as well as full saves, but
+  strict bank-section saves or newly uploaded bank files (`passbookFile` /
+  `bankLetterFile`) are ALWAYS blocked with HTTP 403 while locked:
+  - Product/Service Seller multipart: uploading `passbookFile` or `bankLetterFile`,
+    or sending ONLY bank fields without store/business/kyc/user fields sets
+    `strictSectionSave: true` -> HTTP 403 when locked.
+  - Hotel/Restaurant Seller PUT: setting `section=bank` (or omitting non-bank
+    sections) or uploading `passbookFile` / `bankLetterFile` -> HTTP 403 when locked.
+  - Best practice: When `paymentLock.isLocked === true`, DO NOT include bank /
+    payment fields (`bankDetails`, `paymentOption`, `mobileNumber`,
+    `agentNumber`, `bankName`, etc.) or bank document files in regular Settings
+    or Rider Profile save payloads! Only send the editable section fields
+    (e.g. Store, Business Info, KYC, Restaurant/Hotel visuals, Vehicle/Zones,
+    Password, User Profile). That guarantees non-payment saves never hit 403.
+
+--------------------------------------------------------------------------------
+5. SHARED PARTNER ENDPOINTS (DETAILED SPECIFICATION)
+--------------------------------------------------------------------------------
+
+================================================================================
+5.1 GET /mobileapi/partner/payment-change-request
+================================================================================
+Returns current partner summary, current saved payment snapshot, `paymentLock`
+state, and the 5 most recent `PaymentChangeRequest` records.
+
+Headers:
+  Authorization: Bearer <token>
+
+Success Response (200 OK):
+  {
+    "success": true,
+    "data": {
+      "partnerType": "RIDER",
+      "partnerId": "cm_rider_123",
+      "partnerName": "Mohamed Kamara",
+      "currentPayment": {
+        "paymentOption": "Orange Money",
+        "preferredPayoutMethod": "Mobile Wallet",
+        "mobileMoneyOption": "Orange Money",
+        "mobileNumber": "+23276123456",
+        "agentNumber": "884421",
+        "bankName": null,
+        "bankAddress": null,
+        "accountHolderName": null,
+        "accountNumber": null,
+        "bbanNumber": null,
+        "branchName": null,
+        "passbookUrl": null,
+        "bankLetterUrl": null
+      },
+      "paymentLock": {
+        "isAccepted": true,
+        "isLocked": true,
+        "lockStatus": "LOCKED",
+        "activeRequestId": null,
+        "unlockExpiresAt": null,
+        "pendingRequest": null,
+        "lastRejectedRequest": {
+          "id": "cm_req_old",
+          "adminNote": "Please include your new registered Africell number in reason.",
+          "reviewedAt": "2026-12-01T14:20:00.000Z"
+        },
+        "officialSupportEmail": "support@meeemsl.com"
+      },
+      "recentRequests": [
+        {
+          "id": "cm_req_old",
+          "status": "REJECTED",
+          "reason": "Change my number",
+          "requesterEmail": "rider@example.com",
+          "adminNote": "Please include your new registered Africell number in reason.",
+          "reviewedAt": "2026-12-01T14:20:00.000Z",
+          "unlockExpiresAt": null,
+          "completedAt": null,
+          "createdAt": "2026-12-01T10:00:00.000Z"
+        }
+      ]
+    }
+  }
+
+Error Responses:
+  - 401: { "success": false, "error": "Unauthorized" }
+  - 403: { "success": false, "error": "Forbidden" } (if token role is CUSTOMER/ADMIN)
+  - 404: { "success": false, "error": "Partner profile not found." }
+
+================================================================================
+5.2 POST /mobileapi/partner/payment-change-request
+================================================================================
+Submits an official request to Admin to unlock payment/bank settings.
+Automatically emails, SMS-alerts, and notifies Admins (+ official support
+email) so Admin can review and unlock from the Web Admin Dashboard.
+
+Headers:
+  Authorization: Bearer <token>
+  Content-Type: application/json
+
+Request Body:
+  {
+    "reason": "My old Orange Money agent line is lost; switching to +23278555111.",
+    "requesterEmail": "partner@example.com"
+  }
+
+Body Validation Rules:
+  - `reason` (required, string): Minimum 5 characters after `.trim()`.
+  - `requesterEmail` (optional, string): If omitted/blank, backend uses the
+    authenticated user's saved account email (if any). When present, must be a
+    valid email format (`^[^\s@]+@[^\s@]+\.[^\s@]+$`).
+
+Success Response (200 OK):
+  {
+    "success": true,
+    "message": "Official payment change request submitted. Admin has been notified via email, SMS, and dashboard notification.",
+    "data": {
+      "request": {
+        "id": "cm_req_new",
+        "userId": "cm_user_1",
+        "partnerType": "SELLER_PRODUCT",
+        "partnerId": "cm_seller_1",
+        "partnerName": "Apex Electronics",
+        "status": "PENDING",
+        "reason": "My old Orange Money agent line is lost; switching to +23278555111.",
+        "requesterEmail": "partner@example.com",
+        "requesterPhone": "+23277987654",
+        "previousSnapshot": { ... },
+        "newSnapshot": null,
+        "reviewedByAdminId": null,
+        "adminNote": null,
+        "reviewedAt": null,
+        "unlockExpiresAt": null,
+        "completedAt": null,
+        "createdAt": "2026-12-02T07:30:00.000Z",
+        "updatedAt": "2026-12-02T07:30:00.000Z"
+      },
+      "paymentLock": {
+        "isAccepted": true,
+        "isLocked": true,
+        "lockStatus": "PENDING_REQUEST",
+        "activeRequestId": null,
+        "unlockExpiresAt": null,
+        "pendingRequest": {
+          "id": "cm_req_new",
+          "reason": "My old Orange Money agent line is lost; switching to +23278555111.",
+          "createdAt": "2026-12-02T07:30:00.000Z"
+        },
+        "lastRejectedRequest": null,
+        "officialSupportEmail": "support@meeemsl.com"
+      }
+    }
+  }
+
+Error Responses:
+  - 400: "Please explain why you need to update your payment / agent details (minimum 5 characters)."
+  - 400: "Your account is not yet approved. You can edit payment details directly in Settings or Onboarding."
+  - 400: "Your payment settings are already unlocked by Admin. You can update them directly from Settings."
+  - 400: "You already have a pending payment change request awaiting Admin confirmation."
+  - 400: "Please enter a valid contact email address."
+  - 401 / 403 / 404 as above.
+
+Tip: Use `data.paymentLock` from this POST response to transition UI immediately
+to `"PENDING_REQUEST"` without an extra GET call.
+
+--------------------------------------------------------------------------------
+6. EXISTING SETTINGS / PROFILE / ONBOARDING RESPONSES & 403 BLOCK BEHAVIOR
+--------------------------------------------------------------------------------
+
+6.1 GET Responses with `paymentLock`
+------------------------------------
+- Product Seller : `GET /mobileapi/product-seller/settings`
+    -> `data`: `{ ...sellerFields, bankDetails, paymentLock }`
+- Service Seller : `GET /mobileapi/service-seller/settings`
+    -> `data`: `{ ...sellerFields, bankDetails, paymentLock }`
+- Hotel Seller   : `GET /mobileapi/hotel-seller/settings`
+    -> `data`: `{ ...sellerFields, bankDetails, paymentLock }`
+- Restaurant     : `GET /mobileapi/restaurant-seller/settings`
+    -> `data`: `{ ...sellerFields, bankDetails, paymentLock }`
+- Rider Settings : `GET /mobileapi/rider/settings`
+    -> `data`: `{ user, rider, paymentLock, stats, registeredDevices }`
+- Rider Profile  : `GET /mobileapi/rider/profile`
+    -> `data`: `{ user, rider, paymentLock }`
+
+Note on Onboarding GET Routes:
+- `GET /mobileapi/{product,service,hotel,restaurant}-seller/onboarding` still
+  returns `status` / `isApproved`, without `paymentLock`. Mobile onboarding
+  screens should either rely on `isApproved || status === "APPROVED"` or call
+  `GET /mobileapi/partner/payment-change-request` if an already-approved partner
+  revisits an onboarding bank step.
+
+6.2 Write Protection Response (HTTP 403 Forbidden)
+--------------------------------------------------
+If a partner tries to save changed payment/bank details (via any Settings,
+Rider Profile, or Onboarding write route) while `isLocked === true`, backend
+rejects the request with HTTP `403`:
+
+  Status: 403 Forbidden
+  Body  :
+  {
+    "success": false,
+    "error": "Payment & bank details are locked once your partner account is approved. Please submit an official change request from Settings and wait for Admin confirmation."
+  }
+
+  Or if a request is already pending:
+  {
+    "success": false,
+    "error": "Your payment details are locked while your change request is pending Admin confirmation."
+  }
+
+When any payment save returns 403, refresh `GET /mobileapi/partner/payment-change-request`
+so the UI reflects the latest `paymentLock` state cleanly.
+
+6.3 Re-Locking After Saving When `lockStatus === "UNLOCKED"`
+------------------------------------------------------------
+- None of the Settings/Profile PUT/POST/PATCH responses directly embed the
+  updated `paymentLock` object inside their response JSON.
+- Therefore, IMMEDIATELY after a successful payment/bank save (HTTP 200),
+  mobile MUST call `GET /mobileapi/partner/payment-change-request` OR re-fetch
+  `GET /mobileapi/<role>/settings` so the UI updates from `"UNLOCKED"` back to
+  `"LOCKED"`.
+
+--------------------------------------------------------------------------------
+7. IN-APP NOTIFICATIONS & FCM PUSH INTEGRATION
+--------------------------------------------------------------------------------
+
+7.1 Push Notifications (FCM) Sent to Partner Mobile App
+-------------------------------------------------------
+Ensure the Partner app registers its FCM device token using the existing
+seller/rider device-token registration flow (`DeviceToken`).
+
+When Admin Approves or Rejects a payment change request:
+  - Channel ID : "general_alerts"
+  - Title      : "Payment Info Change Approved" OR "Payment Info Change Request Rejected"
+  - Data Payload (all string values):
+    {
+      "type": "PAYMENT_CHANGE_APPROVED",   // or "PAYMENT_CHANGE_REJECTED"
+      "screen": "settings_payment",
+      "requestId": "cm_req_123",
+      "partnerType": "SELLER_PRODUCT"      // or SELLER_SERVICE | SELLER_HOTEL | SELLER_RESTAURANT | RIDER
+    }
+
+When Partner saves new payment details while unlocked:
+  - Backend also dispatches a confirmation notification ("Payment Details Updated
+    & Re-Locked") via Email, SMS, In-App inbox (`type: "PAYMENT_DETAILS_UPDATED"`),
+    and FCM push with data payload:
+    {
+      "type": "PAYMENT_DETAILS_UPDATED",
+      "screen": "settings_payment",
+      "requestId": "cm_req_123",
+      "partnerType": "SELLER_PRODUCT"
+    }
+
+Mobile App Deep-Link Handling:
+  - On foreground push or notification tap where `data.screen === "settings_payment"`
+    OR `data.type` is in `["PAYMENT_CHANGE_APPROVED", "PAYMENT_CHANGE_REJECTED", "PAYMENT_DETAILS_UPDATED"]`:
+    1. Navigate to the Partner Payment / Bank Settings screen.
+    2. Trigger `GET /mobileapi/partner/payment-change-request` and/or
+       `GET /mobileapi/<role>/settings` so the form unlocks (or shows rejection note).
+
+7.2 GET /mobileapi/v1/notifications
+-----------------------------------
+Fetches the authenticated user's persistent In-App Notification inbox (works
+for all 5 partner roles and customers).
+
+Headers:
+  Authorization: Bearer <token>
+
+Query Params:
+  - limit (optional, integer 1..100, default: 30)
+
+Success Response (200 OK):
+  {
+    "success": true,
+    "data": {
+      "notifications": [
+        {
+          "id": "cm_notif_1",
+          "userId": "cm_user_1",
+          "title": "Payment Info Change Approved",
+          "body": "Your request to update your payment / agent number has been approved by Admin...",
+          "type": "PAYMENT_CHANGE_APPROVED",
+          "link": "/product-seller/settings",
+          "isRead": false,
+          "readAt": null,
+          "metadata": {
+            "requestId": "cm_req_123",
+            "partnerType": "SELLER_PRODUCT",
+            "status": "APPROVED",
+            "unlockExpiresAt": "2026-12-04T07:30:00.000Z"
+          },
+          "createdAt": "2026-12-02T07:30:00.000Z"
+        }
+      ],
+      "unread_count": 1
+    }
+  }
+
+Notable `type` values for Partners:
+  - "PAYMENT_CHANGE_APPROVED"
+  - "PAYMENT_CHANGE_REJECTED"
+  - "PAYMENT_DETAILS_UPDATED"
+
+7.3 POST /mobileapi/v1/notifications
+------------------------------------
+Marks one notification or all notifications as read for the authenticated user.
+
+Headers:
+  Authorization: Bearer <token>
+  Content-Type: application/json
+
+Request Body (choose one):
+  Mark single:
+    { "id": "cm_notif_1" }
+
+  Mark all:
+    { "markAll": true }
+
+Success Response (200 OK):
+  {
+    "success": true,
+    "data": {
+      "unread_count": 0
+    }
+  }
+
+7.4 GET /mobileapi/v1/notifications/unread-count
+------------------------------------------------
+Returns unread notification counts for badge indicators. Supports Bearer tokens
+for both customers AND all 5 partner roles.
+
+Headers:
+  Authorization: Bearer <token>
+
+Response (200 OK — Partner Roles):
+  {
+    "success": true,
+    "data": {
+      "unread_count": 2,
+      "in_app_unread_count": 2,
+      "has_critical": false
+    }
+  }
+
+*(Note: For Customer tokens, `unread_count` sums active orders/bookings +
+`in_app_unread_count`, while `in_app_unread_count` specifically reflects unread
+`InAppNotification` rows.)*
+
+--------------------------------------------------------------------------------
+8. MOBILE IMPLEMENTATION CHECKLIST (SELLERS & RIDERS)
+--------------------------------------------------------------------------------
+1. Settings Screen Load:
+   - Parse `data.paymentLock` from `GET /mobileapi/<role>/settings` (and/or
+     `GET /mobileapi/rider/profile` for riders, or
+     `GET /mobileapi/partner/payment-change-request`).
+2. Read-Only Enforcement:
+   - When `paymentLock.isLocked === true`, disable `paymentOption`,
+     `mobileNumber`, `agentNumber`, bank text fields, and passbook/bank-letter
+     file pickers.
+   - Omit bank/payment keys and bank files when saving non-payment Settings tabs.
+3. Official Request Submission Sheet / Dialog:
+   - Show official support email (`paymentLock.officialSupportEmail`).
+   - Require `reason` (>= 5 non-whitespace chars) and pre-fill editable
+     `requesterEmail` with user's email if available.
+   - Call `POST /mobileapi/partner/payment-change-request` and immediately apply
+     `data.paymentLock` (`"PENDING_REQUEST"`).
+4. Push & In-App Inbox Sync:
+   - Handle `PAYMENT_CHANGE_APPROVED` / `PAYMENT_CHANGE_REJECTED` push taps by
+     opening Payment Settings and refreshing `paymentLock`.
+   - Render notification bell/inbox using `GET /mobileapi/v1/notifications/unread-count`,
+     `GET /mobileapi/v1/notifications`, and `POST /mobileapi/v1/notifications`.
+5. One-Time Edit When Unlocked:
+   - Show expiration timestamp (`unlockExpiresAt`) banner when
+     `lockStatus === "UNLOCKED"`.
+   - On successful payment save, immediately re-fetch `paymentLock` (it will
+     now be `"LOCKED"`) and inform the partner their details are re-locked.
+6. Handle Rejected State Cleanly:
+   - When `lockStatus === "LOCKED"` and `lastRejectedRequest` is present, show
+     `lastRejectedRequest.adminNote` so the partner knows what to fix before
+     submitting a new change request.
+================================================================================

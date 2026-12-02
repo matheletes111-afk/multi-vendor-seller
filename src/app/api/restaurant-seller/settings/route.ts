@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
-import { UserRole } from "@prisma/client"
+import { UserRole, PaymentPartnerType } from "@prisma/client"
 import path from "path"
 import bcrypt from "bcryptjs"
 import { uploadPublicFile } from "@/lib/upload-public-file"
@@ -12,6 +12,13 @@ import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
 import { validateAndFormatPaymentDetails } from "@/lib/payment-details-helper"
 import { validateOnboardingFile } from "@/lib/onboarding-file-validation"
 import { parseCleanStringArray } from "@/lib/utils"
+import {
+  extractSectionBankPreflightInput,
+  getPartnerPaymentLockState,
+  isSellerAccepted,
+  preflightSellerBankUpdate,
+} from "@/lib/payment-lock"
+import { finalizePartnerPaymentUnlock } from "@/lib/payment-request-service"
 
 function getImageExtFromContentType(contentType?: string | null) {
   const ct = (contentType || "").toLowerCase()
@@ -102,6 +109,11 @@ export async function GET() {
   const existingCats = existingFoods.map((f) => f.category).filter(Boolean)
   const combinedCats = Array.from(new Set([...parsedCuisines, ...existingCats]))
   ;(seller as any).categories = combinedCats
+  ;(seller as any).paymentLock = await getPartnerPaymentLockState(
+    PaymentPartnerType.SELLER_RESTAURANT,
+    seller.id,
+    isSellerAccepted(seller)
+  )
 
   return NextResponse.json(seller)
 }
@@ -150,6 +162,39 @@ export async function PUT(request: NextRequest) {
   const hasKyc = section === "kyc" || !!body?.kyc
   const hasBank = section === "bank" || !!body?.bankDetails || !!body?.bank
   const hasProperty = section === "property" || section === "restaurant" || !!body?.restaurant || !!body?.property
+
+  let bankPreflight: Awaited<ReturnType<typeof preflightSellerBankUpdate>> | null = null
+  let extractedBankFiles: { passbookFile: File | null; bankLetterFile: File | null } = {
+    passbookFile: null,
+    bankLetterFile: null,
+  }
+  if (hasBank) {
+    const extracted = extractSectionBankPreflightInput({
+      fd,
+      body,
+      existingDetails: seller.bankDetails,
+    })
+    extractedBankFiles = {
+      passbookFile: extracted.passbookFile,
+      bankLetterFile: extracted.bankLetterFile,
+    }
+    bankPreflight = await preflightSellerBankUpdate({
+      partnerType: PaymentPartnerType.SELLER_RESTAURANT,
+      partnerId: seller.id,
+      isAccepted: isSellerAccepted(seller),
+      existingDetails: seller.bankDetails,
+      rawBankInput: extracted.rawBankInput,
+      hasNewBankFiles: extracted.hasNewBankFiles,
+      strictSectionSave:
+        section === "bank" ||
+        (!hasUser && !hasBusiness && !hasKyc && !hasProperty) ||
+        extracted.hasNewBankFiles,
+      requireFields: false,
+    })
+    if (!bankPreflight.ok) {
+      return NextResponse.json({ error: bankPreflight.error }, { status: bankPreflight.status })
+    }
+  }
 
   // 1. Handle User Profile
   if (hasUser) {
@@ -426,70 +471,28 @@ export async function PUT(request: NextRequest) {
   }
 
   // 4. Handle Bank
-  if (hasBank) {
-    const bankObj = body?.bankDetails || body?.bank || {}
-    const getBank = (k: string) => fd ? (fd.get(k) as string) : (bankObj[k] ?? getVal(k))
-
-    const paymentOption = getBank("paymentOption") as string | null
-    const mobileNumber = getBank("mobileNumber") as string | null
-    const agentNumber = getBank("agentNumber") as string | null
-    const bankName = getBank("bankName") as string | null
-    const bankAddress = getBank("bankAddress") as string | null
-    const accountHolderName = getBank("accountHolderName") as string | null
-    const accountNumber = getBank("accountNumber") as string | null
-    const bbanNumber = getBank("bbanNumber") as string | null
-    const branchName = getBank("branchName") as string | null
-    const mobileMoneyOption = getBank("mobileMoneyOption") as string | null
-    const preferredPayoutMethod = getBank("preferredPayoutMethod") as string | null
-
-    let passbookUrl = seller.bankDetails?.passbookUrl || null
-    let bankLetterUrl = seller.bankDetails?.bankLetterUrl || null
-
-    if (fd) {
-      const passbook = (fd.get("passbook") || fd.get("bankPassbook")) as File | null
-      const bankLetter = fd.get("bankLetter") as File | null
-
-      if (passbook && passbook.size > 0) {
-        passbookUrl = await uploadPublicFile({
+  if (hasBank && bankPreflight?.ok && bankPreflight.action === "ALLOW") {
+    const bankData = { ...bankPreflight.bankData }
+    if (bankData.paymentOption === "Bank" && fd) {
+      const { passbookFile, bankLetterFile } = extractedBankFiles
+      if (passbookFile && passbookFile.size > 0) {
+        bankData.passbookUrl = await uploadPublicFile({
           folder: "restaurant-onboarding/bank",
-          ext: path.extname(passbook.name),
-          contentType: passbook.type,
-          buffer: Buffer.from(await passbook.arrayBuffer()),
+          ext: path.extname(passbookFile.name) || ".jpg",
+          contentType: passbookFile.type || "image/jpeg",
+          buffer: Buffer.from(await passbookFile.arrayBuffer()),
           prefix: "restaurant-bank-passbook",
         })
       }
-      if (bankLetter && bankLetter.size > 0) {
-        bankLetterUrl = await uploadPublicFile({
+      if (bankLetterFile && bankLetterFile.size > 0) {
+        bankData.bankLetterUrl = await uploadPublicFile({
           folder: "restaurant-onboarding/bank",
-          ext: path.extname(bankLetter.name) || ".pdf",
-          contentType: bankLetter.type || "application/pdf",
-          buffer: Buffer.from(await bankLetter.arrayBuffer()),
+          ext: path.extname(bankLetterFile.name) || ".pdf",
+          contentType: bankLetterFile.type || "application/pdf",
+          buffer: Buffer.from(await bankLetterFile.arrayBuffer()),
           prefix: "restaurant-bank-letter",
         })
       }
-    } else {
-      if (getBank("passbookUrl") !== undefined) passbookUrl = getBank("passbookUrl")
-      if (getBank("bankLetterUrl") !== undefined) bankLetterUrl = getBank("bankLetterUrl")
-    }
-
-    const { data: bankData, error: valErr } = validateAndFormatPaymentDetails({
-      paymentOption,
-      mobileNumber,
-      agentNumber,
-      bankName,
-      bankAddress,
-      accountHolderName,
-      accountNumber,
-      bbanNumber,
-      branchName,
-      mobileMoneyOption,
-      preferredPayoutMethod,
-      passbookUrl,
-      bankLetterUrl,
-    }, { requireFields: false })
-
-    if (valErr) {
-      return NextResponse.json({ error: valErr }, { status: 400 })
     }
 
     await prisma.restaurantBankDetails.upsert({
@@ -497,6 +500,9 @@ export async function PUT(request: NextRequest) {
       update: bankData as any,
       create: { ...bankData, restaurantSellerId: seller.id } as any,
     })
+    if (bankPreflight.activeRequestId) {
+      await finalizePartnerPaymentUnlock(bankPreflight.activeRequestId, bankData)
+    }
   }
 
   // 5. Handle Property Visuals

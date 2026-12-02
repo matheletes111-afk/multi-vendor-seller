@@ -276,7 +276,12 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       // Handle session updates from the client side (e.g. update({ onboardingCompleted: true }))
       if (trigger === "update" && session) {
         if (session.name !== undefined) token.name = session.name
-        if (session.image !== undefined) token.image = session.image
+        if (session.email !== undefined) token.email = session.email
+        if (session.phone !== undefined) token.phone = session.phone
+        if (session.image !== undefined) {
+          token.image = session.image
+          token.picture = session.image
+        }
         if (session.onboardingCompleted !== undefined) token.onboardingCompleted = session.onboardingCompleted
         if (session.isApproved !== undefined) token.isApproved = session.isApproved
         if (session.isSuspended !== undefined) token.isSuspended = session.isSuspended
@@ -350,7 +355,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
           try {
             const dbUser = await prisma.user.findUnique({
               where: { id: token.id as string },
-              select: { password: true }
+              select: { password: true, name: true, email: true, phone: true, image: true }
             })
             // Only check password hash for credential-based logins (not OAuth).
             // OAuth users have no password (null in DB), so token.passwordHash is also undefined.
@@ -371,6 +376,13 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
                 return token
               }
             }
+
+            // Keep core profile identity fields synced with DB (e.g. email/phone/name changes in Settings)
+            token.name = dbUser.name
+            token.email = dbUser.email
+            token.phone = dbUser.phone
+            token.image = dbUser.image
+            token.picture = dbUser.image
 
             // Real-time backoffice staff permissions synchronization:
             if (token.isBackofficeUser && token.backofficeRoleId) {
@@ -470,8 +482,12 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       }
       if (session.user && token) {
         session.user.id = token.id as string
+        if (token.name !== undefined) session.user.name = (token.name ?? null) as any
         session.user.email = (token.email ?? null) as any
         session.user.phone = (token.phone ?? null) as any
+        if (token.image !== undefined || token.picture !== undefined) {
+          session.user.image = ((token.image ?? token.picture) ?? null) as any
+        }
         session.user.role = token.role as UserRole
         if (token.isApproved !== undefined)
           session.user.isApproved = token.isApproved as boolean

@@ -9,7 +9,7 @@ import { validatePassword } from "@/lib/password-validation"
 import { sanitizeInput } from "@/lib/html-sanitization"
 
 import { checkDisallowedName } from "@/lib/name-validation"
-import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
+import { getEquivalentPhoneVariants, validatePhoneAndCountryCode } from "@/lib/phone-validation"
 
 function getImageExtFromContentType(contentType?: string | null) {
   const ct = (contentType || "").toLowerCase()
@@ -60,6 +60,7 @@ export async function PUT(request: NextRequest) {
     phoneCountryCode?: string | null
     password?: string
   } = {}
+  let pendingImageFile: File | null = null
 
   if (contentType.includes("multipart/form-data")) {
     const formData = await request.formData()
@@ -72,7 +73,7 @@ export async function PUT(request: NextRequest) {
     const currentPassword = (formData.get("currentPassword") as string) ?? ""
     const profileImageFile = formData.get("profileImage") as File | null
 
-    if (name !== undefined) userData.name = name
+    if (name !== undefined && name.trim()) userData.name = name
     if (emailRaw !== null) {
       const trimmedEmail = emailRaw.trim().toLowerCase()
       if (trimmedEmail) {
@@ -117,30 +118,13 @@ export async function PUT(request: NextRequest) {
       }
       userData.password = await bcrypt.hash(password.trim(), 10)
     }
- 
+
     if (profileImageFile && profileImageFile.size > 0) {
-      try {
-        const type = profileImageFile.type?.toLowerCase() ?? ""
-        if (!type.startsWith("image/")) {
-          return NextResponse.json({ error: "Profile picture must be an image file" }, { status: 400 })
-        }
-        const bytes = await profileImageFile.arrayBuffer()
-        const buffer = Buffer.from(bytes)
-        const ct = profileImageFile.type || "image/jpeg"
-        const ext =
-          path.extname((profileImageFile as { name?: string }).name || "") || getImageExtFromContentType(ct)
-        userData.image = await uploadPublicFile({
-          folder: "profile",
-          ext,
-          contentType: ct,
-          buffer,
-          prefix: "profile",
-        })
-      } catch (e) {
-        console.error("Profile image upload error:", e)
-        const message = e instanceof Error ? e.message : "Failed to upload profile image"
-        return NextResponse.json({ error: message }, { status: 500 })
+      const type = profileImageFile.type?.toLowerCase() ?? ""
+      if (!type.startsWith("image/")) {
+        return NextResponse.json({ error: "Profile picture must be an image file" }, { status: 400 })
       }
+      pendingImageFile = profileImageFile
     } else if (imageUrl !== undefined) {
       userData.image = imageUrl || null
     }
@@ -154,8 +138,8 @@ export async function PUT(request: NextRequest) {
       password?: string
       currentPassword?: string
     }
-    if (body.name !== undefined) {
-      userData.name = typeof body.name === "string" ? sanitizeInput(body.name) : undefined
+    if (body.name !== undefined && typeof body.name === "string" && body.name.trim()) {
+      userData.name = sanitizeInput(body.name)
     }
     if (body.email !== undefined) {
       const trimmedEmail = typeof body.email === "string" ? body.email.trim().toLowerCase() : ""
@@ -211,7 +195,7 @@ export async function PUT(request: NextRequest) {
     }
   }
 
-  if (Object.keys(userData).length === 0) {
+  if (Object.keys(userData).length === 0 && !pendingImageFile) {
     return NextResponse.json({ success: true })
   }
   if (userData.name) {
@@ -221,10 +205,14 @@ export async function PUT(request: NextRequest) {
     }
   }
   if (userData.phone) {
+    const variants = getEquivalentPhoneVariants(userData.phone, userData.phoneCountryCode)
     const existing = await prisma.user.findFirst({
       where: {
-        phone: userData.phone,
-        NOT: { id: session.user.id }
+        OR: [
+          ...(variants.length > 0 ? [{ phone: { in: variants } }] : []),
+          { phone: userData.phone },
+        ],
+        NOT: { id: session.user.id },
       }
     })
     if (existing) {
@@ -232,9 +220,44 @@ export async function PUT(request: NextRequest) {
     }
   }
 
-  await prisma.user.update({
+  const currentAccount = await prisma.user.findUnique({
+    where: { id: session.user.id },
+    select: { email: true, phone: true },
+  })
+  const finalEmail = userData.email !== undefined ? userData.email : (currentAccount?.email ?? null)
+  const finalPhone = userData.phone !== undefined ? userData.phone : (currentAccount?.phone ?? null)
+  if (!finalEmail && !finalPhone) {
+    return NextResponse.json(
+      { error: "You must keep either an email address or a phone number on your account." },
+      { status: 400 }
+    )
+  }
+
+  if (pendingImageFile) {
+    try {
+      const bytes = await pendingImageFile.arrayBuffer()
+      const buffer = Buffer.from(bytes)
+      const ct = pendingImageFile.type || "image/jpeg"
+      const ext =
+        path.extname((pendingImageFile as { name?: string }).name || "") || getImageExtFromContentType(ct)
+      userData.image = await uploadPublicFile({
+        folder: "profile",
+        ext,
+        contentType: ct,
+        buffer,
+        prefix: "profile",
+      })
+    } catch (e) {
+      console.error("Profile image upload error:", e)
+      const message = e instanceof Error ? e.message : "Failed to upload profile image"
+      return NextResponse.json({ error: message }, { status: 500 })
+    }
+  }
+
+  const updatedUser = await prisma.user.update({
     where: { id: session.user.id },
     data: userData,
+    select: { id: true, name: true, email: true, image: true, phone: true, phoneCountryCode: true },
   })
-  return NextResponse.json({ success: true })
+  return NextResponse.json({ success: true, user: updatedUser })
 }

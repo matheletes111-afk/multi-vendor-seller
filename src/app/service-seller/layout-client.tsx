@@ -21,6 +21,7 @@ import { Sheet, SheetContent, SheetTrigger } from "@/ui/sheet"
 import { LogOut, User, LayoutDashboard, Briefcase, ShoppingCart, CreditCard, Settings, Menu, Megaphone, Star, TrendingUp, HelpCircle, FileText, Lock } from "lucide-react"
 import { DashboardFooter } from "@/components/layout/dashboard-footer"
 import { ApprovalLiveSync } from "@/components/auth/approval-live-sync"
+import { NotificationBell } from "@/components/layout/notification-bell"
 
 function NavItem({
   href,
@@ -174,6 +175,7 @@ export function ServiceSellerLayoutClient({
             )}
           </div>
           <div className="flex items-center gap-2">
+            {mounted && user && <NotificationBell />}
             {mounted && user ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>

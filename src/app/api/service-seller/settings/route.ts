@@ -11,6 +11,14 @@ import { checkDisallowedName } from "@/lib/name-validation"
 import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
 import { generateSlug } from "@/lib/utils"
 import { validateAndFormatPaymentDetails } from "@/lib/payment-details-helper"
+import {
+  extractSectionBankPreflightInput,
+  getPartnerPaymentLockState,
+  isSellerAccepted,
+  preflightSellerBankUpdate,
+} from "@/lib/payment-lock"
+import { finalizePartnerPaymentUnlock } from "@/lib/payment-request-service"
+import { PaymentPartnerType } from "@prisma/client"
 
 function getImageExtFromContentType(contentType?: string | null) {
   const ct = (contentType || "").toLowerCase()
@@ -75,6 +83,12 @@ export async function GET() {
     seller.bankDetails.bankLetterUrl = bankLetter
   }
 
+  seller.paymentLock = await getPartnerPaymentLockState(
+    PaymentPartnerType.SELLER_SERVICE,
+    seller.id,
+    isSellerAccepted(seller)
+  )
+
   return NextResponse.json(seller)
 }
 
@@ -103,6 +117,53 @@ export async function PUT(request: NextRequest) {
 
   if (contentType.includes("multipart/form-data")) {
     const fd = await request.formData()
+
+    const extractedMultipartBank = extractSectionBankPreflightInput({
+      fd,
+      body: null,
+      existingDetails: seller.bankDetails,
+    })
+    const hasMultipartBankFields =
+      fd.get("paymentOption") !== null ||
+      fd.get("mobileNumber") !== null ||
+      fd.get("agentNumber") !== null ||
+      fd.get("bankName") !== null ||
+      fd.get("bankAddress") !== null ||
+      fd.get("accountHolderName") !== null ||
+      fd.get("accountNumber") !== null ||
+      fd.get("bbanNumber") !== null ||
+      fd.get("branchName") !== null ||
+      fd.get("mobileMoneyOption") !== null ||
+      fd.get("preferredPayoutMethod") !== null ||
+      extractedMultipartBank.hasNewBankFiles
+
+    let multipartBankPreflight: Awaited<ReturnType<typeof preflightSellerBankUpdate>> | null = null
+    if (hasMultipartBankFields) {
+      const isOnlyBankSave =
+        fd.get("name") === null &&
+        fd.get("businessName") === null &&
+        fd.get("idType") === null &&
+        fd.get("storeName") === null &&
+        fd.getAll("categoryIds").length === 0
+
+      multipartBankPreflight = await preflightSellerBankUpdate({
+        partnerType: PaymentPartnerType.SELLER_SERVICE,
+        partnerId: seller.id,
+        isAccepted: isSellerAccepted(seller),
+        existingDetails: seller.bankDetails,
+        rawBankInput: extractedMultipartBank.rawBankInput,
+        hasNewBankFiles: extractedMultipartBank.hasNewBankFiles,
+        strictSectionSave: isOnlyBankSave || extractedMultipartBank.hasNewBankFiles,
+        requireFields: false,
+      })
+      if (!multipartBankPreflight.ok) {
+        return NextResponse.json(
+          { error: multipartBankPreflight.error },
+          { status: multipartBankPreflight.status }
+        )
+      }
+    }
+
     const profileImageFile = fd.get("profileImage") as File | null
     const imageUrl = (fd.get("image") as string)?.trim()
     const name = fd.get("name") !== null ? sanitizeInput(fd.get("name") as string) : undefined
@@ -360,66 +421,28 @@ export async function PUT(request: NextRequest) {
         }
     }
 
-    const paymentOption = fd.get("paymentOption") as string | null
-    const mobileNumber = fd.get("mobileNumber") as string | null
-    const agentNumber = fd.get("agentNumber") as string | null
-    const bankName = fd.get("bankName") as string | null
-    const bankAddress = fd.get("bankAddress") as string | null
-    const accountHolderName = fd.get("accountHolderName") as string | null
-    const accountNumber = fd.get("accountNumber") as string | null
-    const bbanNumber = fd.get("bbanNumber") as string | null
-    const branchName = fd.get("branchName") as string | null
-    const mobileMoneyOption = fd.get("mobileMoneyOption") as string | null
-    const preferredPayoutMethod = fd.get("preferredPayoutMethod") as string | null
-    const bankPassbook = fd.get("bankPassbook") as File | null
-    const bankLetter = fd.get("bankLetter") as File | null
-
-    const hasBankFields = paymentOption !== null || mobileNumber !== null || agentNumber !== null ||
-      bankName !== null || bankAddress !== null || accountHolderName !== null || accountNumber !== null ||
-      bbanNumber !== null || branchName !== null || mobileMoneyOption !== null || preferredPayoutMethod !== null ||
-      (bankPassbook && bankPassbook.size > 0) || (bankLetter && bankLetter.size > 0)
-
-    if (hasBankFields) {
-        let passbookUrl = seller.bankDetails?.passbookUrl || null
-        let bankLetterUrl = seller.bankDetails?.bankLetterUrl || null
-
-        if (bankPassbook && bankPassbook.size > 0) {
-            passbookUrl = await uploadPublicFile({
-                folder: "onboarding/bank",
-                ext: path.extname(bankPassbook.name) || ".jpg",
-                contentType: bankPassbook.type || "image/jpeg",
-                buffer: Buffer.from(await bankPassbook.arrayBuffer()),
-                prefix: "bank-passbook",
+    if (multipartBankPreflight?.ok && multipartBankPreflight.action === "ALLOW") {
+        const bankData = { ...multipartBankPreflight.bankData }
+        if (bankData.paymentOption === "Bank") {
+          const { passbookFile, bankLetterFile } = extractedMultipartBank
+          if (passbookFile && passbookFile.size > 0) {
+            bankData.passbookUrl = await uploadPublicFile({
+              folder: "onboarding/bank",
+              ext: path.extname(passbookFile.name) || ".jpg",
+              contentType: passbookFile.type || "image/jpeg",
+              buffer: Buffer.from(await passbookFile.arrayBuffer()),
+              prefix: "bank-passbook",
             })
-        }
-        if (bankLetter && bankLetter.size > 0) {
-            bankLetterUrl = await uploadPublicFile({
-                folder: "onboarding/bank",
-                ext: path.extname(bankLetter.name) || ".pdf",
-                contentType: bankLetter.type || "application/pdf",
-                buffer: Buffer.from(await bankLetter.arrayBuffer()),
-                prefix: "bank-letter",
+          }
+          if (bankLetterFile && bankLetterFile.size > 0) {
+            bankData.bankLetterUrl = await uploadPublicFile({
+              folder: "onboarding/bank",
+              ext: path.extname(bankLetterFile.name) || ".pdf",
+              contentType: bankLetterFile.type || "application/pdf",
+              buffer: Buffer.from(await bankLetterFile.arrayBuffer()),
+              prefix: "bank-letter",
             })
-        }
-
-        const { data: bankData, error: valErr } = validateAndFormatPaymentDetails({
-            paymentOption,
-            mobileNumber,
-            agentNumber,
-            bankName,
-            bankAddress,
-            accountHolderName,
-            accountNumber,
-            bbanNumber,
-            branchName,
-            mobileMoneyOption,
-            preferredPayoutMethod,
-            passbookUrl,
-            bankLetterUrl,
-        }, { requireFields: false })
-
-        if (valErr) {
-            return NextResponse.json({ error: valErr }, { status: 400 })
+          }
         }
 
         await (prisma as any).sellerBankDetails.upsert({
@@ -427,6 +450,9 @@ export async function PUT(request: NextRequest) {
             update: bankData,
             create: { ...bankData, sellerId: seller.id }
         })
+        if (multipartBankPreflight.activeRequestId) {
+          await finalizePartnerPaymentUnlock(multipartBankPreflight.activeRequestId, bankData)
+        }
     }
 
     // Handle Store Visuals & Information
@@ -609,6 +635,30 @@ export async function PUT(request: NextRequest) {
     seller?: Record<string, any>
     [key: string]: any
   }
+
+  let jsonBankPreflight: Awaited<ReturnType<typeof preflightSellerBankUpdate>> | null = null
+  if (body.seller?.bankDetails) {
+    const existingBank = seller.bankDetails
+    const rawBank = body.seller.bankDetails
+    jsonBankPreflight = await preflightSellerBankUpdate({
+      partnerType: PaymentPartnerType.SELLER_SERVICE,
+      partnerId: seller.id,
+      isAccepted: isSellerAccepted(seller),
+      existingDetails: seller.bankDetails,
+      rawBankInput: {
+        ...rawBank,
+        passbookUrl: rawBank.passbookUrl !== undefined ? rawBank.passbookUrl : (existingBank?.passbookUrl || null),
+        bankLetterUrl: rawBank.bankLetterUrl !== undefined ? rawBank.bankLetterUrl : (existingBank?.bankLetterUrl || null),
+      },
+      hasNewBankFiles: false,
+      strictSectionSave: !body.seller.businessInfo && !body.seller.kyc && !body.store && !body.user,
+      requireFields: false,
+    })
+    if (!jsonBankPreflight.ok) {
+      return NextResponse.json({ error: jsonBankPreflight.error }, { status: jsonBankPreflight.status })
+    }
+  }
+
   const storeInput = body.store || (body.storeName !== undefined || body.storeDescription !== undefined ? body : null)
   if (storeInput && Object.keys(storeInput).length > 0) {
     const storeData = storeInput as Record<string, unknown>
@@ -741,22 +791,16 @@ export async function PUT(request: NextRequest) {
         })
       }
     }
-    if (s.bankDetails) {
-        const existingBank = seller.bankDetails
-        const bankInput = {
-            ...s.bankDetails,
-            passbookUrl: s.bankDetails.passbookUrl !== undefined ? s.bankDetails.passbookUrl : (existingBank?.passbookUrl || null),
-            bankLetterUrl: s.bankDetails.bankLetterUrl !== undefined ? s.bankDetails.bankLetterUrl : (existingBank?.bankLetterUrl || null),
-        }
-        const { data: bankData, error: valErr } = validateAndFormatPaymentDetails(bankInput, { requireFields: false })
-        if (valErr) {
-            return NextResponse.json({ error: valErr }, { status: 400 })
-        }
+    if (s.bankDetails && jsonBankPreflight?.ok && jsonBankPreflight.action === "ALLOW") {
+        const bankData = jsonBankPreflight.bankData
         await (prisma as any).sellerBankDetails.upsert({
             where: { sellerId: seller.id },
             update: bankData,
             create: { ...bankData, sellerId: seller.id }
         })
+        if (jsonBankPreflight.activeRequestId) {
+          await finalizePartnerPaymentUnlock(jsonBankPreflight.activeRequestId, bankData)
+        }
     }
     if (s.kyc) {
       const allowedKycFields = ["idType", "idNumber", "idFrontUrl", "idBackUrl", "selfieUrl"]

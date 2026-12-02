@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { verifyMobileHotelRestaurantAuth } from "@/lib/mobile-hotel-restaurant-auth-server";
 import { uploadPublicFile } from "@/lib/upload-public-file";
-import { UserRole } from "@prisma/client";
+import { UserRole, PaymentPartnerType } from "@prisma/client";
 import path from "path";
 import { activateRestaurantFreePlan } from "@/lib/subscriptions";
 import { HEAR_ABOUT_US_OPTIONS, formatHearAboutUs } from "@/lib/onboarding-constants";
@@ -10,6 +10,11 @@ import { evaluateSellerDocuments } from "@/lib/seller-approval-validation";
 import { validateAndFormatPaymentDetails } from "@/lib/payment-details-helper";
 import { validateOnboardingFile } from "@/lib/onboarding-file-validation";
 import { parseCleanStringArray } from "@/lib/utils";
+import {
+    isSellerAccepted,
+    preflightSellerBankUpdate,
+} from "@/lib/payment-lock";
+import { finalizePartnerPaymentUnlock } from "@/lib/payment-request-service";
 
 /**
  * GET /mobileapi/restaurant-seller/onboarding
@@ -487,37 +492,26 @@ export async function POST(request: NextRequest) {
 
         else if (step === 5) {
             // Step 5: Bank / Payout Details
-            let passbookUrl = seller.bankDetails?.passbookUrl;
-            let bankLetterUrl = seller.bankDetails?.bankLetterUrl;
+            let passbookUrl = seller.bankDetails?.passbookUrl || null;
+            let bankLetterUrl = seller.bankDetails?.bankLetterUrl || null;
+            let file: File | null = null;
+            let fileBL: File | null = null;
+
             if (formData) {
-                const file = (formData.get("passbook") || formData.get("bankPassbook")) as File | null;
-                const fileBL = formData.get("bankLetter") as File | null;
+                file = (formData.get("passbook") || formData.get("bankPassbook")) as File | null;
+                fileBL = formData.get("bankLetter") as File | null;
 
                 if (file && file.size > 0) {
                     const val = validateOnboardingFile(file, { maxSizeMb: 4.5 });
                     if (!val.isValid) {
                         return NextResponse.json({ success: false, error: `Bank Passbook: ${val.error}` }, { status: 400 });
                     }
-                    passbookUrl = await uploadPublicFile({
-                        folder: "restaurant-onboarding/bank",
-                        ext: path.extname(file.name) || ".jpg",
-                        contentType: file.type || "image/jpeg",
-                        buffer: Buffer.from(await file.arrayBuffer()),
-                        prefix: "restaurant-bank-passbook",
-                    });
                 }
                 if (fileBL && fileBL.size > 0) {
                     const val = validateOnboardingFile(fileBL, { maxSizeMb: 4.5 });
                     if (!val.isValid) {
                         return NextResponse.json({ success: false, error: `Bank Letter: ${val.error}` }, { status: 400 });
                     }
-                    bankLetterUrl = await uploadPublicFile({
-                        folder: "restaurant-onboarding/bank",
-                        ext: path.extname(fileBL.name) || ".pdf",
-                        contentType: fileBL.type || "application/pdf",
-                        buffer: Buffer.from(await fileBL.arrayBuffer()),
-                        prefix: "restaurant-bank-letter",
-                    });
                 }
             } else if (jsonBody?.data) {
                 if (jsonBody.data.passbookUrl) passbookUrl = jsonBody.data.passbookUrl;
@@ -544,21 +538,58 @@ export async function POST(request: NextRequest) {
                 bankLetterUrl,
             };
 
-            const { data: bankData, error: valErr } = validateAndFormatPaymentDetails(rawInput, { requireFields: true });
-            if (valErr) {
-                return NextResponse.json({ success: false, error: valErr }, { status: 400 });
+            const hasNewBankFiles = Boolean((file && file.size > 0) || (fileBL && fileBL.size > 0));
+            const preflight = await preflightSellerBankUpdate({
+                partnerType: PaymentPartnerType.SELLER_RESTAURANT,
+                partnerId: seller.id,
+                isAccepted: isSellerAccepted(seller),
+                existingDetails: seller.bankDetails,
+                rawBankInput: rawInput,
+                hasNewBankFiles,
+                strictSectionSave: true,
+                requireFields: true,
+            });
+            if (!preflight.ok) {
+                return NextResponse.json({ success: false, error: preflight.error }, { status: preflight.status });
             }
 
-            await prisma.restaurantBankDetails.upsert({
-                where: { restaurantSellerId: seller.id },
-                update: bankData as any,
-                create: { ...bankData, restaurantSellerId: seller.id } as any,
-            });
+            if (preflight.action === "ALLOW") {
+                const bankData = { ...preflight.bankData };
+                if (bankData.paymentOption === "Bank" && formData) {
+                    if (file && file.size > 0) {
+                        bankData.passbookUrl = await uploadPublicFile({
+                            folder: "restaurant-onboarding/bank",
+                            ext: path.extname(file.name) || ".jpg",
+                            contentType: file.type || "image/jpeg",
+                            buffer: Buffer.from(await file.arrayBuffer()),
+                            prefix: "restaurant-bank-passbook",
+                        });
+                    }
+                    if (fileBL && fileBL.size > 0) {
+                        bankData.bankLetterUrl = await uploadPublicFile({
+                            folder: "restaurant-onboarding/bank",
+                            ext: path.extname(fileBL.name) || ".pdf",
+                            contentType: fileBL.type || "application/pdf",
+                            buffer: Buffer.from(await fileBL.arrayBuffer()),
+                            prefix: "restaurant-bank-letter",
+                        });
+                    }
+                }
+                await prisma.restaurantBankDetails.upsert({
+                    where: { restaurantSellerId: seller.id },
+                    update: bankData as any,
+                    create: { ...bankData, restaurantSellerId: seller.id } as any,
+                });
 
-            await prisma.restaurantSeller.update({
-                where: { id: seller.id },
-                data: { onboardingStep: Math.max(seller.onboardingStep, 6) },
-            });
+                await prisma.restaurantSeller.update({
+                    where: { id: seller.id },
+                    data: { onboardingStep: Math.max(seller.onboardingStep, 6) },
+                });
+
+                if (preflight.activeRequestId) {
+                    await finalizePartnerPaymentUnlock(preflight.activeRequestId, bankData);
+                }
+            }
         }
 
         else if (step === 6) {

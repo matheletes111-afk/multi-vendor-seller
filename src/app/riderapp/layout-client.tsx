@@ -34,6 +34,7 @@ import { DashboardFooter } from "@/components/layout/dashboard-footer"
 import { DeviceTokenListener } from "./components/device-token-listener"
 import { RiderLocationStreamer } from "./components/rider-location-streamer"
 import { ApprovalLiveSync } from "@/components/auth/approval-live-sync"
+import { NotificationBell } from "@/components/layout/notification-bell"
 
 function NavItem({ href, label, icon }: { href: string; label: string; icon: ReactNode }) {
   const pathname = usePathname()
@@ -183,6 +184,7 @@ export function RiderLayoutClient({
 
           {/* Top Right Profile & Logout */}
           <div className="flex items-center gap-3">
+            {mounted && user && <NotificationBell />}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button className="flex items-center gap-2.5 rounded-full p-1 hover:bg-muted transition-colors focus:outline-none">

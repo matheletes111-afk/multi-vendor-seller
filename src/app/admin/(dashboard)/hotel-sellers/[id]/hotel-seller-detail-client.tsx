@@ -31,6 +31,7 @@ import { cn, formatCurrency } from "@/lib/utils"
 import { HotelSellerDetailsView } from "@/components/admin/sellers/hotel-seller-details-view"
 import { CommissionModal } from "@/components/admin/sellers/commission-modal"
 import { SellerEmailModal, type SellerEmailTarget } from "@/components/admin/sellers/seller-email-modal"
+import { AdminPaymentUnlockButton } from "@/components/admin/admin-payment-unlock-button"
 import Link from "next/link"
 
 interface Hotel {
@@ -141,7 +142,14 @@ export function HotelSellerDetailClient({ seller, plans = [] }: { seller: any; p
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 flex-wrap">
+          <AdminPaymentUnlockButton
+            partnerType="SELLER_HOTEL"
+            partnerId={seller.id}
+            partnerName={seller.businessInfo?.businessName || seller.user?.name}
+            isAccepted={Boolean(seller.isApproved || seller.status === "APPROVED")}
+            className="rounded-full h-9 shadow-sm"
+          />
           <Link
             href={`/admin/hotel-sellers/${seller.id}/analytics${returnUrlParam ? `?returnUrl=${encodeURIComponent(returnUrlParam)}` : ""}`}
             className="inline-flex items-center gap-1.5 px-4 h-9 rounded-full border border-violet-200 dark:border-violet-800 bg-violet-50/80 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300 hover:bg-violet-100 dark:hover:bg-violet-900/60 text-xs font-bold transition-all shadow-sm"

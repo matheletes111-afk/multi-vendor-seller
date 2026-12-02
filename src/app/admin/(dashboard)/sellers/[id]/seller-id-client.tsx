@@ -9,6 +9,7 @@ import { ChevronLeft, MoreHorizontal, User, ShieldCheck, BarChart3 } from "lucid
 import { SellerDetailsView } from "@/components/admin/sellers/seller-details-view"
 import { CommissionModal } from "@/components/admin/sellers/commission-modal"
 import { SellerEmailModal, type SellerEmailTarget } from "@/components/admin/sellers/seller-email-modal"
+import { AdminPaymentUnlockButton } from "@/components/admin/admin-payment-unlock-button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/ui/dialog"
 import { Textarea } from "@/ui/textarea"
 import { Input } from "@/ui/input"
@@ -231,7 +232,14 @@ export function SellerIdClient({ id }: SellerIdClientProps) {
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 flex-wrap">
+          <AdminPaymentUnlockButton
+            partnerType={seller.type === "SERVICE" ? "SELLER_SERVICE" : "SELLER_PRODUCT"}
+            partnerId={seller.id}
+            partnerName={seller.store?.name || seller.user?.name}
+            isAccepted={Boolean(seller.isApproved || seller.status === "APPROVED")}
+            className="rounded-2xl shadow-sm"
+          />
           <Link
             href={`/admin/sellers/${id}/analytics?sellerType=${seller.type || "PRODUCT"}${returnUrlParam ? `&returnUrl=${encodeURIComponent(returnUrlParam)}` : ""}`}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl border border-violet-200 dark:border-violet-800 bg-violet-50/80 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300 hover:bg-violet-100 dark:hover:bg-violet-900/60 text-xs font-bold transition-all shadow-sm"

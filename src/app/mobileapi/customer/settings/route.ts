@@ -8,6 +8,8 @@ import { validatePassword } from "@/lib/password-validation"
 import { sanitizeInput } from "@/lib/html-sanitization"
 import { checkDisallowedName } from "@/lib/name-validation"
 import { getRequestPublicOrigin, toPublicMediaUrl } from "@/lib/media-url"
+import { getEquivalentPhoneVariants, validatePhoneAndCountryCode } from "@/lib/phone-validation"
+import { COUNTRIES } from "@/lib/countries"
 
 export const dynamic = "force-dynamic"
 
@@ -57,20 +59,36 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({ success: true, message: "Profile fetched", data })
 }
 
+function inferCountryCodeFromE164(rawPhone: string): string | null {
+  const trimmed = rawPhone.trim().replace(/[\s\-().,/_]/g, "")
+  if (!trimmed.startsWith("+")) return null
+  const sorted = [...COUNTRIES].sort((a, b) => b.dialCode.length - a.dialCode.length)
+  for (const country of sorted) {
+    if (trimmed.startsWith(country.dialCode)) {
+      return country.dialCode
+    }
+  }
+  return null
+}
+
 /** PUT /mobileapi/customer/settings — update customer profile with JSON or multipart/form-data. */
 export async function PUT(request: NextRequest) {
   const auth = await getMobileCustomerAuth(request)
   if (!auth.ok) return unauthorized()
 
   const contentType = request.headers.get("content-type") ?? ""
-  const userData: {
-    name?: string
-    email?: string | null
-    image?: string | null
-    phone?: string | null
-    phoneCountryCode?: string | null
-    password?: string
-  } = {}
+  let nameRaw: string | undefined
+  let emailRaw: string | null | undefined
+  let hasEmailField = false
+  let imageUrlRaw: string | null | undefined
+  let hasImageField = false
+  let phoneRaw: string | null | undefined
+  let hasPhoneField = false
+  let phoneCountryCodeRaw: string | null | undefined
+  let hasPhoneCountryCodeField = false
+  let passwordRaw: unknown
+  let currentPasswordRaw: string | undefined
+  let profileImageFile: File | null = null
 
   if (contentType.includes("multipart/form-data")) {
     const formData = await request.formData()
@@ -89,168 +107,240 @@ export async function PUT(request: NextRequest) {
       return null
     }
 
-    // Support both flat keys and nested client keys from mobile forms.
-    const nameRaw = getString("name", "user[name]")
-    const name = nameRaw !== undefined ? sanitizeInput(nameRaw) : undefined
-    const emailRaw = getString("email", "user[email]")
-    const imageUrl = getString("image", "imageUrl", "user[image]")?.trim()
-    const phone = getString("phone", "user[phone]")
-    const phoneCountryCode = getString("phoneCountryCode", "phone_country_code", "user[phoneCountryCode]")
-    const password = getString("password", "user[password]")
-    const currentPassword = getString("currentPassword", "user[currentPassword]")
-    const profileImageFile = getFile("profileImage", "profile_image", "image")
- 
-    if (name !== undefined) userData.name = name
-    if (emailRaw !== undefined) {
-      const trimmedEmail = emailRaw.trim().toLowerCase()
-      if (trimmedEmail) {
-        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-        if (!emailRegex.test(trimmedEmail)) {
-          return NextResponse.json({ success: false, error: "Please enter a valid email address." }, { status: 400 })
-        }
-        const existingUser = await prisma.user.findFirst({
-          where: { email: trimmedEmail, NOT: { id: auth.userId } },
-        })
-        if (existingUser) {
-          return NextResponse.json({ success: false, error: "This email address is already registered to another account." }, { status: 400 })
-        }
-        userData.email = trimmedEmail
-      } else {
-        userData.email = null
-      }
+    nameRaw = getString("name", "user[name]")
+    emailRaw = getString("email", "user[email]")
+    hasEmailField = emailRaw !== undefined
+    const imgStr = getString("image", "imageUrl", "user[image]")
+    if (imgStr !== undefined) {
+      hasImageField = true
+      imageUrlRaw = imgStr.trim()
     }
-    if (phone !== undefined) userData.phone = phone || null
-    if (phoneCountryCode !== undefined) userData.phoneCountryCode = phoneCountryCode || null
-    if (password !== undefined) {
-      const trimmedPassword = password.trim()
-      if (trimmedPassword) {
-        const passwordValidation = validatePassword(trimmedPassword)
-        if (!passwordValidation.isValid) {
-          return NextResponse.json({ success: false, error: passwordValidation.error }, { status: 400 })
-        }
-        const dbUser = await prisma.user.findUnique({
-          where: { id: auth.userId },
-          select: { password: true }
-        })
-        if (dbUser?.password) {
-          if (!currentPassword || !currentPassword.trim()) {
-            return NextResponse.json({ success: false, error: "Current password is required to change password" }, { status: 400 })
-          }
-          const isPasswordCorrect = await bcrypt.compare(currentPassword.trim(), dbUser.password)
-          if (!isPasswordCorrect) {
-            return NextResponse.json({ success: false, error: "Incorrect current password" }, { status: 400 })
-          }
-        }
-        userData.password = await bcrypt.hash(trimmedPassword, 10)
-      }
-    }
- 
-    if (profileImageFile && profileImageFile.size > 0) {
-      try {
-        const type = profileImageFile.type?.toLowerCase() ?? ""
-        if (!type.startsWith("image/")) {
-          return NextResponse.json({ success: false, error: "Profile picture must be an image file" }, { status: 400 })
-        }
-        const bytes = await profileImageFile.arrayBuffer()
-        const buffer = Buffer.from(bytes)
-        const ct = profileImageFile.type || "image/jpeg"
-        const ext = path.extname((profileImageFile as { name?: string }).name || "") || getImageExtFromContentType(ct)
-        userData.image = await uploadPublicFile({
-          folder: "profile",
-          ext,
-          contentType: ct,
-          buffer,
-          prefix: "profile",
-        })
-      } catch (error) {
-        console.error("Mobile profile image upload error:", error)
-        const message = error instanceof Error ? error.message : "Failed to upload profile image"
-        return NextResponse.json({ success: false, error: message }, { status: 500 })
-      }
-    } else if (imageUrl !== undefined) {
-      userData.image = imageUrl || null
-    }
+    phoneRaw = getString("phone", "user[phone]")
+    hasPhoneField = phoneRaw !== undefined
+    phoneCountryCodeRaw = getString("phoneCountryCode", "phone_country_code", "user[phoneCountryCode]")
+    hasPhoneCountryCodeField = phoneCountryCodeRaw !== undefined
+    passwordRaw = getString("password", "user[password]")
+    currentPasswordRaw = getString("currentPassword", "current_password", "user[currentPassword]")
+    profileImageFile = getFile("profileImage", "profile_image", "image")
   } else {
-    const body = (await request.json().catch(() => ({}))) as {
-      name?: string
-      email?: string
-      image?: string
-      phone?: string
-      phoneCountryCode?: string
-      password?: string
-      currentPassword?: string
+    const body = (await request.json().catch(() => ({}))) as Record<string, any>
+    const src =
+      body.user && typeof body.user === "object" && !Array.isArray(body.user)
+        ? { ...body, ...body.user }
+        : body
+
+    if (typeof src.name === "string") nameRaw = src.name
+    if (src.email !== undefined) {
+      hasEmailField = true
+      emailRaw = typeof src.email === "string" ? src.email : ""
     }
-    if (body.name !== undefined) {
-      userData.name = typeof body.name === "string" ? sanitizeInput(body.name) : undefined
+    if (src.image !== undefined || src.imageUrl !== undefined) {
+      hasImageField = true
+      const rawImg = src.image !== undefined ? src.image : src.imageUrl
+      imageUrlRaw = typeof rawImg === "string" ? rawImg.trim() : null
     }
-    if (body.email !== undefined) {
-      const trimmedEmail = typeof body.email === "string" ? body.email.trim().toLowerCase() : ""
-      if (trimmedEmail) {
-        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-        if (!emailRegex.test(trimmedEmail)) {
-          return NextResponse.json({ success: false, error: "Please enter a valid email address." }, { status: 400 })
+    if (src.phone !== undefined) {
+      hasPhoneField = true
+      phoneRaw = typeof src.phone === "string" ? src.phone : ""
+    }
+    if (src.phoneCountryCode !== undefined || src.phone_country_code !== undefined) {
+      hasPhoneCountryCodeField = true
+      const rawCc = src.phoneCountryCode !== undefined ? src.phoneCountryCode : src.phone_country_code
+      phoneCountryCodeRaw = typeof rawCc === "string" ? rawCc : ""
+    }
+    if (src.password !== undefined) {
+      passwordRaw = src.password
+    }
+    const rawCur = src.currentPassword !== undefined ? src.currentPassword : src.current_password
+    if (typeof rawCur === "string") {
+      currentPasswordRaw = rawCur
+    }
+  }
+
+  const userData: {
+    name?: string
+    email?: string | null
+    image?: string | null
+    phone?: string | null
+    phoneCountryCode?: string | null
+    password?: string
+  } = {}
+
+  if (nameRaw !== undefined) {
+    userData.name = sanitizeInput(nameRaw)
+    if (userData.name) {
+      const nameCheck = await checkDisallowedName(userData.name)
+      if (!nameCheck.isAllowed) {
+        return NextResponse.json({ success: false, error: nameCheck.error! }, { status: 400 })
+      }
+    }
+  }
+
+  if (hasEmailField) {
+    const trimmedEmail = typeof emailRaw === "string" ? emailRaw.trim().toLowerCase() : ""
+    if (trimmedEmail) {
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+      if (!emailRegex.test(trimmedEmail)) {
+        return NextResponse.json({ success: false, error: "Please enter a valid email address." }, { status: 400 })
+      }
+      const existingUser = await prisma.user.findFirst({
+        where: { email: trimmedEmail, NOT: { id: auth.userId } },
+      })
+      if (existingUser) {
+        return NextResponse.json({ success: false, error: "This email address is already registered to another account." }, { status: 400 })
+      }
+      userData.email = trimmedEmail
+    } else {
+      userData.email = null
+    }
+  }
+
+  const currentAccount = await prisma.user.findUnique({
+    where: { id: auth.userId },
+    select: { email: true, phone: true, phoneCountryCode: true, password: true },
+  })
+  if (!currentAccount) {
+    return NextResponse.json({ success: false, error: "User not found" }, { status: 404 })
+  }
+
+  if (hasPhoneField) {
+    const trimmedPhone = typeof phoneRaw === "string" ? phoneRaw.trim() : ""
+    if (trimmedPhone) {
+      const explicitCc =
+        typeof phoneCountryCodeRaw === "string" && phoneCountryCodeRaw.trim().length > 0
+          ? phoneCountryCodeRaw.trim()
+          : null
+      const effectiveCc =
+        explicitCc ||
+        inferCountryCodeFromE164(trimmedPhone) ||
+        currentAccount.phoneCountryCode ||
+        "+232"
+      const phoneVal = validatePhoneAndCountryCode(trimmedPhone, effectiveCc)
+      if (!phoneVal.isValid) {
+        return NextResponse.json(
+          { success: false, error: phoneVal.error || "Invalid phone number or country code." },
+          { status: 400 }
+        )
+      }
+      userData.phone = phoneVal.cleanedPhone
+      userData.phoneCountryCode = phoneVal.cleanedCountryCode
+    } else {
+      userData.phone = null
+      if (hasPhoneCountryCodeField) {
+        userData.phoneCountryCode =
+          typeof phoneCountryCodeRaw === "string" ? phoneCountryCodeRaw.trim() || null : null
+      }
+    }
+  } else if (hasPhoneCountryCodeField) {
+    const trimmedCc = typeof phoneCountryCodeRaw === "string" ? phoneCountryCodeRaw.trim() : ""
+    if (trimmedCc) {
+      if (currentAccount.phone) {
+        const phoneVal = validatePhoneAndCountryCode(currentAccount.phone, trimmedCc)
+        if (!phoneVal.isValid) {
+          return NextResponse.json(
+            { success: false, error: phoneVal.error || "Invalid phone country code." },
+            { status: 400 }
+          )
         }
-        const existingUser = await prisma.user.findFirst({
-          where: { email: trimmedEmail, NOT: { id: auth.userId } },
-        })
-        if (existingUser) {
-          return NextResponse.json({ success: false, error: "This email address is already registered to another account." }, { status: 400 })
-        }
-        userData.email = trimmedEmail
+        userData.phoneCountryCode = phoneVal.cleanedCountryCode
       } else {
-        userData.email = null
-      }
-    }
-    if (body.image !== undefined) userData.image = body.image
-    if (body.phone !== undefined) userData.phone = body.phone || null
-    if (body.phoneCountryCode !== undefined) userData.phoneCountryCode = body.phoneCountryCode || null
-    if (body.password !== undefined) {
-      if (typeof body.password !== "string") {
-        return NextResponse.json({ success: false, error: "Password must be a string" }, { status: 400 })
-      }
-      const trimmedPassword = body.password.trim()
-      const currentPassword = (body.currentPassword ?? "").trim()
-      if (trimmedPassword) {
-        const passwordValidation = validatePassword(trimmedPassword)
-        if (!passwordValidation.isValid) {
-          return NextResponse.json({ success: false, error: passwordValidation.error }, { status: 400 })
+        const ccDigits = trimmedCc.replace(/\D/g, "")
+        if (!ccDigits || ccDigits.length > 4 || ccDigits.startsWith("0")) {
+          return NextResponse.json(
+            { success: false, error: "Invalid phone country code. Must be 1 to 4 digits (e.g. +232, +1, +91)." },
+            { status: 400 }
+          )
         }
-        const dbUser = await prisma.user.findUnique({
-          where: { id: auth.userId },
-          select: { password: true }
-        })
-        if (dbUser?.password) {
-          if (!currentPassword) {
-            return NextResponse.json({ success: false, error: "Current password is required to change password" }, { status: 400 })
-          }
-          const isPasswordCorrect = await bcrypt.compare(currentPassword, dbUser.password)
-          if (!isPasswordCorrect) {
-            return NextResponse.json({ success: false, error: "Incorrect current password" }, { status: 400 })
-          }
-        }
-        userData.password = await bcrypt.hash(trimmedPassword, 10)
+        userData.phoneCountryCode = `+${ccDigits}`
       }
-    }
-  }
-
-  if (Object.keys(userData).length === 0) {
-    return NextResponse.json({ success: true, message: "No changes provided" })
-  }
-
-  if (userData.name) {
-    const nameCheck = await checkDisallowedName(userData.name)
-    if (!nameCheck.isAllowed) {
-      return NextResponse.json({ success: false, error: nameCheck.error! }, { status: 400 })
+    } else {
+      userData.phoneCountryCode = null
     }
   }
 
   if (userData.phone) {
+    const variants = getEquivalentPhoneVariants(
+      userData.phone,
+      userData.phoneCountryCode ?? currentAccount.phoneCountryCode
+    )
     const existingPhone = await prisma.user.findFirst({
-      where: { phone: userData.phone, NOT: { id: auth.userId } }
+      where: {
+        OR: [
+          ...(variants.length > 0 ? [{ phone: { in: variants } }] : []),
+          { phone: userData.phone },
+        ],
+        NOT: { id: auth.userId },
+      },
     })
     if (existingPhone) {
-      return NextResponse.json({ success: false, error: "This phone number is already registered to another account." }, { status: 400 })
+      return NextResponse.json(
+        { success: false, error: "This phone number is already registered to another account." },
+        { status: 400 }
+      )
     }
+  }
+
+  const finalEmail = userData.email !== undefined ? userData.email : currentAccount.email
+  const finalPhone = userData.phone !== undefined ? userData.phone : currentAccount.phone
+  if (!finalEmail && !finalPhone) {
+    return NextResponse.json(
+      { success: false, error: "You must keep either an email address or a phone number on your account." },
+      { status: 400 }
+    )
+  }
+
+  if (passwordRaw !== undefined) {
+    if (typeof passwordRaw !== "string") {
+      return NextResponse.json({ success: false, error: "Password must be a string" }, { status: 400 })
+    }
+    const trimmedPassword = passwordRaw.trim()
+    if (trimmedPassword) {
+      const passwordValidation = validatePassword(trimmedPassword)
+      if (!passwordValidation.isValid) {
+        return NextResponse.json({ success: false, error: passwordValidation.error }, { status: 400 })
+      }
+      if (currentAccount.password) {
+        const trimmedCur = (currentPasswordRaw ?? "").trim()
+        if (!trimmedCur) {
+          return NextResponse.json({ success: false, error: "Current password is required to change password" }, { status: 400 })
+        }
+        const isPasswordCorrect = await bcrypt.compare(trimmedCur, currentAccount.password)
+        if (!isPasswordCorrect) {
+          return NextResponse.json({ success: false, error: "Incorrect current password" }, { status: 400 })
+        }
+      }
+      userData.password = await bcrypt.hash(trimmedPassword, 10)
+    }
+  }
+
+  if (profileImageFile && profileImageFile.size > 0) {
+    const type = profileImageFile.type?.toLowerCase() ?? ""
+    if (!type.startsWith("image/")) {
+      return NextResponse.json({ success: false, error: "Profile picture must be an image file" }, { status: 400 })
+    }
+    try {
+      const bytes = await profileImageFile.arrayBuffer()
+      const buffer = Buffer.from(bytes)
+      const ct = profileImageFile.type || "image/jpeg"
+      const ext = path.extname((profileImageFile as { name?: string }).name || "") || getImageExtFromContentType(ct)
+      userData.image = await uploadPublicFile({
+        folder: "profile",
+        ext,
+        contentType: ct,
+        buffer,
+        prefix: "profile",
+      })
+    } catch (error) {
+      console.error("Mobile profile image upload error:", error)
+      const message = error instanceof Error ? error.message : "Failed to upload profile image"
+      return NextResponse.json({ success: false, error: message }, { status: 500 })
+    }
+  } else if (hasImageField) {
+    userData.image = imageUrlRaw || null
+  }
+
+  if (Object.keys(userData).length === 0) {
+    return NextResponse.json({ success: true, message: "No changes provided" })
   }
 
   await prisma.user.update({
@@ -260,7 +350,7 @@ export async function PUT(request: NextRequest) {
 
   const updatedUser = await prisma.user.findUnique({
     where: { id: auth.userId },
-    select: { 
+    select: {
       id: true,
       name: true,
       email: true,
@@ -271,7 +361,7 @@ export async function PUT(request: NextRequest) {
       isEmailVerified: true,
       createdAt: true,
       updatedAt: true,
-     },
+    },
   })
 
   const origin = getRequestPublicOrigin(request)
