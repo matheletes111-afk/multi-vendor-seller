@@ -2,13 +2,18 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { verifyMobileAuth } from "@/lib/mobile-auth-server";
 import { uploadPublicFile } from "@/lib/upload-public-file";
-import { UserRole } from "@prisma/client";
+import { UserRole, PaymentPartnerType } from "@prisma/client";
 import path from "path";
 import { generateSlug } from "@/lib/utils";
 import { HEAR_ABOUT_US_OPTIONS, formatHearAboutUs } from "@/lib/onboarding-constants";
 import { evaluateSellerDocuments } from "@/lib/seller-approval-validation";
 import { validateAndFormatPaymentDetails } from "@/lib/payment-details-helper";
 import { validateOnboardingFile } from "@/lib/onboarding-file-validation";
+import {
+  isSellerAccepted,
+  preflightSellerBankUpdate,
+} from "@/lib/payment-lock";
+import { finalizePartnerPaymentUnlock } from "@/lib/payment-request-service";
 import {
   parseOptionalCoordNumber,
   resolveSellerBusinessCoords,
@@ -387,36 +392,24 @@ export async function POST(request: NextRequest) {
       // Step 3: Bank Details & Mobile Money
       let passbookUrl = seller.bankDetails?.passbookUrl || null;
       let bankLetterUrl = seller.bankDetails?.bankLetterUrl || null;
+      let passbook: File | null = null;
+      let bankLetter: File | null = null;
 
       if (formData) {
-        const passbook = (formData.get("bankPassbook") || formData.get("passbook")) as File | null;
-        const bankLetter = formData.get("bankLetter") as File | null;
+        passbook = (formData.get("bankPassbook") || formData.get("passbook")) as File | null;
+        bankLetter = formData.get("bankLetter") as File | null;
 
         if (passbook && passbook.size > 0) {
           const val = validateOnboardingFile(passbook, { maxSizeMb: 4.5 });
           if (!val.isValid) {
             return NextResponse.json({ success: false, error: `Bank Passbook: ${val.error}` }, { status: 400 });
           }
-          passbookUrl = await uploadPublicFile({
-            folder: "onboarding/bank",
-            ext: path.extname(passbook.name) || ".jpg",
-            contentType: passbook.type || "image/jpeg",
-            buffer: Buffer.from(await passbook.arrayBuffer()),
-            prefix: "bank-passbook",
-          });
         }
         if (bankLetter && bankLetter.size > 0) {
           const val = validateOnboardingFile(bankLetter, { maxSizeMb: 4.5 });
           if (!val.isValid) {
             return NextResponse.json({ success: false, error: `Bank Letter: ${val.error}` }, { status: 400 });
           }
-          bankLetterUrl = await uploadPublicFile({
-            folder: "onboarding/bank",
-            ext: path.extname(bankLetter.name) || ".pdf",
-            contentType: bankLetter.type || "application/pdf",
-            buffer: Buffer.from(await bankLetter.arrayBuffer()),
-            prefix: "bank-letter",
-          });
         }
       } else if (jsonBody?.data) {
         if (jsonBody.data.passbookUrl !== undefined) passbookUrl = jsonBody.data.passbookUrl;
@@ -443,23 +436,59 @@ export async function POST(request: NextRequest) {
         bankLetterUrl,
       };
 
-      const { data: bankData, error: valErr } = validateAndFormatPaymentDetails(rawInput, { requireFields: true });
-      if (valErr) {
-        return NextResponse.json({ success: false, error: valErr }, { status: 400 });
+      const hasNewBankFiles = Boolean((passbook && passbook.size > 0) || (bankLetter && bankLetter.size > 0));
+      const preflight = await preflightSellerBankUpdate({
+        partnerType: PaymentPartnerType.SELLER_PRODUCT,
+        partnerId: seller.id,
+        isAccepted: isSellerAccepted(seller),
+        existingDetails: seller.bankDetails,
+        rawBankInput: rawInput,
+        hasNewBankFiles,
+        strictSectionSave: true,
+        requireFields: true,
+      });
+      if (!preflight.ok) {
+        return NextResponse.json({ success: false, error: preflight.error }, { status: preflight.status });
       }
 
-      await prisma.seller.update({
-        where: { id: seller.id },
-        data: {
-          onboardingStep: Math.max(seller.onboardingStep, 5), // Move to store
-          bankDetails: {
-            upsert: {
-              create: bankData as any,
-              update: bankData as any,
+      if (preflight.action === "ALLOW") {
+        const bankData = { ...preflight.bankData };
+        if (bankData.paymentOption === "Bank" && formData) {
+          if (passbook && passbook.size > 0) {
+            bankData.passbookUrl = await uploadPublicFile({
+              folder: "onboarding/bank",
+              ext: path.extname(passbook.name) || ".jpg",
+              contentType: passbook.type || "image/jpeg",
+              buffer: Buffer.from(await passbook.arrayBuffer()),
+              prefix: "bank-passbook",
+            });
+          }
+          if (bankLetter && bankLetter.size > 0) {
+            bankData.bankLetterUrl = await uploadPublicFile({
+              folder: "onboarding/bank",
+              ext: path.extname(bankLetter.name) || ".pdf",
+              contentType: bankLetter.type || "application/pdf",
+              buffer: Buffer.from(await bankLetter.arrayBuffer()),
+              prefix: "bank-letter",
+            });
+          }
+        }
+        await prisma.seller.update({
+          where: { id: seller.id },
+          data: {
+            onboardingStep: Math.max(seller.onboardingStep, 5), // Move to store
+            bankDetails: {
+              upsert: {
+                create: bankData as any,
+                update: bankData as any,
+              },
             },
           },
-        },
-      });
+        });
+        if (preflight.activeRequestId) {
+          await finalizePartnerPaymentUnlock(preflight.activeRequestId, bankData);
+        }
+      }
     }
 
     else if (mobileStep === 4) {

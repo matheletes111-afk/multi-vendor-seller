@@ -23,6 +23,7 @@ import { DeleteAccountTabContent } from "@/components/account/delete-account-tab
 import { cn } from "@/lib/utils"
 import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
 import { CountryCodeSelect } from "@/ui/country-code-select"
+import { PaymentLockBanner, type PartnerPaymentLockInfo } from "@/components/settings/payment-lock-banner"
 
 interface CategorySuggestion {
   id?: string
@@ -332,7 +333,16 @@ export function SettingsClient() {
         }, 1500)
       } else {
         setSuccess(`${section.charAt(0).toUpperCase() + section.slice(1)} details updated successfully!`)
-        if (section === "store") {
+        if (section === "bank") {
+          try {
+            const sellerRes = await fetch("/api/product-seller/settings")
+            if (sellerRes.ok) {
+              setSeller(await sellerRes.json())
+            }
+          } catch (syncErr) {
+            console.error("Error re-syncing bank details:", syncErr)
+          }
+        } else if (section === "store") {
           // Re-fetch to sync updated categories
           try {
             const [sellerRes, catsRes] = await Promise.all([
@@ -755,13 +765,28 @@ export function SettingsClient() {
         </Card>
 
         {/* BANK DETAILS */}
+        {(() => {
+          const isPaymentLocked = Boolean(seller.paymentLock?.isLocked)
+          return (
         <Card id="bank">
           <CardHeader><CardTitle>Payment & Payout Details</CardTitle></CardHeader>
           <CardContent>
-            <form onSubmit={(e) => handleSave(e, "bank")} className="space-y-4">
+            <PaymentLockBanner
+              paymentLock={seller.paymentLock as PartnerPaymentLockInfo | null}
+              userEmail={seller.user?.email}
+              onLockUpdated={(nextLock) =>
+                setSeller((prev: any) => (prev ? { ...prev, paymentLock: nextLock } : prev))
+              }
+            />
+            <form
+              key={`bank-${seller.paymentLock?.lockStatus || "init"}-${seller.bankDetails?.updatedAt || ""}`}
+              onSubmit={(e) => handleSave(e, "bank")}
+              className="space-y-4"
+            >
+              <fieldset disabled={isPaymentLocked} className="space-y-4 disabled:opacity-75">
               <div className="space-y-2">
                 <Label htmlFor="paymentOptionSelect">Payment Option *</Label>
-                <Select value={paymentOption} onValueChange={(val) => setPaymentOption(val)}>
+                <Select value={paymentOption} onValueChange={(val) => setPaymentOption(val)} disabled={isPaymentLocked}>
                   <SelectTrigger id="paymentOptionSelect">
                     <SelectValue placeholder="Select Payment Option" />
                   </SelectTrigger>
@@ -842,10 +867,16 @@ export function SettingsClient() {
                 </div>
               )}
 
-              <Button type="submit" disabled={saving === "bank"}>{saving === "bank" ? "Saving..." : "Update Payment Info"}</Button>
+              </fieldset>
+
+              {!isPaymentLocked && (
+                <Button type="submit" disabled={saving === "bank"}>{saving === "bank" ? "Saving..." : "Update Payment Info"}</Button>
+              )}
             </form>
           </CardContent>
         </Card>
+          )
+        })()}
 
         {/* STORE INFO & CATEGORIES */}
         <Card id="store">

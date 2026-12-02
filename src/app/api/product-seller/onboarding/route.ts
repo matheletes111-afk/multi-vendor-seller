@@ -11,6 +11,12 @@ import { evaluateSellerDocuments } from "@/lib/seller-approval-validation"
 import { validateOnboardingFile } from "@/lib/onboarding-file-validation"
 import { validateAndFormatPaymentDetails } from "@/lib/payment-details-helper"
 import { resolveSellerBusinessCoords, resolveSellerStoreCoords } from "@/lib/order-location"
+import {
+  isSellerAccepted,
+  preflightSellerBankUpdate,
+} from "@/lib/payment-lock"
+import { finalizePartnerPaymentUnlock } from "@/lib/payment-request-service"
+import { PaymentPartnerType } from "@prisma/client"
 
 
 export async function GET() {
@@ -382,10 +388,12 @@ export async function POST(request: NextRequest) {
       // Step 4: Bank Details & Mobile Money
       let passbookUrl = seller.bankDetails?.passbookUrl || null
       let bankLetterUrl = seller.bankDetails?.bankLetterUrl || null
+      let file: File | null = null
+      let fileBL: File | null = null
 
       if (formData) {
-        const file = formData.get("bankPassbook") as File | null
-        const fileBL = formData.get("bankLetter") as File | null
+        file = formData.get("bankPassbook") as File | null
+        fileBL = formData.get("bankLetter") as File | null
         for (const [f, label] of [[file, "Bank Passbook"], [fileBL, "Bank Letter"]] as const) {
           if (f && f.size > 0) {
             const val = validateOnboardingFile(f, { maxSizeMb: 4.5 })
@@ -393,24 +401,6 @@ export async function POST(request: NextRequest) {
               return NextResponse.json({ error: `${label}: ${val.error}` }, { status: 400 })
             }
           }
-        }
-        if (file && file.size > 0) {
-          passbookUrl = await uploadPublicFile({
-            folder: "onboarding/bank",
-            ext: path.extname(file.name) || ".jpg",
-            contentType: file.type || "image/jpeg",
-            buffer: Buffer.from(await file.arrayBuffer()),
-            prefix: "bank-passbook",
-          })
-        }
-        if (fileBL && fileBL.size > 0) {
-          bankLetterUrl = await uploadPublicFile({
-            folder: "onboarding/bank",
-            ext: path.extname(fileBL.name) || ".pdf",
-            contentType: fileBL.type || "application/pdf",
-            buffer: Buffer.from(await fileBL.arrayBuffer()),
-            prefix: "bank-letter",
-          })
         }
       } else if (jsonBody?.data) {
         if (jsonBody.data.passbookUrl !== undefined) passbookUrl = jsonBody.data.passbookUrl
@@ -437,16 +427,52 @@ export async function POST(request: NextRequest) {
         bankLetterUrl,
       }
 
-      const { data: bankData, error: validationError } = validateAndFormatPaymentDetails(rawInput, { requireFields: true })
-      if (validationError) {
-        return NextResponse.json({ error: validationError }, { status: 400 })
+      const hasNewBankFiles = Boolean((file && file.size > 0) || (fileBL && fileBL.size > 0))
+      const preflight = await preflightSellerBankUpdate({
+        partnerType: PaymentPartnerType.SELLER_PRODUCT,
+        partnerId: seller.id,
+        isAccepted: isSellerAccepted(seller),
+        existingDetails: seller.bankDetails,
+        rawBankInput: rawInput,
+        hasNewBankFiles,
+        strictSectionSave: true,
+        requireFields: true,
+      })
+      if (!preflight.ok) {
+        return NextResponse.json({ error: preflight.error }, { status: preflight.status })
       }
 
-      await (prisma as any).sellerBankDetails.upsert({
-        where: { sellerId: seller.id },
-        update: bankData as any,
-        create: { ...bankData, sellerId: seller.id } as any,
-      })
+      if (preflight.action === "ALLOW") {
+        const bankData = { ...preflight.bankData }
+        if (bankData.paymentOption === "Bank" && formData) {
+          if (file && file.size > 0) {
+            bankData.passbookUrl = await uploadPublicFile({
+              folder: "onboarding/bank",
+              ext: path.extname(file.name) || ".jpg",
+              contentType: file.type || "image/jpeg",
+              buffer: Buffer.from(await file.arrayBuffer()),
+              prefix: "bank-passbook",
+            })
+          }
+          if (fileBL && fileBL.size > 0) {
+            bankData.bankLetterUrl = await uploadPublicFile({
+              folder: "onboarding/bank",
+              ext: path.extname(fileBL.name) || ".pdf",
+              contentType: fileBL.type || "application/pdf",
+              buffer: Buffer.from(await fileBL.arrayBuffer()),
+              prefix: "bank-letter",
+            })
+          }
+        }
+        await (prisma as any).sellerBankDetails.upsert({
+          where: { sellerId: seller.id },
+          update: bankData as any,
+          create: { ...bankData, sellerId: seller.id } as any,
+        })
+        if (preflight.activeRequestId) {
+          await finalizePartnerPaymentUnlock(preflight.activeRequestId, bankData)
+        }
+      }
     } else if (step === 5) {
       // Step 5: Store Setup & Categories
       let categoryIds = formData ? formData.getAll("categoryIds") : (jsonBody.data.categoryIds || [])

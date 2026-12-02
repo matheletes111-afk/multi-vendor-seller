@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from "react"
 import { useSearchParams, useRouter, usePathname } from "next/navigation"
+import { AdminPaymentUnlockButton } from "@/components/admin/admin-payment-unlock-button"
 import {
   Search,
   Plus,
@@ -2265,9 +2266,20 @@ export function RidersClient() {
 
               {/* PAYOUT & BANK TAB */}
               <TabsContent value="payment" className="space-y-4 pt-3">
-                <div className="p-3 bg-muted/40 rounded-xl text-xs text-muted-foreground flex items-center gap-2">
-                  <Wallet className="w-4 h-4 text-blue-600 shrink-0" />
-                  <span>Configure automated payout methods and banking credentials for this delivery rider.</span>
+                <div className="p-3 bg-muted/40 rounded-xl text-xs text-muted-foreground flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <Wallet className="w-4 h-4 text-blue-600 shrink-0" />
+                    <span>Configure automated payout methods and banking credentials for this delivery rider.</span>
+                  </div>
+                  {selectedRider?.rider?.id && (
+                    <AdminPaymentUnlockButton
+                      partnerType="RIDER"
+                      partnerId={selectedRider.rider.id}
+                      partnerName={selectedRider.name || "Rider"}
+                      isAccepted={selectedRider.rider.status === "APPROVED"}
+                      className="h-8 text-xs"
+                    />
+                  )}
                 </div>
 
                 <div className="space-y-1.5">

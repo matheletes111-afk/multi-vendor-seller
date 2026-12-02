@@ -1,5 +1,9 @@
 import { UserRole } from "@prisma/client"
 import { SessionUser } from "@/types/auth"
+import {
+  PAYMENT_REQUEST_REVIEW_MODULES,
+  PAYMENT_UNLOCK_PARTNER_MODULE,
+} from "@/lib/permissions"
 
 export function hasRole(user: SessionUser | null, ...roles: UserRole[]): boolean {
   if (!user) return false
@@ -72,5 +76,17 @@ export function canAccessModule(user: SessionUser | null, moduleKey: string): bo
   if (isSuperAdmin(user)) return true
   if (!user.isBackofficeUser) return false
   return Array.isArray(user.permissions) && user.permissions.includes(moduleKey)
+}
+
+export function canManagePaymentRequests(user: SessionUser | null): boolean {
+  if (!hasBackofficeAccess(user)) return false
+  if (isSuperAdmin(user)) return true
+  return PAYMENT_REQUEST_REVIEW_MODULES.some((key) => canAccessModule(user, key))
+}
+
+export function canUnlockPartnerPayments(user: SessionUser | null, partnerType: string): boolean {
+  if (canManagePaymentRequests(user)) return true
+  const partnerMod = PAYMENT_UNLOCK_PARTNER_MODULE[partnerType]
+  return Boolean(partnerMod && canAccessModule(user, partnerMod))
 }
 

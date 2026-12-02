@@ -5,6 +5,23 @@ import { Input } from "@/ui/input"
 import { Smartphone, X } from "lucide-react"
 
 /**
+ * Returns a trimmed phone candidate only if it actually looks like a phone number
+ * (digits plus optional +, spaces, hyphens, parentheses, and 8-15 digits).
+ * Prevents names or malformed strings from ever pre-filling the AfriMoney field.
+ */
+export function sanitizeAfriMoneyCandidate(raw?: string | null): string {
+  const trimmed = (raw || "").trim()
+  if (!trimmed || !/^[\d+\s()-]+$/.test(trimmed)) {
+    return ""
+  }
+  const digits = trimmed.replace(/\D/g, "")
+  if (digits.length < 8 || digits.length > 15) {
+    return ""
+  }
+  return trimmed
+}
+
+/**
  * Validates a customer-entered AfriMoney mobile number before initiating Push USSD.
  * Supports Sierra Leone local formats (077123456, 77123456) and international (+23277123456).
  */
@@ -21,7 +38,8 @@ export function validateAfriMoneyPhone(rawPhone: string): string | null {
 }
 
 /**
- * Manages AfriMoney phone state with non-sticky initial auto-fill from a suggested number.
+ * Manages AfriMoney phone state with non-sticky initial auto-fill from a valid phone number.
+ * Non-phone values are ignored so the field stays blank unless a valid number exists.
  * Once the user edits or clears the input, auto-fill never overwrites or restores removed text.
  */
 export function useAfriMoneyPhone(suggestedPhone?: string | null) {
@@ -30,10 +48,8 @@ export function useAfriMoneyPhone(suggestedPhone?: string | null) {
 
   useEffect(() => {
     if (hasUserEditedRef.current) return
-    const candidate = (suggestedPhone || "").trim()
-    if (candidate) {
-      setPhoneState(candidate)
-    }
+    const candidate = sanitizeAfriMoneyCandidate(suggestedPhone)
+    setPhoneState(candidate)
   }, [suggestedPhone])
 
   const setPhone = useCallback((nextValue: string) => {
@@ -42,7 +58,7 @@ export function useAfriMoneyPhone(suggestedPhone?: string | null) {
   }, [])
 
   const resetToSuggested = useCallback(() => {
-    const candidate = (suggestedPhone || "").trim()
+    const candidate = sanitizeAfriMoneyCandidate(suggestedPhone)
     hasUserEditedRef.current = false
     setPhoneState(candidate)
   }, [suggestedPhone])
@@ -79,7 +95,7 @@ export function AfriMoneyPhoneField({
   placeholder = "e.g. 077123456 or +23277123456",
 }: AfriMoneyPhoneFieldProps) {
   const isEmerald = tone === "emerald"
-  const cleanSuggested = (suggestedPhone || "").trim()
+  const cleanSuggested = sanitizeAfriMoneyCandidate(suggestedPhone)
   const showUseSuggested =
     Boolean(cleanSuggested) &&
     Boolean(onResetToSuggested) &&
@@ -106,6 +122,7 @@ export function AfriMoneyPhoneField({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <label
+          htmlFor="afrimoney-phone-input"
           className={`${
             compact ? "text-[10px]" : "text-[11px]"
           } font-bold flex items-center gap-1 ${
@@ -134,9 +151,13 @@ export function AfriMoneyPhoneField({
 
       <div className="relative flex items-center">
         <Input
+          id="afrimoney-phone-input"
+          name="afrimoneyPhone"
           type="tel"
           inputMode="tel"
-          autoComplete="tel"
+          autoComplete="off"
+          data-lpignore="true"
+          data-form-type="other"
           placeholder={placeholder}
           value={value}
           disabled={disabled}

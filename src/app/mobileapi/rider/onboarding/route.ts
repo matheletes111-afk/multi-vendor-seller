@@ -8,6 +8,12 @@ import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
 import { generateMobileTokens } from "@/lib/mobile-jwt"
 import { validateAndFormatPaymentDetails } from "@/lib/payment-details-helper"
 import { validateOnboardingFile } from "@/lib/onboarding-file-validation"
+import {
+  authorizePartnerPaymentUpdate,
+  isRiderAccepted,
+} from "@/lib/payment-lock"
+import { finalizePartnerPaymentUnlock } from "@/lib/payment-request-service"
+import { PaymentPartnerType } from "@prisma/client"
 
 function getSafeFileExt(file: File, fallbackExt: string): string {
   const ext = path.extname(file.name || "").toLowerCase()
@@ -305,6 +311,27 @@ export async function POST(request: NextRequest) {
       { requireFields: false }
     ).data
 
+    let activePaymentUnlockId: string | null = null
+    let shouldApplyPaymentUpdate = true
+    if (user.rider) {
+      const paymentGuard = await authorizePartnerPaymentUpdate({
+        partnerType: PaymentPartnerType.RIDER,
+        partnerId: user.rider.id,
+        isAccepted: isRiderAccepted(user.rider),
+        existingDetails: user.rider,
+        incomingDetails: parsedPayment,
+        strictSectionSave: false,
+      })
+      if (paymentGuard.action === "BLOCK") {
+        return NextResponse.json({ success: false, error: paymentGuard.error }, { status: 403 })
+      }
+      if (paymentGuard.action === "SKIP_UNCHANGED") {
+        shouldApplyPaymentUpdate = false
+      } else {
+        activePaymentUnlockId = paymentGuard.activeRequestId
+      }
+    }
+
     // 1. Update user credentials and name if provided
     const userUpdates: {
       name?: string
@@ -382,19 +409,27 @@ export async function POST(request: NextRequest) {
         selectedZones: selectedZones,
         selectedLocations: selectedLocations,
         adminFeedback: null,
-        paymentOption: parsedPayment.paymentOption,
-        preferredPayoutMethod: parsedPayment.preferredPayoutMethod,
-        bankName: parsedPayment.bankName,
-        bankAddress: parsedPayment.bankAddress,
-        accountHolderName: parsedPayment.accountHolderName,
-        accountNumber: parsedPayment.accountNumber,
-        bbanNumber: parsedPayment.bbanNumber,
-        branchName: parsedPayment.branchName,
-        mobileMoneyOption: parsedPayment.mobileMoneyOption,
-        mobileNumber: parsedPayment.mobileNumber,
-        agentNumber: parsedPayment.agentNumber,
+        ...(shouldApplyPaymentUpdate
+          ? {
+              paymentOption: parsedPayment.paymentOption,
+              preferredPayoutMethod: parsedPayment.preferredPayoutMethod,
+              bankName: parsedPayment.bankName,
+              bankAddress: parsedPayment.bankAddress,
+              accountHolderName: parsedPayment.accountHolderName,
+              accountNumber: parsedPayment.accountNumber,
+              bbanNumber: parsedPayment.bbanNumber,
+              branchName: parsedPayment.branchName,
+              mobileMoneyOption: parsedPayment.mobileMoneyOption,
+              mobileNumber: parsedPayment.mobileNumber,
+              agentNumber: parsedPayment.agentNumber,
+            }
+          : {}),
       },
     })
+
+    if (shouldApplyPaymentUpdate && activePaymentUnlockId) {
+      await finalizePartnerPaymentUnlock(activePaymentUnlockId, parsedPayment)
+    }
 
     const vehicleTypeResult = (updatedRider.vehicleTypes as string[])?.[0] || "2_WHEELER"
     const finalPasswordHash = userUpdates.password || user.password

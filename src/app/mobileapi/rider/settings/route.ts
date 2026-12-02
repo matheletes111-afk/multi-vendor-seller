@@ -7,6 +7,13 @@ import { uploadPublicFile } from "@/lib/upload-public-file"
 import { generateMobileTokens } from "@/lib/mobile-jwt"
 import { validateAndFormatPaymentDetails } from "@/lib/payment-details-helper"
 import { validateOnboardingFile } from "@/lib/onboarding-file-validation"
+import {
+  authorizePartnerPaymentUpdate,
+  getPartnerPaymentLockState,
+  isRiderAccepted,
+} from "@/lib/payment-lock"
+import { finalizePartnerPaymentUnlock } from "@/lib/payment-request-service"
+import { PaymentPartnerType } from "@prisma/client"
 
 function getSafeFileExt(file: File, fallbackExt: string): string {
   const ext = path.extname(file.name || "").toLowerCase()
@@ -102,6 +109,14 @@ export async function GET(request: NextRequest) {
       })
     }
 
+    const paymentLock = rider
+      ? await getPartnerPaymentLockState(
+          PaymentPartnerType.RIDER,
+          rider.id,
+          isRiderAccepted(rider)
+        )
+      : null
+
     return NextResponse.json({
       success: true,
       data: {
@@ -110,6 +125,7 @@ export async function GET(request: NextRequest) {
           ...rider,
           vehicleType: vehicleTypeResult,
         } : null,
+        paymentLock,
         stats: {
           completedDeliveriesCount,
           totalEarnings,
@@ -434,6 +450,45 @@ export async function POST(request: NextRequest) {
       userUpdates.password = await bcrypt.hash(newPassword.trim(), 10)
     }
 
+    let activePaymentUnlockId: string | null = null
+    let shouldApplyPaymentUpdate = hasPaymentField
+    let parsedPaymentToSave: any = null
+
+    if (hasPaymentField) {
+      const parsedPayment = validateAndFormatPaymentDetails(
+        {
+          paymentOption: paymentOption ?? user.rider?.paymentOption ?? "Bank",
+          bankName: bankName !== undefined ? bankName : user.rider?.bankName,
+          accountHolderName: accountHolderName !== undefined ? accountHolderName : user.rider?.accountHolderName,
+          accountNumber: accountNumber !== undefined ? accountNumber : user.rider?.accountNumber,
+          bbanNumber: bbanNumber !== undefined ? bbanNumber : user.rider?.bbanNumber,
+          branchName: branchName !== undefined ? branchName : user.rider?.branchName,
+          bankAddress: bankAddress !== undefined ? bankAddress : user.rider?.bankAddress,
+          mobileNumber: mobileNumber !== undefined ? mobileNumber : user.rider?.mobileNumber,
+          agentNumber: agentNumber !== undefined ? agentNumber : user.rider?.agentNumber,
+        },
+        { requireFields: false }
+      ).data
+
+      const paymentGuard = await authorizePartnerPaymentUpdate({
+        partnerType: PaymentPartnerType.RIDER,
+        partnerId: user.rider.id,
+        isAccepted: isRiderAccepted(user.rider),
+        existingDetails: user.rider,
+        incomingDetails: parsedPayment,
+        strictSectionSave: false,
+      })
+      if (paymentGuard.action === "BLOCK") {
+        return NextResponse.json({ success: false, error: paymentGuard.error }, { status: 403 })
+      }
+      if (paymentGuard.action === "SKIP_UNCHANGED") {
+        shouldApplyPaymentUpdate = false
+      } else {
+        activePaymentUnlockId = paymentGuard.activeRequestId
+        parsedPaymentToSave = parsedPayment
+      }
+    }
+
     await prisma.user.update({
       where: { id: userId },
       data: userUpdates,
@@ -452,39 +507,28 @@ export async function POST(request: NextRequest) {
       selectedLocations: selectedLocations,
     }
 
-    if (hasPaymentField) {
-      const parsedPayment = validateAndFormatPaymentDetails(
-        {
-          paymentOption: paymentOption ?? user.rider?.paymentOption ?? "Bank",
-          bankName: bankName !== undefined ? bankName : user.rider?.bankName,
-          accountHolderName: accountHolderName !== undefined ? accountHolderName : user.rider?.accountHolderName,
-          accountNumber: accountNumber !== undefined ? accountNumber : user.rider?.accountNumber,
-          bbanNumber: bbanNumber !== undefined ? bbanNumber : user.rider?.bbanNumber,
-          branchName: branchName !== undefined ? branchName : user.rider?.branchName,
-          bankAddress: bankAddress !== undefined ? bankAddress : user.rider?.bankAddress,
-          mobileNumber: mobileNumber !== undefined ? mobileNumber : user.rider?.mobileNumber,
-          agentNumber: agentNumber !== undefined ? agentNumber : user.rider?.agentNumber,
-        },
-        { requireFields: false }
-      ).data
-
-      riderUpdates.paymentOption = parsedPayment.paymentOption
-      riderUpdates.preferredPayoutMethod = parsedPayment.preferredPayoutMethod
-      riderUpdates.bankName = parsedPayment.bankName
-      riderUpdates.bankAddress = parsedPayment.bankAddress
-      riderUpdates.accountHolderName = parsedPayment.accountHolderName
-      riderUpdates.accountNumber = parsedPayment.accountNumber
-      riderUpdates.bbanNumber = parsedPayment.bbanNumber
-      riderUpdates.branchName = parsedPayment.branchName
-      riderUpdates.mobileMoneyOption = parsedPayment.mobileMoneyOption
-      riderUpdates.mobileNumber = parsedPayment.mobileNumber
-      riderUpdates.agentNumber = parsedPayment.agentNumber
+    if (shouldApplyPaymentUpdate && parsedPaymentToSave) {
+      riderUpdates.paymentOption = parsedPaymentToSave.paymentOption
+      riderUpdates.preferredPayoutMethod = parsedPaymentToSave.preferredPayoutMethod
+      riderUpdates.bankName = parsedPaymentToSave.bankName
+      riderUpdates.bankAddress = parsedPaymentToSave.bankAddress
+      riderUpdates.accountHolderName = parsedPaymentToSave.accountHolderName
+      riderUpdates.accountNumber = parsedPaymentToSave.accountNumber
+      riderUpdates.bbanNumber = parsedPaymentToSave.bbanNumber
+      riderUpdates.branchName = parsedPaymentToSave.branchName
+      riderUpdates.mobileMoneyOption = parsedPaymentToSave.mobileMoneyOption
+      riderUpdates.mobileNumber = parsedPaymentToSave.mobileNumber
+      riderUpdates.agentNumber = parsedPaymentToSave.agentNumber
     }
 
     const updatedRider = await prisma.rider.update({
       where: { userId },
       data: riderUpdates,
     })
+
+    if (shouldApplyPaymentUpdate && activePaymentUnlockId && parsedPaymentToSave) {
+      await finalizePartnerPaymentUnlock(activePaymentUnlockId, parsedPaymentToSave)
+    }
 
     const updatedVehicleType = (updatedRider.vehicleTypes as string[])?.[0] || "2_WHEELER"
     const finalPasswordHash = userUpdates.password || user.password

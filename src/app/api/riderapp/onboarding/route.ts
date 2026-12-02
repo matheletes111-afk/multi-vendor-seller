@@ -1,13 +1,18 @@
 import { NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
-import { UserRole } from "@prisma/client"
+import { PaymentPartnerType, UserRole } from "@prisma/client"
 import bcrypt from "bcryptjs"
 import path from "path"
 import { uploadPublicFile } from "@/lib/upload-public-file"
 import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
 import { validateOnboardingFile } from "@/lib/onboarding-file-validation"
 import { validateAndFormatPaymentDetails } from "@/lib/payment-details-helper"
+import {
+  authorizePartnerPaymentUpdate,
+  isRiderAccepted,
+} from "@/lib/payment-lock"
+import { finalizePartnerPaymentUnlock } from "@/lib/payment-request-service"
 
 function getSafeFileExt(file: File, fallbackExt: string): string {
   const ext = path.extname(file.name || "").toLowerCase()
@@ -304,6 +309,27 @@ export async function POST(request: Request) {
       { requireFields: false }
     ).data
 
+    let activePaymentUnlockId: string | null = null
+    let shouldApplyPaymentUpdate = true
+    if (user.rider) {
+      const paymentGuard = await authorizePartnerPaymentUpdate({
+        partnerType: PaymentPartnerType.RIDER,
+        partnerId: user.rider.id,
+        isAccepted: isRiderAccepted(user.rider),
+        existingDetails: user.rider,
+        incomingDetails: parsedPayment,
+        strictSectionSave: false,
+      })
+      if (paymentGuard.action === "BLOCK") {
+        return NextResponse.json({ error: paymentGuard.error }, { status: 403 })
+      }
+      if (paymentGuard.action === "SKIP_UNCHANGED") {
+        shouldApplyPaymentUpdate = false
+      } else {
+        activePaymentUnlockId = paymentGuard.activeRequestId
+      }
+    }
+
     // 1. Update user password if provided
     const userUpdates: {
       name?: string
@@ -383,19 +409,27 @@ export async function POST(request: Request) {
         vehicleInsuranceDoc: vehicleInsuranceDocUrl,
         selectedZones: selectedZones,
         selectedLocations: selectedLocations,
-        paymentOption: parsedPayment.paymentOption,
-        preferredPayoutMethod: parsedPayment.preferredPayoutMethod,
-        bankName: parsedPayment.bankName,
-        bankAddress: parsedPayment.bankAddress,
-        accountHolderName: parsedPayment.accountHolderName,
-        accountNumber: parsedPayment.accountNumber,
-        bbanNumber: parsedPayment.bbanNumber,
-        branchName: parsedPayment.branchName,
-        mobileMoneyOption: parsedPayment.mobileMoneyOption,
-        mobileNumber: parsedPayment.mobileNumber,
-        agentNumber: parsedPayment.agentNumber,
+        ...(shouldApplyPaymentUpdate
+          ? {
+              paymentOption: parsedPayment.paymentOption,
+              preferredPayoutMethod: parsedPayment.preferredPayoutMethod,
+              bankName: parsedPayment.bankName,
+              bankAddress: parsedPayment.bankAddress,
+              accountHolderName: parsedPayment.accountHolderName,
+              accountNumber: parsedPayment.accountNumber,
+              bbanNumber: parsedPayment.bbanNumber,
+              branchName: parsedPayment.branchName,
+              mobileMoneyOption: parsedPayment.mobileMoneyOption,
+              mobileNumber: parsedPayment.mobileNumber,
+              agentNumber: parsedPayment.agentNumber,
+            }
+          : {}),
       },
     })
+
+    if (shouldApplyPaymentUpdate && activePaymentUnlockId) {
+      await finalizePartnerPaymentUnlock(activePaymentUnlockId, parsedPayment)
+    }
 
     return NextResponse.json({
       success: true,

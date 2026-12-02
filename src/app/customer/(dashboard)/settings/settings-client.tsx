@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
+import { useSession } from "next-auth/react"
 import { Eye, EyeOff, Scale, Settings as SettingsIcon, User, UserX } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/ui/card"
 import { Button } from "@/ui/button"
@@ -10,6 +11,7 @@ import { Label } from "@/ui/label"
 import { PageLoader } from "@/components/ui/page-loader"
 import { ProfilePictureInput } from "@/components/profile-picture-input"
 import { validatePassword } from "@/lib/password-validation"
+import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
 import { LegalPolicyTabContent } from "@/components/legal/legal-policy-tab-content"
 import { DeleteAccountTabContent } from "@/components/account/delete-account-tab-content"
 import { CountryCodeSelect } from "@/ui/country-code-select"
@@ -18,7 +20,7 @@ import { cn } from "@/lib/utils"
 type UserProfile = {
   id: string
   name: string | null
-  email: string
+  email: string | null
   image: string | null
   phone: string | null
   phoneCountryCode: string | null
@@ -27,6 +29,7 @@ type UserProfile = {
 export function CustomerSettingsClient() {
   const router = useRouter()
   const searchParams = useSearchParams()
+  const { update } = useSession()
   const [activeTab, setActiveTab] = useState<"general" | "legal" | "delete-account">(() => {
     const tab = searchParams.get("tab")
     if (tab === "legal") return "legal"
@@ -76,16 +79,14 @@ export function CustomerSettingsClient() {
     const fd = new FormData(form)
     const phone = ((fd.get("phone") as string | null) ?? "").trim()
     const phoneCountryCode = ((fd.get("phoneCountryCode") as string | null) ?? "").trim()
-    if (!phone || !phoneCountryCode) {
-      setError("Phone and country code are required.")
+    const phoneValidation = validatePhoneAndCountryCode(phone, phoneCountryCode)
+    if (!phoneValidation.isValid) {
+      setError(phoneValidation.error || "Please enter a valid phone number and country code.")
       return
     }
-    if (!/^\+?[0-9]+$/.test(phoneCountryCode)) {
-      setError("Country code must contain only numbers (optionally starting with +).")
-      return
-    }
-    if (!/^[0-9]+$/.test(phone)) {
-      setError("Phone number must contain only numbers.")
+    const emailValue = ((fd.get("email") as string | null) ?? "").trim()
+    if (emailValue && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailValue)) {
+      setError("Please enter a valid email address.")
       return
     }
     const password = ((fd.get("password") as string) ?? "").trim()
@@ -114,9 +115,10 @@ export function CustomerSettingsClient() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             name: fd.get("name") || undefined,
+            email: fd.get("email") !== null ? emailValue : undefined,
             image: (fd.get("image") as string) || undefined,
-            phone: (fd.get("phone") as string) ?? "",
-            phoneCountryCode: (fd.get("phoneCountryCode") as string) ?? "",
+            phone,
+            phoneCountryCode,
             password: password || undefined,
             currentPassword: (fd.get("currentPassword") as string) || undefined,
           }),
@@ -127,9 +129,18 @@ export function CustomerSettingsClient() {
         setError(payload?.error || "Failed to update profile.")
         return
       }
-      const res = await fetch("/api/customer/settings")
+      const res = await fetch("/api/customer/settings", { cache: "no-store" })
       if (res.ok) {
-        setUser(await res.json())
+        const freshUser = await res.json() as UserProfile
+        setUser(freshUser)
+        if (update) {
+          await update({
+            name: freshUser.name,
+            email: freshUser.email,
+            phone: freshUser.phone,
+            image: freshUser.image,
+          }).catch(() => {})
+        }
         setSuccess("Profile updated successfully! Reloading...")
         isReloading = true
         setTimeout(() => {
@@ -138,6 +149,8 @@ export function CustomerSettingsClient() {
       }
       setShowPassword(false)
       setShowConfirmPassword(false)
+    } catch (err: any) {
+      setError(err?.message || "Network error. Please try again.")
     } finally {
       if (!isReloading) {
         setSaving(false)
@@ -249,11 +262,11 @@ export function CustomerSettingsClient() {
                   id="phone"
                   name="phone"
                   type="tel"
-                  inputMode="numeric"
+                  inputMode="tel"
                   defaultValue={user.phone || ""}
                   placeholder="e.g. 088994462 or 88994462"
-                  pattern="^[0-9\s\-()]+$"
-                  title="Phone number must contain only numbers."
+                  pattern="^[+]?[0-9\s\-().]+$"
+                  title="Enter a valid phone number."
                   required
                 />
               </div>

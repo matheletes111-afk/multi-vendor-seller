@@ -162,6 +162,8 @@ model User {
   backofficeRoleId         String?
   backofficeRole           BackofficeRole?  @relation(fields: [backofficeRoleId], references: [id], onDelete: SetNull)
   forcePasswordChange      Boolean          @default(true)
+  paymentChangeRequests    PaymentChangeRequest[]
+  inAppNotifications       InAppNotification[]
 
   @@index([phone])
   @@index([backofficeRoleId])
@@ -2317,4 +2319,67 @@ model SellerPayoutRequest {
   @@index([sellerSector, sellerId])
   @@index([status])
   @@map("seller_payout_requests")
+}
+
+enum PaymentChangeRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  COMPLETED
+  EXPIRED
+}
+
+enum PaymentPartnerType {
+  SELLER_PRODUCT
+  SELLER_SERVICE
+  SELLER_HOTEL
+  SELLER_RESTAURANT
+  RIDER
+}
+
+model PaymentChangeRequest {
+  id                String                     @id @default(cuid())
+  userId            String
+  partnerType       PaymentPartnerType
+  partnerId         String
+  partnerName       String?
+  status            PaymentChangeRequestStatus @default(PENDING)
+  reason            String                     @db.Text
+  requesterEmail    String?
+  requesterPhone    String?
+  previousSnapshot  Json?
+  newSnapshot       Json?
+  reviewedByAdminId String?
+  adminNote         String?                    @db.Text
+  reviewedAt        DateTime?
+  unlockExpiresAt   DateTime?
+  completedAt       DateTime?
+  createdAt         DateTime                   @default(now())
+  updatedAt         DateTime                   @updatedAt
+
+  user              User                       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+  @@index([partnerType, partnerId, status])
+  @@index([status, createdAt])
+  @@map("payment_change_requests")
+}
+
+model InAppNotification {
+  id        String    @id @default(cuid())
+  userId    String
+  title     String
+  body      String    @db.Text
+  type      String    @default("GENERAL")
+  link      String?
+  isRead    Boolean   @default(false)
+  readAt    DateTime?
+  metadata  Json?
+  createdAt DateTime  @default(now())
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+  @@index([userId, createdAt])
+  @@map("in_app_notifications")
 }

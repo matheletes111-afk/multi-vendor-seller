@@ -105,6 +105,14 @@ export const BACKOFFICE_MODULES: PermissionModule[] = [
     allowedPrefixes: ["/admin/payouts", "/api/admin/payouts"],
   },
   {
+    key: "payment-requests",
+    label: "Payment Change Requests",
+    category: "Master",
+    description: "Partner requests to unlock and change bank info, mobile wallet, or agent number",
+    basePath: "/admin/payment-requests",
+    allowedPrefixes: ["/admin/payment-requests", "/api/admin/payment-change-requests"],
+  },
+  {
     key: "seller-drip-campaigns",
     label: "Seller Daily Emails",
     category: "Master",
@@ -217,6 +225,21 @@ export const BACKOFFICE_MODULES: PermissionModule[] = [
   },
 ]
 
+export const PAYMENT_REQUEST_REVIEW_MODULES = [
+  "payment-requests",
+  "payouts",
+  "all-sellers",
+  "riders",
+] as const
+
+export const PAYMENT_UNLOCK_PARTNER_MODULE: Record<string, string> = {
+  SELLER_PRODUCT: "sellers",
+  SELLER_SERVICE: "sellers",
+  SELLER_HOTEL: "hotel-sellers",
+  SELLER_RESTAURANT: "restaurant-sellers",
+  RIDER: "riders",
+}
+
 /**
  * Super Admin-only routes that NO staff role can ever be granted.
  */
@@ -236,6 +259,16 @@ export function isPathMatchingModule(pathname: string, moduleKey: string): boole
   // Special exact check for root admin dashboard
   if (moduleKey === "dashboard") {
     return pathname === "/admin" || pathname === "/admin/" || pathname.startsWith("/api/admin/overview")
+  }
+
+  if (
+    (PAYMENT_REQUEST_REVIEW_MODULES as readonly string[]).includes(moduleKey) &&
+    (pathname === "/admin/payment-requests" ||
+      pathname.startsWith("/admin/payment-requests/") ||
+      pathname === "/api/admin/payment-change-requests" ||
+      pathname.startsWith("/api/admin/payment-change-requests/"))
+  ) {
+    return true
   }
 
   return mod.allowedPrefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))

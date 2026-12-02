@@ -2,12 +2,18 @@ import path from "path"
 import { NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
-import { UserRole } from "@prisma/client"
+import { PaymentPartnerType, UserRole } from "@prisma/client"
 import bcrypt from "bcryptjs"
 import { uploadPublicFile } from "@/lib/upload-public-file"
 import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
 import { validateAndFormatPaymentDetails } from "@/lib/payment-details-helper"
 import { validateOnboardingFile } from "@/lib/onboarding-file-validation"
+import {
+  authorizePartnerPaymentUpdate,
+  getPartnerPaymentLockState,
+  isRiderAccepted,
+} from "@/lib/payment-lock"
+import { finalizePartnerPaymentUnlock } from "@/lib/payment-request-service"
 
 function getSafeFileExt(file: File, fallbackExt: string): string {
   const ext = path.extname(file.name || "").toLowerCase()
@@ -115,10 +121,19 @@ export async function GET() {
       })
     }
 
+    const paymentLock = user.rider
+      ? await getPartnerPaymentLockState(
+          PaymentPartnerType.RIDER,
+          user.rider.id,
+          isRiderAccepted(user.rider)
+        )
+      : null
+
     return NextResponse.json({
       success: true,
       user,
       rider: user.rider,
+      paymentLock,
       stats: {
         completedDeliveriesCount,
         totalEarnings,
@@ -437,11 +452,6 @@ export async function POST(request: Request) {
       userUpdates.password = await bcrypt.hash(newPassword.trim(), 10)
     }
 
-    await prisma.user.update({
-      where: { id: userId },
-      data: userUpdates,
-    })
-
     // Process and normalize payout & payment details
     const parsedPayment = validateAndFormatPaymentDetails(
       {
@@ -458,6 +468,33 @@ export async function POST(request: Request) {
       { requireFields: false }
     ).data
 
+    let activePaymentUnlockId: string | null = null
+    let shouldApplyPaymentUpdate = hasPaymentField
+
+    if (hasPaymentField && user.rider) {
+      const paymentGuard = await authorizePartnerPaymentUpdate({
+        partnerType: PaymentPartnerType.RIDER,
+        partnerId: user.rider.id,
+        isAccepted: isRiderAccepted(user.rider),
+        existingDetails: user.rider,
+        incomingDetails: parsedPayment,
+        strictSectionSave: false,
+      })
+      if (paymentGuard.action === "BLOCK") {
+        return NextResponse.json({ error: paymentGuard.error }, { status: 403 })
+      }
+      if (paymentGuard.action === "SKIP_UNCHANGED") {
+        shouldApplyPaymentUpdate = false
+      } else {
+        activePaymentUnlockId = paymentGuard.activeRequestId
+      }
+    }
+
+    await prisma.user.update({
+      where: { id: userId },
+      data: userUpdates,
+    })
+
     const riderUpdateData: any = {
       vehicleTypes: vehicleTypes,
       vehicleName: vehicleName?.trim() || null,
@@ -471,7 +508,7 @@ export async function POST(request: Request) {
       selectedLocations: selectedLocations,
     }
 
-    if (hasPaymentField) {
+    if (shouldApplyPaymentUpdate) {
       riderUpdateData.paymentOption = parsedPayment.paymentOption
       riderUpdateData.preferredPayoutMethod = parsedPayment.preferredPayoutMethod
       riderUpdateData.bankName = parsedPayment.bankName
@@ -517,6 +554,10 @@ export async function POST(request: Request) {
       },
       update: riderUpdateData,
     })
+
+    if (shouldApplyPaymentUpdate && activePaymentUnlockId) {
+      await finalizePartnerPaymentUnlock(activePaymentUnlockId, parsedPayment)
+    }
 
     return NextResponse.json({
       success: true,

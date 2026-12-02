@@ -32,6 +32,7 @@ import { ZoneLocationPicker } from "@/app/riderapp/components/zone-location-pick
 import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
 import { CountryCodeSelect } from "@/ui/country-code-select"
 import { ALLOWED_IMAGE_ONLY_ACCEPT, ALLOWED_DOC_ACCEPT } from "@/lib/onboarding-file-validation"
+import { PaymentLockBanner, type PartnerPaymentLockInfo } from "@/components/settings/payment-lock-banner"
 
 export function RiderSettingsClient({ user: initialUser }: { user: any }) {
   const { update } = useSession()
@@ -89,6 +90,19 @@ export function RiderSettingsClient({ user: initialUser }: { user: any }) {
   const [deviceTokens, setDeviceTokens] = useState<any[]>([])
   const [riderStatus, setRiderStatus] = useState<string | null>(null)
   const [adminFeedback, setAdminFeedback] = useState<string | null>(null)
+  const [paymentLock, setPaymentLock] = useState<PartnerPaymentLockInfo | null>(null)
+  const isPaymentLocked = Boolean(paymentLock?.isLocked)
+  const [activeTab, setActiveTab] = useState<string>("profile")
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search)
+      const tab = params.get("tab")
+      if (tab === "payout" || window.location.hash === "#bank") {
+        setActiveTab("payout")
+      }
+    }
+  }, [])
 
   useEffect(() => {
     async function loadSettings() {
@@ -126,6 +140,9 @@ export function RiderSettingsClient({ user: initialUser }: { user: any }) {
             if (json.rider.bankAddress) setBankAddress(json.rider.bankAddress)
             if (json.rider.mobileNumber) setMobileNumber(json.rider.mobileNumber)
             if (json.rider.agentNumber) setAgentNumber(json.rider.agentNumber)
+          }
+          if (json.paymentLock) {
+            setPaymentLock(json.paymentLock)
           }
         }
       } catch (err) {
@@ -174,7 +191,7 @@ export function RiderSettingsClient({ user: initialUser }: { user: any }) {
       }
     }
 
-    if ((paymentOption === "Orange Money" || paymentOption === "AfriMoney") && !mobileNumber.trim()) {
+    if (!isPaymentLocked && (paymentOption === "Orange Money" || paymentOption === "AfriMoney") && !mobileNumber.trim()) {
       setError(`Please enter your mobile phone number registered with ${paymentOption}.`)
       return
     }
@@ -196,16 +213,18 @@ export function RiderSettingsClient({ user: initialUser }: { user: any }) {
       formData.append("selectedZones", JSON.stringify(selectedZones))
       formData.append("selectedLocations", JSON.stringify(selectedLocations))
 
-      // Payment & Payout Details
-      formData.append("paymentOption", paymentOption)
-      formData.append("bankName", bankName.trim())
-      formData.append("accountHolderName", accountHolderName.trim())
-      formData.append("accountNumber", accountNumber.trim())
-      formData.append("bbanNumber", bbanNumber.trim())
-      formData.append("branchName", branchName.trim())
-      formData.append("bankAddress", bankAddress.trim())
-      formData.append("mobileNumber", mobileNumber.trim())
-      formData.append("agentNumber", agentNumber.trim())
+      // Payment & Payout Details (only include when editable or unlocked by Admin)
+      if (!isPaymentLocked) {
+        formData.append("paymentOption", paymentOption)
+        formData.append("bankName", bankName.trim())
+        formData.append("accountHolderName", accountHolderName.trim())
+        formData.append("accountNumber", accountNumber.trim())
+        formData.append("bbanNumber", bbanNumber.trim())
+        formData.append("branchName", branchName.trim())
+        formData.append("bankAddress", bankAddress.trim())
+        formData.append("mobileNumber", mobileNumber.trim())
+        formData.append("agentNumber", agentNumber.trim())
+      }
 
       if (currentPassword && newPassword) {
         formData.append("currentPassword", currentPassword)
@@ -273,6 +292,14 @@ export function RiderSettingsClient({ user: initialUser }: { user: any }) {
       setCurrentPassword("")
       setNewPassword("")
       setConfirmPassword("")
+
+      try {
+        const refreshRes = await fetch("/api/riderapp/settings", { cache: "no-store" })
+        if (refreshRes.ok) {
+          const rJson = await refreshRes.json()
+          if (rJson.paymentLock !== undefined) setPaymentLock(rJson.paymentLock)
+        }
+      } catch {}
 
       if (update) {
         await update({
@@ -346,7 +373,7 @@ export function RiderSettingsClient({ user: initialUser }: { user: any }) {
       )}
 
       <form onSubmit={handleSave} className="space-y-6">
-        <Tabs defaultValue="profile" className="w-full">
+        <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
           <TabsList className="grid grid-cols-3 sm:grid-cols-6 w-full rounded-2xl bg-muted/60 p-1.5 h-auto">
             <TabsTrigger value="profile" className="text-xs py-2 rounded-xl">Profile</TabsTrigger>
             <TabsTrigger value="vehicle" className="text-xs py-2 rounded-xl">Vehicle</TabsTrigger>
@@ -550,7 +577,13 @@ export function RiderSettingsClient({ user: initialUser }: { user: any }) {
               </p>
             </div>
 
-            <div className="space-y-4">
+            <PaymentLockBanner
+              paymentLock={paymentLock}
+              userEmail={email}
+              onLockUpdated={(nextLock) => setPaymentLock(nextLock)}
+            />
+
+            <fieldset disabled={isPaymentLocked} className="space-y-4 disabled:opacity-75">
               <div className="space-y-1.5">
                 <Label htmlFor="settingsPaymentOption" className="text-xs font-semibold">
                   Payment Option *
@@ -694,7 +727,7 @@ export function RiderSettingsClient({ user: initialUser }: { user: any }) {
                   </div>
                 </div>
               )}
-            </div>
+            </fieldset>
           </TabsContent>
 
           {/* ZONES TAB */}

@@ -20,6 +20,7 @@ import { DeleteAccountTabContent } from "@/components/account/delete-account-tab
 import { cn } from "@/lib/utils"
 import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
 import { CountryCodeSelect } from "@/ui/country-code-select"
+import { PaymentLockBanner, type PartnerPaymentLockInfo } from "@/components/settings/payment-lock-banner"
 
 const HOTEL_CATEGORIES = [
   "Hotel", "Resort", "Villa", "Guest House", "Apartment", "Motel", "Hostel", "Lodge", "Cottage", "Other"
@@ -635,10 +636,25 @@ export default function HotelSettingsClient() {
         </Card>
 
         {/* BANK DETAILS */}
-        <Card>
+        {(() => {
+          const isPaymentLocked = Boolean(seller.paymentLock?.isLocked)
+          return (
+        <Card id="bank">
            <CardHeader><CardTitle>Payment & Payout Details</CardTitle></CardHeader>
            <CardContent>
-             <form onSubmit={(e) => handleSave(e, "bank")} className="space-y-4">
+             <PaymentLockBanner
+               paymentLock={seller.paymentLock as PartnerPaymentLockInfo | null}
+               userEmail={seller.user?.email}
+               onLockUpdated={(nextLock) =>
+                 setSeller((prev: any) => (prev ? { ...prev, paymentLock: nextLock } : prev))
+               }
+             />
+             <form
+               key={`bank-${seller.paymentLock?.lockStatus || "init"}-${seller.bankDetails?.updatedAt || ""}`}
+               onSubmit={(e) => handleSave(e, "bank")}
+               className="space-y-4"
+             >
+                <fieldset disabled={isPaymentLocked} className="space-y-4 disabled:opacity-75">
                 <div className="space-y-2">
                   <Label htmlFor="paymentOption">Payment Option *</Label>
                   <select
@@ -722,10 +738,16 @@ export default function HotelSettingsClient() {
                   </div>
                 )}
 
-                <Button type="submit" disabled={saving === "bank"}>{saving === "bank" ? "Saving..." : "Update Payment Info"}</Button>
+                </fieldset>
+
+                {!isPaymentLocked && (
+                  <Button type="submit" disabled={saving === "bank"}>{saving === "bank" ? "Saving..." : "Update Payment Info"}</Button>
+                )}
              </form>
            </CardContent>
         </Card>
+          )
+        })()}
       </div>
       )}
     </div>

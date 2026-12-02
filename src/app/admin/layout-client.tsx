@@ -45,15 +45,23 @@ import {
   ShieldAlert,
   ArrowLeft,
   Mail,
+  KeyRound,
 } from "lucide-react"
 import { DashboardFooter } from "@/components/layout/dashboard-footer"
-import { isPathPermitted, getFirstAllowedPath, SUPER_ADMIN_ONLY_PREFIXES } from "@/lib/permissions"
+import { NotificationBell } from "@/components/layout/notification-bell"
+import {
+  isPathPermitted,
+  getFirstAllowedPath,
+  PAYMENT_REQUEST_REVIEW_MODULES,
+  SUPER_ADMIN_ONLY_PREFIXES,
+} from "@/lib/permissions"
 
 function NavItem({
   href,
   label,
   icon,
   moduleKey,
+  moduleKeys,
   isSuperAdmin,
   permissions,
   isSuperAdminOnly,
@@ -62,6 +70,7 @@ function NavItem({
   label: string
   icon?: ReactNode
   moduleKey?: string
+  moduleKeys?: readonly string[]
   isSuperAdmin?: boolean
   permissions?: string[]
   isSuperAdminOnly?: boolean
@@ -74,8 +83,9 @@ function NavItem({
   }
 
   // If staff user and this module is not permitted, do not render item
-  if (!isSuperAdmin && moduleKey) {
-    if (!permissions || !permissions.includes(moduleKey)) {
+  if (!isSuperAdmin && (moduleKey || moduleKeys?.length)) {
+    const required = moduleKeys?.length ? moduleKeys : moduleKey ? [moduleKey] : []
+    if (!permissions || !required.some((k) => permissions.includes(k))) {
       return null
     }
   }
@@ -167,6 +177,7 @@ export function AdminLayoutClient({
         "settings",
         "coupons",
         "payouts",
+        "payment-requests",
         "seller-drip-campaigns",
       ]) || isSuper ? (
         <div>
@@ -177,6 +188,7 @@ export function AdminLayoutClient({
             <NavItem href="/admin" label="Dashboard" icon={<LayoutDashboard className="h-4 w-4" />} moduleKey="dashboard" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/all-sellers" label="All Sellers" icon={<Users className="h-4 w-4" />} moduleKey="all-sellers" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/payouts" label="Seller Payouts" icon={<Banknote className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />} moduleKey="payouts" isSuperAdmin={isSuper} permissions={permissions} />
+            <NavItem href="/admin/payment-requests" label="Payment Requests" icon={<KeyRound className="h-4 w-4 text-amber-600 dark:text-amber-400" />} moduleKeys={PAYMENT_REQUEST_REVIEW_MODULES} isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/riders" label="Riders" icon={<Bike className="h-4 w-4" />} moduleKey="riders" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/riders/live-track" label="Live Tracking" icon={<Radio className="h-4 w-4 text-emerald-600 animate-pulse" />} moduleKey="riders" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/support" label="Support Tickets" icon={<LifeBuoy className="h-4 w-4" />} moduleKey="support" isSuperAdmin={isSuper} permissions={permissions} />
@@ -315,6 +327,7 @@ export function AdminLayoutClient({
           </div>
 
           <div className="flex items-center gap-3">
+            {mounted && user && <NotificationBell />}
             <Badge
               variant="outline"
               className="hidden sm:inline-flex rounded-full px-3 py-1 font-bold text-xs bg-white/60 dark:bg-slate-900/60 backdrop-blur-sm border-white/40 shadow-sm"
