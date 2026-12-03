@@ -95,6 +95,19 @@ export function AdPaymentDialog({
     code: string | null
   } | null>(null)
   const [flotError, setFlotError] = useState("")
+  const flotPollIntervalRef = useRef<NodeJS.Timeout | null>(null)
+  const flotPollTimeoutRef = useRef<NodeJS.Timeout | null>(null)
+
+  const stopFlotPolling = () => {
+    if (flotPollIntervalRef.current) {
+      clearInterval(flotPollIntervalRef.current)
+      flotPollIntervalRef.current = null
+    }
+    if (flotPollTimeoutRef.current) {
+      clearTimeout(flotPollTimeoutRef.current)
+      flotPollTimeoutRef.current = null
+    }
+  }
 
   // Cleanup polling timers on unmount or dialog close
   const stopPolling = () => {
@@ -106,6 +119,52 @@ export function AdPaymentDialog({
       clearTimeout(pollTimeoutRef.current)
       pollTimeoutRef.current = null
     }
+    stopFlotPolling()
+  }
+
+  const checkFloatPaymentStatus = async (silent = false): Promise<boolean> => {
+    if (!silent) setFlotVerifying(true)
+    try {
+      const url = `/api/seller/ads/${adId}/verify-payment${silent ? "" : "?recheck=true"}`
+      const res = await fetch(url)
+      const data = await res.json().catch(() => ({}))
+      if (data.paid || data.paymentStatus === "COMPLETED") {
+        stopFlotPolling()
+        setAfriState("success")
+        if (onSuccess) onSuccess()
+        if (!silent) {
+          onOpenChange(false)
+        }
+        return true
+      }
+      if (data.paymentStatus === "FAILED") {
+        stopFlotPolling()
+        setFlotError("Float payment attempt was unsuccessful. You may retry or switch methods.")
+        return true
+      }
+      return false
+    } catch {
+      if (!silent) {
+        setFlotError("Could not verify Float status. Please try again.")
+      }
+      return false
+    } finally {
+      if (!silent) setFlotVerifying(false)
+    }
+  }
+
+  const startFloatPolling = () => {
+    stopFlotPolling()
+    flotPollIntervalRef.current = setInterval(async () => {
+      const done = await checkFloatPaymentStatus(true)
+      if (done) {
+        stopFlotPolling()
+      }
+    }, AFRIMONEY_POLL_INTERVAL_MS)
+
+    flotPollTimeoutRef.current = setTimeout(() => {
+      stopFlotPolling()
+    }, AFRIMONEY_POLL_TIMEOUT_SECONDS * 1000)
   }
 
   useEffect(() => {
@@ -285,6 +344,7 @@ export function AdPaymentDialog({
         if (flotSubType === "card" && nextLink && /^https?:\/\//i.test(nextLink)) {
           window.open(nextLink, "_blank", "noopener,noreferrer")
         }
+        startFloatPolling()
       } else {
         setFlotError(data.error || "Failed to generate Float payment option. Please try again.")
       }
@@ -534,24 +594,7 @@ export function AdPaymentDialog({
 
               <Button
                 variant="outline"
-                onClick={async () => {
-                  setFlotVerifying(true)
-                  try {
-                    const res = await fetch(`/api/seller/ads/${adId}/verify-payment`)
-                    const data = await res.json().catch(() => ({}))
-                    if (data.paid) {
-                      if (onSuccess) onSuccess()
-                      alert("Float payment verified successfully!")
-                      onOpenChange(false)
-                    } else {
-                      alert("Payment is still pending. If you just completed checkout, please wait a moment and try again.")
-                    }
-                  } catch {
-                    alert("Could not verify status.")
-                  } finally {
-                    setFlotVerifying(false)
-                  }
-                }}
+                onClick={() => checkFloatPaymentStatus(false)}
                 disabled={flotVerifying}
                 className="w-full text-xs h-9"
               >
@@ -602,8 +645,8 @@ export function PayNowButton({
     e.stopPropagation()
     setFlotVerifying(true)
     try {
-      // Check AfriMoney status first
-      const afriRes = await fetch(`/api/seller/ads/${adId}/pay-afrimoney`)
+      // Check AfriMoney status first (with recheck=true to recover stale/failed transactions if settled)
+      const afriRes = await fetch(`/api/seller/ads/${adId}/pay-afrimoney?recheck=true`)
       const afriData = await afriRes.json().catch(() => ({}))
       if (afriData.paid) {
         if (onStatusChanged) onStatusChanged()
@@ -612,7 +655,7 @@ export function PayNowButton({
       }
 
       // Check Float status
-      const res = await fetch(`/api/seller/ads/${adId}/verify-payment`)
+      const res = await fetch(`/api/seller/ads/${adId}/verify-payment?recheck=true`)
       const data = await res.json().catch(() => ({}))
       if (data.paid) {
         if (onStatusChanged) onStatusChanged()

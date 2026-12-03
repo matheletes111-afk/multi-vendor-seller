@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { getMobileCustomerAuth } from "@/app/mobileapi/_helpers/customer-auth"
 import { prisma } from "@/lib/prisma"
+import { verifyCustomerHotelBookingPayment } from "@/lib/afrimoney-reconcile"
 
 export const dynamic = "force-dynamic"
 
@@ -34,15 +35,31 @@ export async function POST(
     })
   }
 
-  // Cancel booking & release room availability
-  await prisma.hotelBooking.update({
-    where: { id: booking.id },
+  const liveCheck = await verifyCustomerHotelBookingPayment(booking.id, authStatus.userId, { isMobile: true }).catch(() => null)
+  if (liveCheck?.paymentStatus === "COMPLETED" || liveCheck?.status === "CONFIRMED") {
+    return NextResponse.json({
+      success: false,
+      message: "Hotel booking payment is already completed.",
+      status: liveCheck.status,
+      paymentStatus: "COMPLETED",
+    })
+  }
+
+  // Atomically cancel booking & release room availability
+  const cancelled = await prisma.hotelBooking.updateMany({
+    where: { id: booking.id, paymentStatus: "PENDING", status: "PENDING" },
     data: {
       status: "CANCELLED",
       paymentStatus: "FAILED",
       settlementStatus: "CANCELLED",
     },
   })
+  if (cancelled.count === 0) {
+    return NextResponse.json({
+      success: false,
+      message: "Booking is already confirmed or completed.",
+    })
+  }
 
   await prisma.roomAvailability.updateMany({
     where: {

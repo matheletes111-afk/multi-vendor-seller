@@ -465,10 +465,10 @@ export function CheckoutClient({ customerPhone = null }: { customerPhone?: strin
             window.open(nextLink, "_blank", "noopener,noreferrer")
           }
 
-          // Poll Float status every 3 seconds
+          // Poll Float status every 3 seconds (up to 5 minutes = 100 * 3s)
           const orderId = firstOrder.orderId
           let floatAttempts = 0
-          const maxFloatAttempts = 40 // 40 * 3s = 120s
+          const maxFloatAttempts = AFRIMONEY_POLL_MAX_ATTEMPTS
           if (floatPollIntervalRef.current) clearInterval(floatPollIntervalRef.current)
           floatPollIntervalRef.current = setInterval(async () => {
             floatAttempts++
@@ -483,6 +483,15 @@ export function CheckoutClient({ customerPhone = null }: { customerPhone?: strin
                 clearCart()
                 router.push("/order-success?orderId=" + encodeURIComponent(orderId))
                 return
+              } else if (verifyData.paymentStatus === "FAILED") {
+                if (floatPollIntervalRef.current) {
+                  clearInterval(floatPollIntervalRef.current)
+                  floatPollIntervalRef.current = null
+                }
+                setWaitingForFloat(false)
+                setPlacing(false)
+                setError("Float card payment was declined or failed. You may retry or choose another payment method.")
+                return
               }
             } catch (err) {
               console.warn("Float payment verification polling error:", err)
@@ -493,8 +502,9 @@ export function CheckoutClient({ customerPhone = null }: { customerPhone?: strin
                 clearInterval(floatPollIntervalRef.current)
                 floatPollIntervalRef.current = null
               }
+              setError("Automatic checking paused after 5 minutes. If you already completed Float payment, click 'Check Payment Status'.")
             }
-          }, 3000)
+          }, AFRIMONEY_POLL_INTERVAL_MS)
           return
         }
 

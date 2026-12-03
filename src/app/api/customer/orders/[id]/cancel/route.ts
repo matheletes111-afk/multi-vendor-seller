@@ -38,14 +38,21 @@ export async function POST(
     return NextResponse.json({ error: "Only orders with all items in PENDING can be cancelled" }, { status: 400 })
   }
 
-  await prisma.$transaction(async (tx) => {
-    await tx.order.update({
-      where: { id: order.id },
-      data: { status: "CANCELLED" },
+  const didCancel = await prisma.$transaction(async (tx) => {
+    const updatedOrder = await tx.order.updateMany({
+      where: { id: order.id, status: { not: "CANCELLED" } },
+      data: {
+        status: "CANCELLED",
+        ...(order.paymentStatus === "PENDING" ? { paymentStatus: "FAILED" } : {}),
+      },
     })
+    if (updatedOrder.count === 0) {
+      return false
+    }
+
     await tx.orderItem.updateMany({
       where: { orderId: order.id },
-      data: { itemStatus: "CANCELLED" },
+      data: { itemStatus: "CANCELLED", settlementStatus: "CANCELLED" },
     })
     await tx.orderItemStatusHistory.createMany({
       data: order.items.map((item) => ({
@@ -66,7 +73,31 @@ export async function POST(
       tx,
       order.items.map((i) => i.id)
     )
+    await tx.couponUsage.deleteMany({
+      where: { orderId: order.id },
+    })
+
+    if (order.paymentStatus === "COMPLETED" && order.totalAmount > 0) {
+      await tx.user.update({
+        where: { id: session.user.id },
+        data: { walletBalance: { increment: order.totalAmount } },
+      })
+      await tx.walletTransaction.create({
+        data: {
+          userId: session.user.id,
+          amount: order.totalAmount,
+          reason: "Order Cancellation Refund",
+          note: `Refund for cancelled order ${order.orderNumber}`,
+        },
+      })
+    }
+
+    return true
   })
+
+  if (!didCancel) {
+    return NextResponse.json({ error: "Order is already cancelled" }, { status: 400 })
+  }
 
   await notifyCustomerOrderCancelled(order.id)
 

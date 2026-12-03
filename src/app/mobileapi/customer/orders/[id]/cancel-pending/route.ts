@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { getMobileCustomerAuth } from "@/app/mobileapi/_helpers/customer-auth"
 import { prisma } from "@/lib/prisma"
+import { verifyCustomerOrderPayment } from "@/lib/afrimoney-reconcile"
 
 export const dynamic = "force-dynamic"
 
@@ -38,14 +39,30 @@ export async function POST(
     })
   }
 
-  // Mark order & items as CANCELLED
-  await prisma.order.update({
-    where: { id: order.id },
+  const liveCheck = await verifyCustomerOrderPayment(order.id, authStatus.userId, { isMobile: true }).catch(() => null)
+  if (liveCheck?.paymentStatus === "COMPLETED" || liveCheck?.status === "CONFIRMED") {
+    return NextResponse.json({
+      success: false,
+      message: "Order payment is already completed.",
+      status: liveCheck.status,
+      paymentStatus: "COMPLETED",
+    })
+  }
+
+  // Atomically mark order & items as CANCELLED
+  const cancelledOrder = await prisma.order.updateMany({
+    where: { id: order.id, paymentStatus: "PENDING", status: "PENDING" },
     data: {
       status: "CANCELLED",
       paymentStatus: "FAILED",
     },
   })
+  if (cancelledOrder.count === 0) {
+    return NextResponse.json({
+      success: false,
+      message: "Order is already completed or processed.",
+    })
+  }
 
   await prisma.orderItem.updateMany({
     where: { orderId: order.id },

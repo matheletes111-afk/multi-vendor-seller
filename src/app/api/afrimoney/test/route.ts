@@ -47,24 +47,43 @@ export async function GET(request: NextRequest) {
 
   const config = getAfriMoneyConfig()
 
-  const allowedSecrets = [
-    "meeem_afrimoney_test",
+  const privateAllowedSecrets = [
+    process.env.AFRIMONEY_TEST_SECRET,
     process.env.INTERNAL_API_SECRET,
     process.env.CRON_SECRET,
     process.env.AFRIMONEY_BRIDGE_KEY,
   ].filter(Boolean) as string[]
 
+  const readOnlyDiagnosticSecrets = [
+    "meeem_afrimoney_test",
+    ...privateAllowedSecrets,
+  ]
+
+  const isAuthorizedByPrivateSecret = Boolean(
+    secretParam && privateAllowedSecrets.includes(secretParam)
+  )
   const isAuthorizedBySecret = Boolean(
-    secretParam && allowedSecrets.includes(secretParam)
+    secretParam && readOnlyDiagnosticSecrets.includes(secretParam)
   )
 
   if (!isAuthorizedAdmin && !isAuthorizedBySecret) {
     return NextResponse.json(
       {
         error: "Unauthorized",
-        hint: "Provide ?secret=meeem_afrimoney_test in the URL or log in as Admin to run AfriMoney diagnostics.",
+        hint: "Provide a valid secret or log in as Admin to run AfriMoney diagnostics.",
       },
       { status: 401 }
+    )
+  }
+
+  // Mutating operations (live Push USSD initiation or DB reconciliation) require Admin or a private env secret
+  const isMutatingAction = action === "push_test" || shouldReconcile
+  if (isMutatingAction && !isAuthorizedAdmin && !isAuthorizedByPrivateSecret) {
+    return NextResponse.json(
+      {
+        error: "Forbidden: Admin session or private environment secret required for push_test or reconcile.",
+      },
+      { status: 403 }
     )
   }
 

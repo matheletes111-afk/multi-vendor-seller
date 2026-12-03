@@ -55,12 +55,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const roomsToRelease = booking.numberOfRooms
     const isRefunded = booking.paymentStatus === "COMPLETED" && booking.totalPrice > 0
 
-    await prisma.$transaction(async (tx) => {
-      // 1. Update Booking status to CANCELLED
-      await tx.hotelBooking.update({
-        where: { id: bookingId },
+    const didCancel = await prisma.$transaction(async (tx) => {
+      // 1. Atomically update Booking status to CANCELLED (prevents duplicate refunds on concurrent calls)
+      const cancelled = await tx.hotelBooking.updateMany({
+        where: { id: bookingId, status: { not: "CANCELLED" } },
         data: { status: "CANCELLED" }
       })
+      if (cancelled.count === 0) {
+        return false
+      }
 
       // Debit the hotel seller balance & create ledger transaction (no-op for COD/unpaid)
       await debitHotelSellerForCancellation(tx, bookingId)
@@ -111,7 +114,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           }
         })
       }
+
+      return true
     })
+
+    if (!didCancel) {
+      return NextResponse.json({ error: "Booking is already cancelled" }, { status: 400 })
+    }
 
     // ── Send Email, SMS & Mobile FCM Push Notifications ──────────────────────
     try {
