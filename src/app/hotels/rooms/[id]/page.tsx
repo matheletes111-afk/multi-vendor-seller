@@ -20,6 +20,12 @@ import {
   useAfriMoneyPhone,
   validateAfriMoneyPhone,
 } from "@/components/payments/afrimoney-phone-field"
+import {
+  AFRIMONEY_POLL_INTERVAL_MS,
+  AFRIMONEY_POLL_MAX_ATTEMPTS,
+  AFRIMONEY_POLL_TIMEOUT_SECONDS,
+  formatPollingCountdown,
+} from "@/components/payments/afrimoney-polling"
 
 type Hotel = {
   id: string
@@ -74,8 +80,10 @@ export default function RoomBookingPage() {
   const [afriPromptInfo, setAfriPromptInfo] = useState<{
     bookingId: string
     message: string
+    bookingData?: any
   } | null>(null)
-  const [afriPollingCountdown, setAfriPollingCountdown] = useState(60)
+  const [afriPollingCountdown, setAfriPollingCountdown] = useState(AFRIMONEY_POLL_TIMEOUT_SECONDS)
+  const [afriChecking, setAfriChecking] = useState(false)
   const pollIntervalRef = useRef<NodeJS.Timeout | null>(null)
 
   const [flotSubType, setFlotSubType] = useState<FloatSubType>("card")
@@ -162,22 +170,62 @@ export default function RoomBookingPage() {
     }
   }
 
-  const handleCancelAfriMoney = async (bookingIdToCancel?: string) => {
+  const handleCancelAfriMoney = async (bookingIdToCancel?: string, fallbackBookingData?: any): Promise<boolean> => {
     if (pollIntervalRef.current) {
       clearInterval(pollIntervalRef.current)
       pollIntervalRef.current = null
     }
-    setWaitingForAfriMoney(false)
-    setBookingLoading(false)
     const targetId = bookingIdToCancel || afriPromptInfo?.bookingId
     if (targetId) {
       try {
-        await fetch(`/api/customer/hotel-bookings/${encodeURIComponent(targetId)}/cancel-pending`, {
+        const cancelRes = await fetch(`/api/customer/hotel-bookings/${encodeURIComponent(targetId)}/cancel-pending`, {
           method: "POST",
         })
+        const cancelData = await cancelRes.json().catch(() => null)
+        // Guard against race where webhook/callback completed payment just before cancel/timeout ran
+        if (cancelData?.paymentStatus === "COMPLETED" || cancelData?.status === "CONFIRMED") {
+          setWaitingForAfriMoney(false)
+          setBookingLoading(false)
+          setBookingSuccess(fallbackBookingData || afriPromptInfo?.bookingData || { id: targetId })
+          return true
+        }
       } catch (err) {
         console.warn("Error cancelling pending hotel booking:", err)
       }
+    }
+    setWaitingForAfriMoney(false)
+    setBookingLoading(false)
+    return false
+  }
+
+  const handleCheckAfriStatus = async (bookingId?: string) => {
+    const targetId = bookingId || afriPromptInfo?.bookingId
+    if (!targetId) return
+    setAfriChecking(true)
+    try {
+      const verifyRes = await fetch(`/api/customer/hotel-bookings/${encodeURIComponent(targetId)}/verify-payment?recheck=true`)
+      const verifyData = await verifyRes.json()
+      if (verifyData.success || verifyData.paymentStatus === "COMPLETED") {
+        if (pollIntervalRef.current) {
+          clearInterval(pollIntervalRef.current)
+          pollIntervalRef.current = null
+        }
+        setWaitingForAfriMoney(false)
+        setBookingLoading(false)
+        setBookingSuccess(verifyData.data || afriPromptInfo?.bookingData || { id: targetId })
+      } else if (verifyData.paymentStatus === "FAILED") {
+        if (pollIntervalRef.current) {
+          clearInterval(pollIntervalRef.current)
+          pollIntervalRef.current = null
+        }
+        setWaitingForAfriMoney(false)
+        setBookingLoading(false)
+        setBookingError("AfriMoney payment was declined or failed. Please try again or choose Pay on Arrival.")
+      }
+    } catch (err) {
+      console.warn("Hotel AfriMoney status check error:", err)
+    } finally {
+      setAfriChecking(false)
     }
   }
 
@@ -344,16 +392,19 @@ export default function RoomBookingPage() {
         setAfriPromptInfo({
           bookingId: data.data.id,
           message: data.promptMessage || "A USSD payment prompt has been sent to your phone. Please check your screen and enter your PIN.",
+          bookingData: data.data,
         })
-        setAfriPollingCountdown(60)
+        setAfriPollingCountdown(AFRIMONEY_POLL_TIMEOUT_SECONDS)
 
         const bookingId = data.data.id
         let attempts = 0
-        const maxAttempts = 24 // 24 * 2.5s = 60s
+        const maxAttempts = AFRIMONEY_POLL_MAX_ATTEMPTS // 100 * 3s = 300s (5 minutes)
         if (pollIntervalRef.current) clearInterval(pollIntervalRef.current)
         pollIntervalRef.current = setInterval(async () => {
           attempts++
-          setAfriPollingCountdown((prev) => Math.max(0, prev - 2.5))
+          setAfriPollingCountdown((prev) =>
+            Math.max(0, prev - AFRIMONEY_POLL_INTERVAL_MS / 1000)
+          )
           try {
             const verifyRes = await fetch(`/api/customer/hotel-bookings/${encodeURIComponent(bookingId)}/verify-payment`)
             const verifyData = await verifyRes.json()
@@ -363,7 +414,8 @@ export default function RoomBookingPage() {
                 pollIntervalRef.current = null
               }
               setWaitingForAfriMoney(false)
-              setBookingSuccess(data.data)
+              setBookingLoading(false)
+              setBookingSuccess(verifyData.data || data.data)
               return
             } else if (verifyData.paymentStatus === "FAILED") {
               if (pollIntervalRef.current) {
@@ -384,10 +436,12 @@ export default function RoomBookingPage() {
               clearInterval(pollIntervalRef.current)
               pollIntervalRef.current = null
             }
-            handleCancelAfriMoney(bookingId)
-            setBookingError("AfriMoney payment prompt timed out. Please try again or choose Pay on Arrival.")
+            const alreadyCompleted = await handleCancelAfriMoney(bookingId, data.data)
+            if (!alreadyCompleted) {
+              setBookingError("AfriMoney payment prompt timed out after 5 minutes. Please try again or choose Pay on Arrival.")
+            }
           }
-        }, 2500)
+        }, AFRIMONEY_POLL_INTERVAL_MS)
         return
       }
 
@@ -1016,18 +1070,31 @@ export default function RoomBookingPage() {
 
             <div className="text-xs font-bold text-slate-400 flex items-center justify-center gap-1.5">
               <span>Time remaining:</span>
-              <span className="font-mono text-emerald-600 text-sm font-black">{Math.ceil(afriPollingCountdown)}s</span>
+              <span className="font-mono text-emerald-600 text-sm font-black">{formatPollingCountdown(afriPollingCountdown)}</span>
             </div>
 
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => handleCancelAfriMoney()}
-              className="w-full rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100"
-            >
-              Cancel / Choose Another Method
-            </Button>
+            <div className="space-y-2 pt-1">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={afriChecking}
+                onClick={() => handleCheckAfriStatus()}
+                className="w-full h-10 rounded-xl text-xs font-bold text-emerald-700 border-emerald-200 hover:bg-emerald-50 flex items-center justify-center gap-2"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${afriChecking ? "animate-spin" : ""}`} />
+                {afriChecking ? "Checking Status…" : "I Have Paid / Check Status"}
+              </Button>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => handleCancelAfriMoney()}
+                className="w-full rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100"
+              >
+                Cancel / Choose Another Method
+              </Button>
+            </div>
           </div>
         </div>
       )}

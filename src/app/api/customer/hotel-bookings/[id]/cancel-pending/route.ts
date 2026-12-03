@@ -55,21 +55,17 @@ export async function POST(
     },
   })
 
-  // Rollback room availability
+  // Rollback room availability (date-range matches UTC midnight dates safely across timezones)
   try {
-    const start = new Date(booking.checkIn)
-    const end = new Date(booking.checkOut)
-    for (let d = new Date(start); d < end; d.setDate(d.getDate() + 1)) {
-      await prisma.roomAvailability.updateMany({
-        where: {
-          roomId: booking.roomId,
-          date: new Date(d.toISOString().split("T")[0]),
-        },
-        data: {
-          bookedCount: { decrement: booking.numberOfRooms },
-        },
-      })
-    }
+    await prisma.roomAvailability.updateMany({
+      where: {
+        roomId: booking.roomId,
+        date: { gte: booking.checkIn, lt: booking.checkOut },
+      },
+      data: {
+        bookedCount: { decrement: booking.numberOfRooms },
+      },
+    })
   } catch (availErr) {
     console.warn("[Cancel Pending Booking] Could not release room availability:", availErr)
   }

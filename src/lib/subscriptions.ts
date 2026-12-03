@@ -1,5 +1,10 @@
 import { prisma } from "@/lib/prisma"
-import { initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
+import {
+  AFRIMONEY_POLLING_CONFIG,
+  initiateAfriMoneyPushUssd,
+  parseAfriMoneyEnquiryResponse,
+  queryAfriMoneyTransaction,
+} from "@/lib/afrimoney"
 import {
   createFlotPaymentLink,
   verifyFlotPaymentAttempt,
@@ -1362,6 +1367,8 @@ export interface InitiateAfriMoneySubscriptionResult {
   ftxnId?: string
   txnId?: string
   payableAmount: number
+  pollingTimeoutSeconds?: number
+  pollingIntervalMs?: number
   planName?: string
   message: string
   error?: string
@@ -1494,7 +1501,11 @@ export async function initiateAfriMoneySubscriptionPayment(
   if (sellerType === PlanType.RESTAURANT) prefix = "REST"
 
   if (existingPending) {
-    const ftxnId = existingPending.afriFtxnId || `SUB_${prefix}_${existingPending.id}`
+    // Use a fresh unique FTXNID suffix when retrying Push USSD on an existing pending purchase
+    const isRetry = Boolean(existingPending.afriFtxnId && existingPending.afriTxnId)
+    const ftxnId = isRetry
+      ? `SUB_${prefix}_${existingPending.id}_${Date.now().toString(36).slice(-4)}`
+      : existingPending.afriFtxnId || `SUB_${prefix}_${existingPending.id}`
     purchase = await prisma.subscriptionPurchase.update({
       where: { id: existingPending.id },
       data: {
@@ -1505,6 +1516,7 @@ export async function initiateAfriMoneySubscriptionPayment(
         paidPrice: payableAmount,
         discountAmount,
         couponCode: couponCode?.trim().toUpperCase() || null,
+        paymentMethod: "AFRIMONEY",
         afriMsisdn: payerMsisdn,
         afriFtxnId: ftxnId,
       },
@@ -1572,6 +1584,8 @@ export async function initiateAfriMoneySubscriptionPayment(
     ftxnId: purchase.afriFtxnId || undefined,
     txnId: ussdRes.txnId,
     payableAmount,
+    pollingTimeoutSeconds: AFRIMONEY_POLLING_CONFIG.timeoutSeconds,
+    pollingIntervalMs: AFRIMONEY_POLLING_CONFIG.intervalMs,
     planName: plan.displayName || plan.name,
     message: "USSD payment prompt sent to your handset! Please enter your AfriMoney PIN to approve.",
   }
@@ -1580,9 +1594,12 @@ export async function initiateAfriMoneySubscriptionPayment(
 /**
  * 3-second polling / verification endpoint helper.
  * Returns live status of a SubscriptionPurchase (PENDING_PAYMENT, ACTIVE, QUEUED, FAILED).
- * Auto-times out pending purchases after 15 minutes.
+ * Reconciles both Float and AfriMoney (via FTXNENQ) and auto-times out pending purchases after 15 minutes.
  */
-export async function verifySubscriptionPaymentStatus(purchaseId: string) {
+export async function verifySubscriptionPaymentStatus(
+  purchaseId: string,
+  options: { allowRecheckFailed?: boolean } = {}
+) {
   const purchase = await prisma.subscriptionPurchase.findUnique({
     where: { id: purchaseId },
     include: { plan: true },
@@ -1592,8 +1609,11 @@ export async function verifySubscriptionPaymentStatus(purchaseId: string) {
     return { success: false, error: "Subscription purchase record not found" }
   }
 
-  // Check 15-minute timeout for stuck pending payments
-  if (purchase.status === SubscriptionLedgerStatus.PENDING_PAYMENT) {
+  const canQueryGateway =
+    purchase.status === SubscriptionLedgerStatus.PENDING_PAYMENT ||
+    (purchase.status === SubscriptionLedgerStatus.FAILED && Boolean(options.allowRecheckFailed))
+
+  if (canQueryGateway) {
     if (purchase.paymentMethod === "FLOAT" && purchase.flotOrderId) {
       await reconcileFloatSubscriptionPurchase(purchase.id).catch(() => null)
       const reloaded = await prisma.subscriptionPurchase.findUnique({
@@ -1627,22 +1647,93 @@ export async function verifySubscriptionPaymentStatus(purchaseId: string) {
       }
     }
 
-    const ageMs = Date.now() - purchase.createdAt.getTime()
-    if (ageMs > 15 * 60 * 1000) {
-      const transitionedFail = await prisma.subscriptionPurchase.updateMany({
-        where: { id: purchase.id, status: SubscriptionLedgerStatus.PENDING_PAYMENT },
-        data: { status: SubscriptionLedgerStatus.FAILED },
-      })
-      if (transitionedFail.count > 0) {
-        await notifySubscriptionPaymentFailed(purchase.id)
+    if (purchase.paymentMethod === "AFRIMONEY" && purchase.afriFtxnId) {
+      try {
+        const enqRes = await queryAfriMoneyTransaction(purchase.afriFtxnId)
+        const parsed = parseAfriMoneyEnquiryResponse(enqRes)
+
+        if (parsed.outcome === "COMPLETED") {
+          const activation = await activateOrQueuePurchase({
+            purchaseId: purchase.id,
+            sellerType: purchase.sellerType,
+            sellerId: purchase.sellerId,
+            hotelSellerId: purchase.hotelSellerId,
+            restaurantSellerId: purchase.restaurantSellerId,
+            planId: purchase.planId,
+            durationDays: purchase.durationDays,
+            price: purchase.price,
+            paidPrice: parsed.amount ?? purchase.paidPrice,
+            discountAmount: purchase.discountAmount,
+            couponCode: purchase.couponCode,
+            paymentMethod: "AFRIMONEY",
+            afriTxnId: parsed.txnId || purchase.afriTxnId,
+            afriFtxnId: purchase.afriFtxnId,
+            afriMsisdn: parsed.payerMsisdn || purchase.afriMsisdn,
+            paidAt: new Date(),
+          })
+          return {
+            success: true,
+            purchaseId: activation.purchase.id,
+            status: activation.status,
+            isReady: true,
+            isFailed: false,
+            planName: purchase.plan?.displayName || purchase.plan?.name,
+            periodStart: activation.periodStart,
+            periodEnd: activation.periodEnd,
+            durationDays: purchase.durationDays,
+            paidPrice: activation.purchase.paidPrice,
+            paymentMethod: "AFRIMONEY",
+            afriTxnId: activation.purchase.afriTxnId,
+            message:
+              activation.status === "QUEUED"
+                ? "Subscription pack queued successfully! It will start automatically when your current pack ends."
+                : "Subscription pack activated successfully!",
+          }
+        }
+
+        if (parsed.outcome === "FAILED" && purchase.status === SubscriptionLedgerStatus.PENDING_PAYMENT) {
+          const transitionedFail = await prisma.subscriptionPurchase.updateMany({
+            where: { id: purchase.id, status: SubscriptionLedgerStatus.PENDING_PAYMENT },
+            data: {
+              status: SubscriptionLedgerStatus.FAILED,
+              afriTxnId: parsed.txnId || purchase.afriTxnId,
+            },
+          })
+          if (transitionedFail.count > 0) {
+            await notifySubscriptionPaymentFailed(purchase.id)
+          }
+          return {
+            success: true,
+            purchaseId: purchase.id,
+            status: SubscriptionLedgerStatus.FAILED,
+            isReady: false,
+            isFailed: true,
+            message: "AfriMoney payment was declined or failed. Please try again.",
+          }
+        }
+      } catch (afriErr) {
+        console.warn("[Verify Subscription] AfriMoney FTXNENQ error:", afriErr)
       }
-      return {
-        success: true,
-        purchaseId: purchase.id,
-        status: SubscriptionLedgerStatus.FAILED,
-        isReady: false,
-        isFailed: true,
-        message: "Payment request timed out after 15 minutes. Please try again.",
+    }
+
+    if (purchase.status === SubscriptionLedgerStatus.PENDING_PAYMENT) {
+      const ageMs = Date.now() - purchase.createdAt.getTime()
+      if (ageMs > 15 * 60 * 1000) {
+        const transitionedFail = await prisma.subscriptionPurchase.updateMany({
+          where: { id: purchase.id, status: SubscriptionLedgerStatus.PENDING_PAYMENT },
+          data: { status: SubscriptionLedgerStatus.FAILED },
+        })
+        if (transitionedFail.count > 0) {
+          await notifySubscriptionPaymentFailed(purchase.id)
+        }
+        return {
+          success: true,
+          purchaseId: purchase.id,
+          status: SubscriptionLedgerStatus.FAILED,
+          isReady: false,
+          isFailed: true,
+          message: "Payment request timed out after 15 minutes. Please try again.",
+        }
       }
     }
   }

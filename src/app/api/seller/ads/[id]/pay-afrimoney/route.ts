@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { isAdmin } from "@/lib/rbac"
-import { initiateAfriMoneyAdPayment } from "@/lib/ad-payment"
+import { initiateAfriMoneyAdPayment, reconcileAdPayment } from "@/lib/ad-payment"
 
 export const dynamic = "force-dynamic"
 
@@ -90,7 +90,9 @@ export async function GET(
   }
 
   const { id } = await params
-  const ad = await prisma.sellerAd.findUnique({
+  const allowRecheckFailed = new URL(request.url).searchParams.get("recheck") === "true"
+
+  let ad = await prisma.sellerAd.findUnique({
     where: { id },
     select: {
       id: true,
@@ -108,6 +110,27 @@ export async function GET(
 
   if (!ad) {
     return NextResponse.json({ error: "Ad not found" }, { status: 404 })
+  }
+
+  if (
+    ad.paymentStatus === "PENDING" ||
+    (ad.paymentStatus === "FAILED" && allowRecheckFailed)
+  ) {
+    const rec = await reconcileAdPayment({ adId: id, allowRecheckFailed }).catch(() => null)
+    if (rec?.ad) {
+      ad = {
+        id: rec.ad.id,
+        title: rec.ad.title,
+        paymentStatus: rec.ad.paymentStatus,
+        paymentMethod: rec.ad.paymentMethod,
+        payableAmount: rec.ad.payableAmount,
+        totalBudget: rec.ad.totalBudget,
+        paidAt: rec.ad.paidAt,
+        afriTxnId: rec.ad.afriTxnId,
+        afriFtxnId: rec.ad.afriFtxnId,
+        afriMsisdn: rec.ad.afriMsisdn,
+      }
+    }
   }
 
   return NextResponse.json({

@@ -29,7 +29,7 @@ export async function POST(request: NextRequest) {
     }
 
     const payerMsisdn = (phone || "").toString().trim()
-    if (!payerMsisdn) {
+    if (!payerMsisdn && !(couponCode && String(couponCode).trim())) {
       return NextResponse.json(
         { error: "Africell mobile number is required to receive Push USSD" },
         { status: 400 }

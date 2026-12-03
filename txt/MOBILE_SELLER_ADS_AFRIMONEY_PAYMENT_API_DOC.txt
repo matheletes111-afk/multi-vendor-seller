@@ -410,7 +410,7 @@ How to use these payment fields in the mobile UI:
 
 3. Auto-Polling Algorithm:
    - Polling Interval: 3000 ms (every 3 seconds).
-   - Maximum Polling Duration: 90 seconds (30 poll cycles).
+   - Maximum Polling Duration: 5 minutes / 300 seconds (100 poll cycles).
    - On each poll:
      - Call GET /mobileapi/seller/ads/:id/pay-afrimoney silently.
      - If response data has `paid === true` or `paymentStatus === "COMPLETED"`:
@@ -422,7 +422,7 @@ How to use these payment fields in the mobile UI:
      - If response data has `paymentStatus === "FAILED"`:
        - Clear interval.
        - Display: "Payment authorization failed. Tap below to retry."
-   - If 90 seconds elapse without confirmation:
+   - If 5 minutes (300 seconds) elapse without confirmation:
      - Stop interval.
      - Display: "Authorization is taking longer than expected. If you already entered your PIN on your phone, tap 'Check Status Now' to refresh."
      - Allow user to tap "Check Status Now" or "Try Different Phone Number".
@@ -594,7 +594,7 @@ export const AfriMoneyAdPayModal: React.FC<PayAdProps> = ({
 
       maxTimeoutRef.current = setTimeout(() => {
         cleanupTimers();
-      }, 90000); // 90 seconds timeout
+      }, 300000); // 300 seconds (5 minutes) timeout
     } catch (err: any) {
       setLoading(false);
       setErrorMsg(err.message || 'Network error connecting to payment gateway.');
@@ -762,7 +762,7 @@ You can use this real verified transaction as an exact payload benchmark:
 [x] Add Bearer Token in `Authorization` header on all requests.
 [x] Call POST with `{ phone: "080612072" }` to trigger USSD prompt on physical phone.
 [x] Display instructions prompting user to enter their PIN on handset.
-[x] Start polling GET endpoint every 3 seconds for up to 90 seconds.
+[x] Start polling GET endpoint every 3 seconds for up to 5 minutes (300 seconds).
 [x] Hook `AppState` active event to trigger an instant check when user returns from USSD.
 [x] When `data.paid === true` or `paymentStatus === "COMPLETED"`, stop polling and show success.
 [x] Clear polling timer when user dismisses modal or navigates away.

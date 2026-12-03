@@ -1,12 +1,12 @@
 ================================================================================
 MOBILE PRODUCT SELLER BULK PRODUCT & BULK IMAGE UPLOAD API DOCUMENTATION
 ================================================================================
-Document Version: 1.0.0
+Document Version: 1.1.0
 Base URL: https://<your-domain>
 Authentication: Bearer <MOBILE_ACCESS_TOKEN> (JWT)
 Role Requirement: SELLER_PRODUCT (UserRole: SELLER_PRODUCT)
 Target Audience: Mobile App Developers (Flutter / React Native / iOS / Android)
-Date: September 2026
+Date: September 2026 (Updated December 2026 — AI Partial Dimensions Preservation & Sync)
 
 --------------------------------------------------------------------------------
 TABLE OF CONTENTS
@@ -507,11 +507,11 @@ Success Response (200 OK):
   "data": {
     "createdProducts": 10,
     "createdVariants": 25,
-    "jobId": "job_cm8a91xkz..."
+    "jobId": "bulk_ai_1711200000_abc"
   },
   "createdProducts": 10,
   "createdVariants": 25,
-  "jobId": "job_cm8a91xkz...",
+  "jobId": "bulk_ai_1711200000_abc",
   "message": "Successfully imported 10 product(s) with 25 variant(s)."
 }
 
@@ -538,14 +538,28 @@ Plan Limit Exceeded Response (403 Forbidden):
 --------------------------------------------------------------------------------
 5.2 BACKGROUND AI DIMENSIONS JOB PROGRESS & STATUS
 --------------------------------------------------------------------------------
-When products are imported, the backend triggers an automated background AI
-job to enrich product variants with packaging dimensions (weight, height,
-width, depth) using Gemini AI image and title analysis.
+When products are imported, the backend inspects each variant's `weight`,
+`height`, `width`, and `depth` values:
+  - PER-FIELD PRESERVATION (Dec 2026 Update): Seller-provided positive values
+    (`> 0`) in Excel/CSV are STRICTLY PRESERVED and NEVER overwritten by AI.
+    Background Gemini AI enrichment only fills missing / `<= 0` dimension
+    fields per variant (e.g., if the seller enters `weight` and `height` but
+    leaves `width` and `depth` blank, AI fills only `width` and `depth`).
+  - If ALL variants already have all 4 positive dimensions provided, no variants
+    are queued for AI (`totalCount: 0`, `status: "COMPLETED"`, `isCompleted: true`,
+    `percentage: 100` immediately).
+  - Background queue processes variants in batches of 2 with a 600ms delay between
+    batches and uses category heuristics fallback (`fallbackCount`) if Gemini AI
+    is unavailable or a variant image URL is > 5 MB / unreachable.
+  - Completed jobs are kept in memory for 10 minutes before cleanup. Stop polling
+    as soon as `isCompleted == true` or `hasActiveJob == false`.
+
 The app can check real-time progress using the `jobId` returned from the import:
 
 Primary Endpoint: GET /mobileapi/product-seller/product/bulk-import/progress?jobId=<JOB_ID>
-Alias Endpoints:
+Alias Endpoint (Mobile format):
   - GET /mobileapi/product-seller/products/bulk-import/progress?jobId=<JOB_ID>
+Web/Dual-Auth Endpoint (Note: returns `{ hasActiveJob, job }` without `success`/`data` wrapper):
   - GET /api/product-seller/products/bulk-import/progress?jobId=<JOB_ID>
 Headers:
   Authorization: Bearer <TOKEN>
@@ -621,6 +635,7 @@ KEY NOTES ON SPREADSHEET RULES:
 - Images Separator: When providing multiple images in `product_variant_images`, separate them with `|` (e.g. `https://s3.../img1.jpg | https://s3.../img2.jpg`).
 - Master Image: The master image of the product is automatically taken from the first image of the first variant.
 - Category Weight Requirement: If an admin configured a category with `weightMandatory = true`, the `weight` column must be greater than 0, otherwise import will fail with a friendly prompt.
+- Partial Dimensions Preserved: If you provide any combination of `weight`, `height`, `width`, `depth` (> 0), those exact values are preserved and background AI will only estimate the blank (`<= 0`) dimension fields.
 
 ================================================================================
 7. MULTI-VARIANT GROUPING & AUTO-CATEGORY LOGIC
@@ -1148,8 +1163,14 @@ Success Response (200 OK):
    - `weight` (KG): Mandatory if category has `weightMandatory = true`.
      If mandatory and weight is missing/<=0, API returns:
      `"Variant X: weight is mandatory for category <CategoryName>"`
-   - `height`, `width`, `depth` (CM): Provide number inputs on mobile. If left blank,
-     the server automatically applies AI category-specific package dimensions.
+   - `height`, `width`, `depth` (CM): Provide number inputs on mobile. If left blank
+     in bulk spreadsheets, the server only fills the blank fields via AI (any
+     seller-supplied values > 0 are preserved).
+   - For single-product AI auto-fill button (`POST /mobileapi/product-seller/ai-dimensions`),
+     pass `Authorization: Bearer <TOKEN>` (40 req/min limit vs 12/min anonymous),
+     enforce a 5 MB max image file size, use a 25-30s request timeout, and handle
+     optional `warning` in HTTP 200 heuristic fallback responses. See
+     `txt/ai-dimensions-mobile-api.txt` for full details.
 
 4. CHECKLIST FOR MOBILE UI UPDATES:
    [X] Removed `deliveryChargePerKm` field from Add Product Screen.

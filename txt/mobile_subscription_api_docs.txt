@@ -51,7 +51,7 @@ This document covers ALL backend updates and exact Mobile App changes required f
 [ ] 3. USE AFRIMONEY PUSH USSD FLOW FOR PAID SUBSCRIPTION RECHARGES:
        - Initiate payment: `POST /api/seller/subscription/pay-afrimoney`
          Body: `{ "planId": "...", "phone": "033600171", "couponCode": "OPTIONAL" }`
-       - Poll status every 3s (up to 90s):
+       - Poll status every 3s (up to 5 minutes / 300s):
          `GET /api/seller/subscription/verify-payment?purchaseId=<purchaseId>`
          Stop polling when `isReady === true` (`status` is `"ACTIVE"` or `"QUEUED"`) or `isFailed === true`.
        - Show Carry-Forward / Queue Notice in Payment Sheet:
@@ -286,7 +286,7 @@ A. Initiate AfriMoney Subscription Payment (Universal for All 4 Seller Types)
 B. Verify / Poll AfriMoney Subscription Payment Status
    Endpoint: GET /api/seller/subscription/verify-payment?purchaseId=<purchaseId>
    Auth:     Authorization: Bearer <MOBILE_JWT_TOKEN>
-   Poll every 3 seconds (up to 90 seconds) + wire to a manual "Verify Now" button.
+   Poll every 3 seconds (up to 5 minutes / 300 seconds) + wire to a manual "Verify Now" button.
 
    Response (200 OK):
    {

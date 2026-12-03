@@ -1,0 +1,196 @@
+================================================================================
+MOBILE DEVELOPER IMPLEMENTATION GUIDE — AFRIMONEY 5-MINUTE POLLING & RECHECK SYNC
+================================================================================
+Target Audience : Mobile App Team (Flutter / React Native)
+Scope           : All Panels (Customer, Product Seller, Service Seller,
+                  Hotel Seller, Restaurant Seller, Rider)
+Base URL        : https://www.meeemsl.com
+
+--------------------------------------------------------------------------------
+1. OVERVIEW OF WHAT CHANGED & WHY
+--------------------------------------------------------------------------------
+Previously, AfriMoney Push USSD waiting modals timed out after 60s or 90s. When
+telecom USSD confirmation or webhook delivery took > 60s, the UI showed a false
+timeout/cancel error even after the user's AfriMoney wallet was debited.
+
+All backend routes now support:
+  1. Dynamic 5-Minute Polling Window:
+     - `pollingTimeoutSeconds`: 300 (5 minutes)
+     - `pollingIntervalMs`: 3000 (3 seconds -> 100 poll cycles)
+     Read `data.pollingTimeoutSeconds ?? 300` and `data.pollingIntervalMs ?? 3000`
+     from the initiate API response (with 300s / 3000ms fallback).
+  2. Live Gateway Enquiry (`FTXNENQ`) on Every Poll:
+     - Backend `verify-payment` and `pay-afrimoney` GET routes now actively query
+       AfriMoney (`STATUSCODE` / `STATUSVALUE` / `TRANSID`) in addition to the
+       webhook, across Orders, Foods, Hotels, Ads, and Subscriptions.
+  3. Manual Recheck Query Parameter (`?recheck=true` / `&recheck=true`):
+     - Add an "I Have Paid / Check Status" button inside every AfriMoney waiting
+       modal/sheet.
+     - When tapped manually by the user, append `recheck=true` to the verify GET
+       endpoint so the backend re-queries AfriMoney even if a previous attempt
+       was marked `FAILED`.
+  4. Safe Timeout / Cancel Handling (Customer Checkouts):
+     - When calling `POST .../cancel-pending` (on manual cancel or after 300s
+       timeout), ALWAYS inspect the JSON response:
+       If `res.paymentStatus === "COMPLETED"` or `res.status === "CONFIRMED"`,
+       treat the order/booking as PAID & navigate to Success instead of showing
+       a timeout error!
+  5. 100% Discount Coupon Support (`payableAmount <= 0`):
+     - When a 100% coupon reduces total payable amount to `0`, `ussdPromptSent`
+       is `false` (or `payableAmount === 0`) and the order/booking/subscription/ad
+       is confirmed immediately without opening the USSD waiting modal and
+       without requiring a phone number.
+
+--------------------------------------------------------------------------------
+2. PANEL-BY-PANEL IMPLEMENTATION CHECKLIST
+--------------------------------------------------------------------------------
+
+================================================================================
+PANEL 1: CUSTOMER APP
+================================================================================
+
+1A. Product & Service Checkout
+  - Initiate: `POST /mobileapi/customer/checkout/place-order`
+    Response includes:
+      `ussdPromptSent: true`, `requiresPaymentVerification: true`,
+      `pollingTimeoutSeconds: 300`, `pollingIntervalMs: 3000`, `message`
+    (Note: If 100% coupon makes total `0`, `ussdPromptSent` is `false` -> go
+    directly to Order Success!)
+  - Auto-Poll (every 3s for up to 300s / 5:00 countdown):
+    `GET /mobileapi/customer/orders/{orderId}/verify-payment`
+  - Manual "I Have Paid / Check Status" Button:
+    `GET /mobileapi/customer/orders/{orderId}/verify-payment?recheck=true`
+  - Cancel / Timeout (after 300s):
+    `POST /mobileapi/customer/orders/{orderId}/cancel-pending`
+    -> If response has `paymentStatus === "COMPLETED"` or `status === "CONFIRMED"`,
+       redirect to Order Success! Otherwise show timeout message & keep cart.
+
+1B. Food / Restaurant Checkout
+  - Initiate: `POST /mobileapi/customer/foods/orders`
+    Response includes:
+      `ussdPromptSent`, `requiresPaymentVerification`,
+      `pollingTimeoutSeconds: 300`, `pollingIntervalMs: 3000`,
+      `messageDetail` & `promptMessage` (USSD prompt text)
+  - Auto-Poll (every 3s for up to 300s / 5:00 countdown):
+    `GET /mobileapi/customer/foods/orders/{orderId}/verify-payment`
+  - Manual "I Have Paid / Check Status" Button:
+    `GET /mobileapi/customer/foods/orders/{orderId}/verify-payment?recheck=true`
+  - Cancel / Timeout (after 300s):
+    `POST /mobileapi/customer/foods/orders/{orderId}/cancel-pending`
+    -> Check `paymentStatus === "COMPLETED"` before showing timeout error.
+
+1C. Hotel Room Booking
+  - Initiate: `POST /mobileapi/customer/hotels/rooms/{roomId}/book`
+    Response includes:
+      `ussdPromptSent`, `requiresPaymentVerification`,
+      `pollingTimeoutSeconds: 300`, `pollingIntervalMs: 3000`, `promptMessage`
+  - Auto-Poll (every 3s for up to 300s / 5:00 countdown):
+    `GET /mobileapi/customer/hotel-bookings/{bookingId}/verify-payment`
+  - Manual "I Have Paid / Check Status" Button:
+    `GET /mobileapi/customer/hotel-bookings/{bookingId}/verify-payment?recheck=true`
+  - Cancel / Timeout (after 300s):
+    `POST /mobileapi/customer/hotel-bookings/{bookingId}/cancel-pending`
+    -> Check `paymentStatus === "COMPLETED"` before showing timeout error.
+
+1D. Customer Ad Promotions
+  - Initiate: `POST /mobileapi/customer/ads/{adId}/pay-afrimoney`
+    (or `POST /mobileapi/seller/ads/{adId}/pay-afrimoney`)
+  - Auto-Poll (every 3s for up to 300s — DO NOT cancel ad on timeout):
+    `GET /mobileapi/customer/ads/{adId}/pay-afrimoney`
+  - Manual "Check Status" Button:
+    `GET /mobileapi/customer/ads/{adId}/pay-afrimoney?recheck=true`
+    (or `GET /mobileapi/customer/ads/{adId}/verify-payment?recheck=true`)
+
+================================================================================
+PANEL 2: PRODUCT SELLER APP
+================================================================================
+
+2A. Subscription Recharge
+  - Initiate: `POST /mobileapi/product-seller/subscription/pay-afrimoney`
+    (or `POST /mobileapi/seller/subscription/pay-afrimoney`)
+    Body: `{ "planId": "...", "phone": "033...", "couponCode": "OPTIONAL" }`
+    Note: `phone` can be omitted when a 100% coupon makes `payableAmount === 0`.
+  - Auto-Poll (every 3s for up to 300s / 100 attempts):
+    `GET /mobileapi/product-seller/subscription/verify-payment?purchaseId={purchaseId}`
+    Stop when `isReady === true` (`ACTIVE` or `QUEUED`) or `isFailed === true`.
+  - Manual "Verify Now" Button:
+    `GET /mobileapi/product-seller/subscription/verify-payment?purchaseId={purchaseId}&recheck=true`
+
+2B. Ad Management Payment
+  - Initiate: `POST /mobileapi/product-seller/ads/{adId}/pay-afrimoney`
+  - Auto-Poll (every 3s for up to 300s):
+    `GET /mobileapi/product-seller/ads/{adId}/pay-afrimoney`
+    Stop when `paid === true` (`paymentStatus === "COMPLETED"`) or `paymentStatus === "FAILED"`.
+  - Manual "Check Status" Button:
+    `GET /mobileapi/product-seller/ads/{adId}/pay-afrimoney?recheck=true`
+
+================================================================================
+PANEL 3: SERVICE SELLER APP
+================================================================================
+
+3A. Subscription Recharge
+  - Initiate: `POST /mobileapi/service-seller/subscription/pay-afrimoney`
+  - Auto-Poll (every 3s for up to 300s):
+    `GET /mobileapi/service-seller/subscription/verify-payment?purchaseId={purchaseId}`
+  - Manual "Verify Now" Button:
+    `GET /mobileapi/service-seller/subscription/verify-payment?purchaseId={purchaseId}&recheck=true`
+
+3B. Ad Management Payment
+  - Initiate: `POST /mobileapi/service-seller/ads/{adId}/pay-afrimoney`
+  - Auto-Poll (every 3s for up to 300s):
+    `GET /mobileapi/service-seller/ads/{adId}/pay-afrimoney`
+  - Manual "Check Status" Button:
+    `GET /mobileapi/service-seller/ads/{adId}/pay-afrimoney?recheck=true`
+
+================================================================================
+PANEL 4: HOTEL SELLER APP
+================================================================================
+
+4A. Subscription Recharge
+  - Initiate: `POST /mobileapi/hotel-seller/subscription/pay-afrimoney`
+  - Auto-Poll (every 3s for up to 300s):
+    `GET /mobileapi/hotel-seller/subscription/verify-payment?purchaseId={purchaseId}`
+  - Manual "Verify Now" Button:
+    `GET /mobileapi/hotel-seller/subscription/verify-payment?purchaseId={purchaseId}&recheck=true`
+
+4B. Ad Management Payment
+  - Initiate: `POST /mobileapi/hotel-seller/admanagement/{adId}/pay-afrimoney`
+  - Auto-Poll (every 3s for up to 300s):
+    `GET /mobileapi/hotel-seller/admanagement/{adId}/pay-afrimoney`
+  - Manual "Check Status" Button:
+    `GET /mobileapi/hotel-seller/admanagement/{adId}/pay-afrimoney?recheck=true`
+
+================================================================================
+PANEL 5: RESTAURANT SELLER APP
+================================================================================
+
+5A. Subscription Recharge
+  - Initiate: `POST /mobileapi/restaurant-seller/subscription/pay-afrimoney`
+  - Auto-Poll (every 3s for up to 300s):
+    `GET /mobileapi/restaurant-seller/subscription/verify-payment?purchaseId={purchaseId}`
+  - Manual "Verify Now" Button:
+    `GET /mobileapi/restaurant-seller/subscription/verify-payment?purchaseId={purchaseId}&recheck=true`
+
+5B. Ad Management Payment
+  - Initiate: `POST /mobileapi/restaurant-seller/admanagement/{adId}/pay-afrimoney`
+  - Auto-Poll (every 3s for up to 300s):
+    `GET /mobileapi/restaurant-seller/admanagement/{adId}/pay-afrimoney`
+  - Manual "Check Status" Button:
+    `GET /mobileapi/restaurant-seller/admanagement/{adId}/pay-afrimoney?recheck=true`
+
+================================================================================
+PANEL 6: RIDER APP
+================================================================================
+- No AfriMoney Push USSD checkout changes required.
+- Note: Keep the Rider Delivery Offer Acceptance timer at 60 seconds (that is
+  for cascading rider dispatch, NOT AfriMoney payment).
+
+--------------------------------------------------------------------------------
+3. MOBILE UI/UX REQUIREMENTS ACROSS ALL PANELS
+--------------------------------------------------------------------------------
+1. Format the 300-second countdown as `MM:SS` (e.g. `5:00`, `4:57`, ..., `0:00`).
+2. Hook `AppState` / `WidgetsBindingObserver` (`resumed` / `active`):
+   When the OS USSD dialog closes and the app returns to foreground, trigger an
+   immediate status check (`?recheck=true`) without waiting for the next 3s tick!
+3. Always dispose/clear `Timer` / `setInterval` on screen unmount or modal close.
+================================================================================
