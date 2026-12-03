@@ -14,11 +14,20 @@ SUMMARY:
     3. Priority 3: Administrative Provinces (Western Area, Northern Province, etc.) used ONLY if
        the address does not belong to any specific delivery zone.
     4. Priority 4 (Lowest): "Other" fallback.
-  It also returns the exact live delivery surcharge (in NLe) configured in the database admin settings.
+  It also returns the exact live delivery surcharge (in NLe) configured in the database admin settings
+  (automatically falling back to the Admin `"Other"` region charge when the matched region/zone has
+  no separate rate configured).
 
-NOTE FOR MOBILE DEVELOPERS:
-  YES! This exact same API is used for both Next.js Web Checkout and Flutter Mobile Apps.
-  There is zero separate logic required for mobile apps.
+NOTE FOR MOBILE DEVELOPERS (DEC 2026 SYNC UPDATE):
+  - `GET /mobileapi/customer/checkout/summary` and `POST /mobileapi/customer/checkout/place-order`
+    now run this exact same AI full-address resolution + `"Other"` charge fallback server-side
+    and return `shippingBreakup.matchedRegionName`, `shippingBreakup.matchedZoneName`,
+    `shippingBreakup.regionShippingFee`, and `regionFee` directly in `/summary`.
+  - For saved checkout addresses, prefer displaying those fields from `/summary` (especially
+    on multi-vendor carts, where `shippingBreakup.regionShippingFee` / `regionFee` is summed
+    across all sellers, whereas `ai-match-region`'s `data.charge` is for a single destination).
+  - Use `POST /api/customer/checkout/ai-match-region` mainly when previewing an unsaved typed
+    address. Server timeout budget is capped at ~11s (safe inside Flutter's 15s timeout).
 
 ===============================================================================
 1. REQUEST SPECIFICATION
@@ -32,7 +41,9 @@ FULL URL:
 
 HEADERS:
   Content-Type: application/json
-  (Optional) Cookie: authjs.session-token=... (or Authorization: Bearer <token>)
+  Authorization: Bearer <customer_jwt_token>   (Recommended for mobile: 40 req/min IP limit; invalid token returns 401)
+  (Web Alternative) Cookie: authjs.session-token=...
+  (Note: Unauthenticated requests still work for backward compatibility, capped at 15 req/min per IP)
 
 REQUEST BODY SCHEMA (JSON):
 {
@@ -303,6 +314,7 @@ class AIRegionApiService {
     required String city,
     required String state,
     String? postalCode,
+    String? bearerToken,
     String? sessionCookie,
   }) async {
     try {
@@ -311,7 +323,9 @@ class AIRegionApiService {
       final headers = <String, String>{
         'Content-Type': 'application/json',
       };
-      if (sessionCookie != null && sessionCookie.isNotEmpty) {
+      if (bearerToken != null && bearerToken.isNotEmpty) {
+        headers['Authorization'] = 'Bearer $bearerToken';
+      } else if (sessionCookie != null && sessionCookie.isNotEmpty) {
         headers['Cookie'] = sessionCookie;
       }
 
@@ -465,12 +479,15 @@ else if (_aiRegionResult != null)
   AIRegionBadgeWidget(aiResult: _aiRegionResult!)
 
 // In your order summary (Delivery Breakdown card):
+// NOTE: For multi-vendor carts, always display `summary.shippingBreakup.regionShippingFee`
+// (or `summary.regionFee`) from `GET /mobileapi/customer/checkout/summary` instead of
+// single-address `_aiRegionResult?.charge`.
 Text(
-  'Regional Surcharge (${_aiRegionResult?.displayLabel ?? "Other"}): '
-  'NLe ${(_aiRegionResult?.charge ?? 0.0).toStringAsFixed(2)}',
+  'Regional Surcharge (${summaryMatchedLabel ?? _aiRegionResult?.displayLabel ?? "Other"}): '
+  'NLe ${(summaryRegionShippingFee ?? _aiRegionResult?.charge ?? 0.0).toStringAsFixed(2)}',
 )
 
 ===============================================================================
-Document Updated: 2026-08-17
+Document Updated: 2026-12-03
 Location: txt/MOBILE_AI_REGION_MATCHER_API_DOC.txt
 ===============================================================================

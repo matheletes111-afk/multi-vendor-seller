@@ -1,0 +1,847 @@
+import { prisma } from "@/lib/prisma"
+import {
+  parseAfriMoneyEnquiryResponse,
+  queryAfriMoneyTransaction,
+  type AfriMoneyOutcome,
+} from "@/lib/afrimoney"
+import { verifyFlotPaymentAttempt } from "@/lib/flot"
+import { creditHotelSellerForBooking } from "@/lib/hotel-ledger"
+import {
+  notifyFoodOrderConfirmed,
+  notifyHotelBookingConfirmed,
+  notifyPaymentFailed,
+  notifyProductServiceOrderConfirmed,
+} from "@/lib/notifications"
+
+export type PaymentGatewayMethod = "AFRIMONEY" | "FLOAT"
+
+export interface ReconcileGatewayPaymentInput {
+  outcome: Exclude<AfriMoneyOutcome, "PENDING">
+  method: PaymentGatewayMethod
+  txnId?: string | null
+  ftxnId?: string | null
+  payerMsisdn?: string | null
+  amount?: number | null
+  sourceLabel: string
+  rawMetadata?: any
+}
+
+export interface VerifyPaymentOptions {
+  allowRecheckFailed?: boolean
+  isMobile?: boolean
+}
+
+/**
+ * Applies a COMPLETED or FAILED payment transition for a Product/Service Order idempotently.
+ * Handles late success callbacks/enquiries even if cancel-pending already marked the order CANCELLED.
+ */
+export async function reconcileOrderPayment(
+  orderId: string,
+  input: ReconcileGatewayPaymentInput
+) {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    include: { items: true },
+  })
+  if (!order) return null
+
+  const { outcome, method, txnId, ftxnId, payerMsisdn, amount, sourceLabel, rawMetadata } = input
+
+  if (outcome === "COMPLETED") {
+    const wasCancelled = order.status === "CANCELLED"
+    const nextStatus =
+      order.status === "PENDING" || wasCancelled ? "CONFIRMED" : order.status
+    const now = order.paidAt || new Date()
+
+    const transitioned = await prisma.order.updateMany({
+      where: { id: order.id, paymentStatus: { not: "COMPLETED" } },
+      data: {
+        paymentStatus: "COMPLETED",
+        status: nextStatus,
+        paymentMethod: method,
+        ...(method === "AFRIMONEY"
+          ? {
+              afriTxnId: txnId || order.afriTxnId,
+              afriFtxnId: ftxnId || order.afriFtxnId,
+              afriMsisdn: payerMsisdn || order.afriMsisdn,
+            }
+          : {}),
+        paidAt: now,
+      },
+    })
+
+    if (transitioned.count > 0) {
+      await prisma.orderItem.updateMany({
+        where: { orderId: order.id, itemStatus: { in: ["PENDING", "CANCELLED"] } },
+        data: { itemStatus: "CONFIRMED", settlementStatus: "ESCROW_HELD" },
+      })
+      await prisma.orderItem.updateMany({
+        where: { orderId: order.id, settlementStatus: { in: ["PENDING", "CANCELLED"] } },
+        data: { settlementStatus: "ESCROW_HELD" },
+      })
+
+      // Re-reserve inventory, service slots, and coupon usage if recovered after cancellation
+      if (wasCancelled) {
+        for (const item of order.items) {
+          if (item.productVariantId) {
+            await prisma.productVariant.update({
+              where: { id: item.productVariantId },
+              data: { stock: { decrement: item.quantity } },
+            }).catch(() => null)
+          }
+          if (item.serviceSlotId) {
+            await prisma.serviceSlot.update({
+              where: { id: item.serviceSlotId },
+              data: { isBooked: true },
+            }).catch(() => null)
+          }
+        }
+        if (order.couponId) {
+          const existingUsage = await prisma.couponUsage.findFirst({
+            where: { orderId: order.id },
+          }).catch(() => null)
+          if (!existingUsage) {
+            await prisma.couponUsage.create({
+              data: {
+                couponId: order.couponId,
+                userId: order.customerId,
+                orderId: order.id,
+              },
+            }).catch(() => null)
+          }
+        }
+      }
+
+      const orderLineItems = await prisma.orderItem.findMany({
+        where: { orderId: order.id },
+        select: { id: true },
+      })
+      if (orderLineItems.length > 0) {
+        const refLabel =
+          method === "FLOAT"
+            ? order.flotOrderId || "CONFIRMED"
+            : txnId || order.afriTxnId || "SUCCESS"
+        await prisma.orderItemStatusHistory.createMany({
+          data: orderLineItems.map((item) => ({
+            orderItemId: item.id,
+            status: "CONFIRMED",
+            note: `${method === "FLOAT" ? "Float card" : "AfriMoney"} payment verified: ${refLabel}`,
+            location: sourceLabel,
+          })),
+        }).catch(() => null)
+      }
+
+      await prisma.cartItem.deleteMany({
+        where: { userId: order.customerId },
+      }).catch(() => null)
+
+      const existingPayment = await prisma.payment.findFirst({
+        where: { orderId: order.id },
+        orderBy: { createdAt: "desc" },
+      })
+      const gatewayRef =
+        method === "FLOAT"
+          ? order.flotOrderId || existingPayment?.gatewayReferenceId
+          : txnId || order.afriTxnId || existingPayment?.gatewayReferenceId
+
+      if (existingPayment) {
+        await prisma.payment.update({
+          where: { id: existingPayment.id },
+          data: {
+            status: "COMPLETED",
+            method,
+            gatewayReferenceId: gatewayRef,
+            ...(rawMetadata !== undefined ? { metadata: rawMetadata } : {}),
+          },
+        })
+      } else {
+        await prisma.payment.create({
+          data: {
+            orderId: order.id,
+            amount: Number(amount) || order.totalAmount,
+            status: "COMPLETED",
+            method,
+            gatewayReferenceId: gatewayRef || null,
+            ...(rawMetadata !== undefined ? { metadata: rawMetadata } : {}),
+          },
+        })
+      }
+
+      await notifyProductServiceOrderConfirmed(order.id)
+    } else {
+      await prisma.cartItem.deleteMany({
+        where: { userId: order.customerId },
+      }).catch(() => null)
+    }
+
+    return {
+      success: true,
+      paymentStatus: "COMPLETED",
+      status: nextStatus,
+      paidAt: now,
+      afriTxnId: txnId || order.afriTxnId,
+      flotOrderId: order.flotOrderId,
+      paymentMethod: method,
+    }
+  }
+
+  // FAILED outcome (only transition PENDING orders so already-completed orders aren't rolled back)
+  const transitionedFail = await prisma.order.updateMany({
+    where: { id: order.id, paymentStatus: "PENDING" },
+    data: {
+      paymentStatus: "FAILED",
+      status: order.status === "PENDING" ? "CANCELLED" : order.status,
+      ...(method === "AFRIMONEY"
+        ? {
+            paymentMethod: method,
+            afriTxnId: txnId || order.afriTxnId,
+            afriFtxnId: ftxnId || order.afriFtxnId,
+            afriMsisdn: payerMsisdn || order.afriMsisdn,
+          }
+        : {}),
+    },
+  })
+
+  if (transitionedFail.count > 0) {
+    await prisma.orderItem.updateMany({
+      where: { orderId: order.id, itemStatus: "PENDING" },
+      data: { itemStatus: "CANCELLED", settlementStatus: "CANCELLED" },
+    })
+
+    for (const item of order.items) {
+      if (item.productVariantId) {
+        await prisma.productVariant.update({
+          where: { id: item.productVariantId },
+          data: { stock: { increment: item.quantity } },
+        }).catch(() => null)
+      }
+      if (item.serviceSlotId) {
+        await prisma.serviceSlot.update({
+          where: { id: item.serviceSlotId },
+          data: { isBooked: false },
+        }).catch(() => null)
+      }
+    }
+
+    await prisma.couponUsage.deleteMany({
+      where: { orderId: order.id },
+    }).catch(() => null)
+
+    const existingPayment = await prisma.payment.findFirst({
+      where: { orderId: order.id },
+      orderBy: { createdAt: "desc" },
+    })
+    if (existingPayment) {
+      await prisma.payment.update({
+        where: { id: existingPayment.id },
+        data: {
+          status: "FAILED",
+          method,
+          gatewayReferenceId: txnId || existingPayment.gatewayReferenceId,
+          ...(rawMetadata !== undefined ? { metadata: rawMetadata } : {}),
+        },
+      }).catch(() => null)
+    } else {
+      await prisma.payment.create({
+        data: {
+          orderId: order.id,
+          amount: Number(amount) || order.totalAmount,
+          status: "FAILED",
+          method,
+          gatewayReferenceId: txnId || null,
+          ...(rawMetadata !== undefined ? { metadata: rawMetadata } : {}),
+        },
+      }).catch(() => null)
+    }
+
+    await notifyPaymentFailed({
+      userId: order.customerId,
+      entityType: "ORDER",
+      reference: order.orderNumber,
+      entityId: order.id,
+      amount: order.totalAmount,
+    })
+  }
+
+  return {
+    success: false,
+    paymentStatus: "FAILED",
+    status: "CANCELLED",
+  }
+}
+
+/**
+ * Applies a COMPLETED or FAILED payment transition for a FoodOrder idempotently.
+ */
+export async function reconcileFoodOrderPayment(
+  foodOrderId: string,
+  input: ReconcileGatewayPaymentInput
+) {
+  const foodOrder = await prisma.foodOrder.findUnique({
+    where: { id: foodOrderId },
+  })
+  if (!foodOrder) return null
+
+  const { outcome, method, txnId, ftxnId, payerMsisdn } = input
+
+  if (outcome === "COMPLETED") {
+    const wasCancelled = foodOrder.status === "CANCELLED"
+    const nextStatus =
+      foodOrder.status === "PENDING" || wasCancelled ? "CONFIRMED" : foodOrder.status
+    const now = foodOrder.paidAt || new Date()
+
+    const transitioned = await prisma.foodOrder.updateMany({
+      where: { id: foodOrder.id, paymentStatus: { not: "COMPLETED" } },
+      data: {
+        paymentStatus: "COMPLETED",
+        status: nextStatus,
+        paymentMethod: method,
+        settlementStatus: "ESCROW_HELD",
+        ...(method === "AFRIMONEY"
+          ? {
+              afriTxnId: txnId || foodOrder.afriTxnId,
+              afriFtxnId: ftxnId || foodOrder.afriFtxnId,
+              afriMsisdn: payerMsisdn || foodOrder.afriMsisdn,
+            }
+          : {}),
+        paidAt: now,
+      },
+    })
+
+    if (transitioned.count > 0) {
+      if (wasCancelled && foodOrder.couponId) {
+        const existingUsage = await prisma.couponUsage.findFirst({
+          where: { foodOrderId: foodOrder.id },
+        }).catch(() => null)
+        if (!existingUsage) {
+          await prisma.couponUsage.create({
+            data: {
+              couponId: foodOrder.couponId,
+              userId: foodOrder.customerId,
+              foodOrderId: foodOrder.id,
+            },
+          }).catch(() => null)
+        }
+      }
+      await notifyFoodOrderConfirmed(foodOrder.id)
+    }
+
+    return {
+      success: true,
+      paymentStatus: "COMPLETED",
+      status: nextStatus,
+      paidAt: now,
+      afriTxnId: txnId || foodOrder.afriTxnId,
+      flotOrderId: foodOrder.flotOrderId,
+      paymentMethod: method,
+    }
+  }
+
+  const transitionedFail = await prisma.foodOrder.updateMany({
+    where: { id: foodOrder.id, paymentStatus: "PENDING" },
+    data: {
+      paymentStatus: "FAILED",
+      status: "CANCELLED",
+      settlementStatus: "CANCELLED",
+      ...(method === "AFRIMONEY"
+        ? {
+            paymentMethod: method,
+            afriTxnId: txnId || foodOrder.afriTxnId,
+            afriFtxnId: ftxnId || foodOrder.afriFtxnId,
+            afriMsisdn: payerMsisdn || foodOrder.afriMsisdn,
+          }
+        : {}),
+    },
+  })
+
+  if (transitionedFail.count > 0) {
+    await prisma.couponUsage.deleteMany({
+      where: { foodOrderId: foodOrder.id },
+    }).catch(() => null)
+
+    await notifyPaymentFailed({
+      userId: foodOrder.customerId,
+      entityType: "FOOD_ORDER",
+      reference: foodOrder.orderNumber,
+      entityId: foodOrder.id,
+      amount: foodOrder.totalAmount,
+    })
+  }
+
+  return {
+    success: false,
+    paymentStatus: "FAILED",
+    status: "CANCELLED",
+  }
+}
+
+/**
+ * Applies a COMPLETED or FAILED payment transition for a HotelBooking idempotently.
+ */
+export async function reconcileHotelBookingPayment(
+  bookingId: string,
+  input: ReconcileGatewayPaymentInput
+) {
+  const booking = await prisma.hotelBooking.findUnique({
+    where: { id: bookingId },
+  })
+  if (!booking) return null
+
+  const { outcome, method, txnId, ftxnId, payerMsisdn } = input
+
+  if (outcome === "COMPLETED") {
+    const wasCancelled = booking.status === "CANCELLED"
+    const now = booking.paidAt || new Date()
+
+    const transitioned = await prisma.hotelBooking.updateMany({
+      where: { id: booking.id, paymentStatus: { not: "COMPLETED" } },
+      data: {
+        status: "CONFIRMED",
+        paymentStatus: "COMPLETED",
+        paymentMethod: method,
+        settlementStatus: "ESCROW_HELD",
+        ...(method === "AFRIMONEY"
+          ? {
+              afriTxnId: txnId || booking.afriTxnId,
+              afriFtxnId: ftxnId || booking.afriFtxnId,
+              afriMsisdn: payerMsisdn || booking.afriMsisdn,
+            }
+          : {}),
+        paidAt: now,
+      },
+    })
+
+    if (transitioned.count > 0) {
+      if (wasCancelled) {
+        await prisma.roomAvailability.updateMany({
+          where: {
+            roomId: booking.roomId,
+            date: { gte: booking.checkIn, lt: booking.checkOut },
+          },
+          data: { bookedCount: { increment: booking.numberOfRooms } },
+        }).catch(() => null)
+
+        if (booking.couponId) {
+          const existingUsage = await prisma.couponUsage.findFirst({
+            where: { hotelBookingId: booking.id },
+          }).catch(() => null)
+          if (!existingUsage) {
+            await prisma.couponUsage.create({
+              data: {
+                couponId: booking.couponId,
+                userId: booking.userId,
+                hotelBookingId: booking.id,
+              },
+            }).catch(() => null)
+          }
+        }
+      }
+
+      await creditHotelSellerForBooking(prisma, booking.id).catch((err) =>
+        console.error("Error crediting hotel seller:", err)
+      )
+      await notifyHotelBookingConfirmed(booking.id)
+    }
+
+    const updatedBooking =
+      (await prisma.hotelBooking.findUnique({
+        where: { id: booking.id },
+        include: {
+          hotel: {
+            include: { hotelSeller: true },
+          },
+        },
+      })) ?? booking
+
+    return {
+      success: true,
+      paymentStatus: "COMPLETED",
+      status: "CONFIRMED",
+      paidAt: updatedBooking.paidAt,
+      afriTxnId: txnId || updatedBooking.afriTxnId,
+      flotOrderId: updatedBooking.flotOrderId,
+      paymentMethod: method,
+      data: updatedBooking,
+    }
+  }
+
+  const transitionedFail = await prisma.hotelBooking.updateMany({
+    where: { id: booking.id, paymentStatus: "PENDING" },
+    data: {
+      status: "CANCELLED",
+      paymentStatus: "FAILED",
+      settlementStatus: "CANCELLED",
+      ...(method === "AFRIMONEY"
+        ? {
+            paymentMethod: method,
+            afriTxnId: txnId || booking.afriTxnId,
+            afriFtxnId: ftxnId || booking.afriFtxnId,
+            afriMsisdn: payerMsisdn || booking.afriMsisdn,
+          }
+        : {}),
+    },
+  })
+
+  if (transitionedFail.count > 0) {
+    await prisma.roomAvailability.updateMany({
+      where: {
+        roomId: booking.roomId,
+        date: { gte: booking.checkIn, lt: booking.checkOut },
+      },
+      data: { bookedCount: { decrement: booking.numberOfRooms } },
+    }).catch(() => null)
+
+    await prisma.couponUsage.deleteMany({
+      where: { hotelBookingId: booking.id },
+    }).catch(() => null)
+
+    await notifyPaymentFailed({
+      userId: booking.userId,
+      entityType: "HOTEL_BOOKING",
+      reference: booking.id,
+      entityId: booking.id,
+      amount: booking.totalPrice,
+    })
+  }
+
+  return {
+    success: false,
+    paymentStatus: "FAILED",
+    status: "CANCELLED",
+  }
+}
+
+async function queryAfriMoneyOutcome(afriFtxnId: string) {
+  const enqRes = await queryAfriMoneyTransaction(afriFtxnId)
+  return {
+    enqRes,
+    parsed: parseAfriMoneyEnquiryResponse(enqRes),
+  }
+}
+
+/**
+ * Shared customer Order verify-payment logic used by both Web and Mobile API routes.
+ */
+export async function verifyCustomerOrderPayment(
+  orderId: string,
+  customerId: string,
+  options: VerifyPaymentOptions = {}
+) {
+  const order = await prisma.order.findFirst({
+    where: { id: orderId, customerId },
+    select: {
+      id: true,
+      customerId: true,
+      status: true,
+      paymentStatus: true,
+      paymentMethod: true,
+      paidAt: true,
+      afriTxnId: true,
+      afriFtxnId: true,
+      flotOrderId: true,
+      flotInternalOrderId: true,
+    },
+  })
+
+  if (!order) return null
+
+  const sourceLabel = options.isMobile ? "Mobile Verify Payment Poll" : "Verify Payment Poll"
+
+  if (
+    order.paymentStatus === "COMPLETED" ||
+    (order.paymentStatus === "FAILED" && !options.allowRecheckFailed)
+  ) {
+    if (order.paymentStatus === "COMPLETED") {
+      await prisma.cartItem.deleteMany({
+        where: { userId: order.customerId },
+      }).catch(() => null)
+    }
+    return {
+      success: order.paymentStatus === "COMPLETED",
+      paymentStatus: order.paymentStatus,
+      status: order.status,
+      paidAt: order.paidAt,
+      afriTxnId: order.afriTxnId,
+      flotOrderId: order.flotOrderId,
+      paymentMethod: order.paymentMethod,
+    }
+  }
+
+  if (order.afriFtxnId) {
+    try {
+      const { parsed } = await queryAfriMoneyOutcome(order.afriFtxnId)
+      if (parsed.outcome === "COMPLETED") {
+        const res = await reconcileOrderPayment(order.id, {
+          outcome: "COMPLETED",
+          method: "AFRIMONEY",
+          txnId: parsed.txnId,
+          ftxnId: order.afriFtxnId,
+          payerMsisdn: parsed.payerMsisdn,
+          amount: parsed.amount,
+          sourceLabel,
+        })
+        if (res) return res
+      } else if (parsed.outcome === "FAILED" && order.paymentStatus === "PENDING") {
+        const res = await reconcileOrderPayment(order.id, {
+          outcome: "FAILED",
+          method: "AFRIMONEY",
+          txnId: parsed.txnId,
+          ftxnId: order.afriFtxnId,
+          payerMsisdn: parsed.payerMsisdn,
+          sourceLabel,
+        })
+        if (res) return res
+      }
+    } catch (queryErr) {
+      console.warn(`[${sourceLabel}] AfriMoney transaction query error:`, queryErr)
+    }
+  }
+
+  if (order.flotOrderId && order.flotInternalOrderId) {
+    try {
+      const attempt = await verifyFlotPaymentAttempt({
+        externalOrderId: order.flotOrderId,
+        internalOrderId: order.flotInternalOrderId,
+      })
+
+      if (attempt?.status === "completed") {
+        const res = await reconcileOrderPayment(order.id, {
+          outcome: "COMPLETED",
+          method: "FLOAT",
+          sourceLabel,
+        })
+        if (res) return res
+      } else if (attempt?.status === "failed") {
+        return {
+          success: false,
+          paymentStatus: "FAILED",
+          status: order.status,
+          message:
+            "Float card payment attempt was unsuccessful. You may retry or choose another payment method.",
+        }
+      }
+    } catch (flotQueryErr) {
+      console.warn(`[${sourceLabel}] Float attempt query error:`, flotQueryErr)
+    }
+  }
+
+  return {
+    success: false,
+    paymentStatus: order.paymentStatus,
+    status: order.status,
+    ...(options.isMobile ? { requiresVerification: true } : {}),
+  }
+}
+
+/**
+ * Shared customer FoodOrder verify-payment logic used by both Web and Mobile API routes.
+ */
+export async function verifyCustomerFoodOrderPayment(
+  foodOrderId: string,
+  customerId: string,
+  options: VerifyPaymentOptions = {}
+) {
+  const foodOrder = await prisma.foodOrder.findFirst({
+    where: { id: foodOrderId, customerId },
+    select: {
+      id: true,
+      status: true,
+      paymentStatus: true,
+      paymentMethod: true,
+      paidAt: true,
+      afriTxnId: true,
+      afriFtxnId: true,
+      flotOrderId: true,
+      flotInternalOrderId: true,
+    },
+  })
+
+  if (!foodOrder) return null
+
+  const sourceLabel = options.isMobile
+    ? "Mobile Food Verify Payment"
+    : "Food Verify Payment"
+
+  if (
+    foodOrder.paymentStatus === "COMPLETED" ||
+    (foodOrder.paymentStatus === "FAILED" && !options.allowRecheckFailed)
+  ) {
+    return {
+      success: foodOrder.paymentStatus === "COMPLETED",
+      paymentStatus: foodOrder.paymentStatus,
+      status: foodOrder.status,
+      paidAt: foodOrder.paidAt,
+      afriTxnId: foodOrder.afriTxnId,
+      flotOrderId: foodOrder.flotOrderId,
+      paymentMethod: foodOrder.paymentMethod,
+    }
+  }
+
+  if (foodOrder.afriFtxnId) {
+    try {
+      const { parsed } = await queryAfriMoneyOutcome(foodOrder.afriFtxnId)
+      if (parsed.outcome === "COMPLETED") {
+        const res = await reconcileFoodOrderPayment(foodOrder.id, {
+          outcome: "COMPLETED",
+          method: "AFRIMONEY",
+          txnId: parsed.txnId,
+          ftxnId: foodOrder.afriFtxnId,
+          payerMsisdn: parsed.payerMsisdn,
+          sourceLabel,
+        })
+        if (res) return res
+      } else if (parsed.outcome === "FAILED" && foodOrder.paymentStatus === "PENDING") {
+        const res = await reconcileFoodOrderPayment(foodOrder.id, {
+          outcome: "FAILED",
+          method: "AFRIMONEY",
+          txnId: parsed.txnId,
+          ftxnId: foodOrder.afriFtxnId,
+          payerMsisdn: parsed.payerMsisdn,
+          sourceLabel,
+        })
+        if (res) return res
+      }
+    } catch (queryErr) {
+      console.warn(`[${sourceLabel}] AfriMoney transaction query error:`, queryErr)
+    }
+  }
+
+  if (foodOrder.flotOrderId && foodOrder.flotInternalOrderId) {
+    try {
+      const attempt = await verifyFlotPaymentAttempt({
+        externalOrderId: foodOrder.flotOrderId,
+        internalOrderId: foodOrder.flotInternalOrderId,
+      })
+
+      if (attempt?.status === "completed") {
+        const res = await reconcileFoodOrderPayment(foodOrder.id, {
+          outcome: "COMPLETED",
+          method: "FLOAT",
+          sourceLabel,
+        })
+        if (res) return res
+      } else if (attempt?.status === "failed") {
+        return {
+          success: false,
+          paymentStatus: "FAILED",
+          status: foodOrder.status,
+          message:
+            "Float card payment attempt was unsuccessful. You may retry or choose another payment method.",
+        }
+      }
+    } catch (flotQueryErr) {
+      console.warn(`[${sourceLabel}] Float attempt query error:`, flotQueryErr)
+    }
+  }
+
+  return {
+    success: false,
+    paymentStatus: foodOrder.paymentStatus,
+    status: foodOrder.status,
+  }
+}
+
+/**
+ * Shared customer HotelBooking verify-payment logic used by both Web and Mobile API routes.
+ */
+export async function verifyCustomerHotelBookingPayment(
+  bookingId: string,
+  userId: string,
+  options: VerifyPaymentOptions = {}
+) {
+  const booking = await prisma.hotelBooking.findFirst({
+    where: { id: bookingId, userId },
+    include: {
+      hotel: {
+        include: { hotelSeller: true },
+      },
+    },
+  })
+
+  if (!booking) return null
+
+  const sourceLabel = options.isMobile
+    ? "Mobile Hotel Verify Payment"
+    : "Hotel Verify Payment"
+
+  if (
+    booking.paymentStatus === "COMPLETED" ||
+    (booking.paymentStatus === "FAILED" && !options.allowRecheckFailed)
+  ) {
+    return {
+      success: booking.paymentStatus === "COMPLETED",
+      paymentStatus: booking.paymentStatus,
+      status: booking.status,
+      paidAt: booking.paidAt,
+      afriTxnId: booking.afriTxnId,
+      flotOrderId: booking.flotOrderId,
+      paymentMethod: booking.paymentMethod,
+      data: booking,
+    }
+  }
+
+  if (booking.afriFtxnId) {
+    try {
+      const { parsed } = await queryAfriMoneyOutcome(booking.afriFtxnId)
+      if (parsed.outcome === "COMPLETED") {
+        const res = await reconcileHotelBookingPayment(booking.id, {
+          outcome: "COMPLETED",
+          method: "AFRIMONEY",
+          txnId: parsed.txnId,
+          ftxnId: booking.afriFtxnId,
+          payerMsisdn: parsed.payerMsisdn,
+          sourceLabel,
+        })
+        if (res) return res
+      } else if (parsed.outcome === "FAILED" && booking.paymentStatus === "PENDING") {
+        const res = await reconcileHotelBookingPayment(booking.id, {
+          outcome: "FAILED",
+          method: "AFRIMONEY",
+          txnId: parsed.txnId,
+          ftxnId: booking.afriFtxnId,
+          payerMsisdn: parsed.payerMsisdn,
+          sourceLabel,
+        })
+        if (res) return res
+      }
+    } catch (queryErr) {
+      console.warn(`[${sourceLabel}] AfriMoney transaction query error:`, queryErr)
+    }
+  }
+
+  if (booking.flotOrderId && booking.flotInternalOrderId) {
+    try {
+      const attempt = await verifyFlotPaymentAttempt({
+        externalOrderId: booking.flotOrderId,
+        internalOrderId: booking.flotInternalOrderId,
+      })
+
+      if (attempt?.status === "completed") {
+        const res = await reconcileHotelBookingPayment(booking.id, {
+          outcome: "COMPLETED",
+          method: "FLOAT",
+          sourceLabel,
+        })
+        if (res) return res
+      } else if (attempt?.status === "failed") {
+        return {
+          success: false,
+          paymentStatus: "FAILED",
+          status: booking.status,
+          flotOrderId: booking.flotOrderId,
+          paymentMethod: "FLOAT",
+          message:
+            "Float card payment attempt was unsuccessful. You may retry or choose another payment method.",
+        }
+      }
+    } catch (flotQueryErr) {
+      console.warn(`[${sourceLabel}] Float attempt query error:`, flotQueryErr)
+    }
+  }
+
+  return {
+    success: false,
+    paymentStatus: booking.paymentStatus,
+    status: booking.status,
+  }
+}

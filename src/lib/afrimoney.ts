@@ -550,3 +550,242 @@ export async function queryAfriMoneyTransaction(
 
   return res.json()
 }
+
+export const AFRIMONEY_POLLING_CONFIG = {
+  timeoutSeconds: 300,
+  intervalMs: 3000,
+  maxAttempts: 100,
+} as const
+
+export type AfriMoneyOutcome = "COMPLETED" | "FAILED" | "PENDING"
+
+export interface AfriMoneyParsedStatus {
+  outcome: AfriMoneyOutcome
+  rawStatus: string
+  txnId: string | null
+  ftxnId: string | null
+  payerMsisdn: string | null
+  amount: number | null
+}
+
+function firstNonEmptyString(...values: unknown[]): string | null {
+  for (const val of values) {
+    if (val === null || val === undefined) continue
+    const str = String(val).trim()
+    if (str) return str
+  }
+  return null
+}
+
+function parseFiniteAmount(...values: unknown[]): number | null {
+  for (const val of values) {
+    if (val === null || val === undefined || val === "") continue
+    const num = Number(val)
+    if (Number.isFinite(num)) return num
+  }
+  return null
+}
+
+/**
+ * Normalizes an AfriMoney / Mobiquity status string to COMPLETED | FAILED | PENDING.
+ * On enquiry (FTXNENQ) responses, `TXNSTATUS: "200"` only means the query API call itself
+ * succeeded, so numeric "200" is only treated as COMPLETED when explicitly enabled for callbacks.
+ */
+export function parseAfriMoneyStatusString(
+  rawStatus: string | null | undefined,
+  allowNumeric200AsSuccess = false
+): AfriMoneyOutcome {
+  const normalized = (rawStatus || "").toString().trim().toUpperCase()
+  if (!normalized) return "PENDING"
+
+  if (
+    normalized === "TS" ||
+    normalized === "SUCCESS" ||
+    normalized === "SUCCEEDED" ||
+    normalized === "COMPLETED" ||
+    (allowNumeric200AsSuccess && normalized === "200")
+  ) {
+    return "COMPLETED"
+  }
+
+  if (
+    normalized === "TF" ||
+    normalized.includes("FAIL") ||
+    normalized.includes("CANCEL") ||
+    normalized.includes("TIMEOUT") ||
+    normalized.includes("REJECT") ||
+    normalized.includes("EXPIRED") ||
+    normalized.includes("DECLIN")
+  ) {
+    return "FAILED"
+  }
+
+  // TI, TIP, TPI, TA, PAUSED, PENDING, IN PROGRESS, etc. stay pending
+  return "PENDING"
+}
+
+/**
+ * Parses AfriMoney / Mobiquity UserInfoJ FTXNENQ / TRANSREQ responses.
+ * Push USSD v1.0 returns `COMMAND.STATUSCODE: "TS" | "TF" | "TI"`, `COMMAND.STATUSVALUE`,
+ * `COMMAND.TRANSID` ("MP..."), while `COMMAND.TXNSTATUS: "200"` is only API HTTP status.
+ * Mobiquity TRANSRESP returns `COMMAND.REFTXNSTATE` / `COMMAND.REFTXNSTATUS` / `COMMAND.REFERENCEID`.
+ */
+export function parseAfriMoneyEnquiryResponse(enqRes: any): AfriMoneyParsedStatus {
+  const cmd = enqRes?.COMMAND ?? enqRes?.command ?? enqRes?.data ?? enqRes ?? {}
+
+  const specificStatus = firstNonEmptyString(
+    cmd?.STATUSCODE,
+    cmd?.statusCode,
+    cmd?.REFTXNSTATE,
+    cmd?.reftxnstate,
+    cmd?.STATUSVALUE,
+    cmd?.statusValue,
+    cmd?.REFTXNSTATUS,
+    cmd?.reftxnstatus,
+    enqRes?.txn_status,
+    cmd?.txn_status,
+    cmd?.txnStatus,
+    cmd?.transactionStatus,
+    cmd?.status
+  )
+
+  let rawStatus = specificStatus || ""
+  let outcome = parseAfriMoneyStatusString(specificStatus, false)
+
+  if (!specificStatus && cmd?.TXNSTATUS) {
+    const txnStatusFallback = String(cmd.TXNSTATUS).trim()
+    const fallbackOutcome = parseAfriMoneyStatusString(txnStatusFallback, false)
+    rawStatus = txnStatusFallback
+    if (fallbackOutcome !== "PENDING") {
+      outcome = fallbackOutcome
+    }
+  }
+
+  // Prefer TRANSID / REFERENCEID / MMTransactionID over enquiry TXNID ("FE...")
+  const cmdTxnId = firstNonEmptyString(cmd?.TXNID, cmd?.txnID, cmd?.txnId)
+  const txnId = firstNonEmptyString(
+    cmd?.TRANSID,
+    cmd?.transId,
+    cmd?.REFERENCEID,
+    cmd?.referenceId,
+    cmd?.transactionReference,
+    cmd?.MMTransactionID,
+    enqRes?.transaction_id,
+    cmd?.transaction_id,
+    cmd?.transactionId,
+    cmdTxnId && !cmdTxnId.toUpperCase().startsWith("FE") ? cmdTxnId : null
+  )
+
+  const ftxnId = firstNonEmptyString(
+    cmd?.FTXNID,
+    cmd?.ftxn_id,
+    cmd?.ftxnId,
+    enqRes?.ftxn_id,
+    enqRes?.ftxnId,
+    cmd?.externalReferenceId,
+    cmd?.external_reference_id
+  )
+
+  const payerMsisdn = firstNonEmptyString(
+    cmd?.FROM,
+    cmd?.payer_msisdn,
+    cmd?.SenderMSISDN,
+    cmd?.senderMSISDN,
+    enqRes?.payer_msisdn
+  )
+
+  const amount = parseFiniteAmount(cmd?.TXNAMT, cmd?.amount, cmd?.Amount, enqRes?.amount)
+
+  return { outcome, rawStatus, txnId, ftxnId, payerMsisdn, amount }
+}
+
+/**
+ * Parses both AfriMoney Push USSD callbacks (`ftxn_id`, `txn_status`, `transaction_id`)
+ * and Mobiquity v4.0 callbacks (`MMTransactionID`, `txnStatus`, `Amount`, `SenderMSISDN`).
+ */
+export function parseAfriMoneyCallbackPayload(body: any): AfriMoneyParsedStatus {
+  const cmd = body?.COMMAND ?? body?.command ?? {}
+  const data = body?.data ?? {}
+
+  const ftxnId = firstNonEmptyString(
+    body?.ftxn_id,
+    body?.ftxnId,
+    body?.FTXNID,
+    body?.external_reference_id,
+    body?.externalReferenceId,
+    body?.reference_id,
+    body?.originalTransactionReference,
+    data?.ftxn_id,
+    data?.ftxnId,
+    data?.external_reference_id,
+    cmd?.FTXNID
+  )
+
+  const transactionId = firstNonEmptyString(
+    body?.transaction_id,
+    body?.MMTransactionID,
+    body?.TRANSID,
+    body?.REFERENCEID,
+    body?.transactionReference,
+    body?.txnID,
+    body?.TXNID,
+    body?.transactionId,
+    data?.transaction_id,
+    data?.txnID,
+    cmd?.TRANSID,
+    cmd?.REFERENCEID,
+    cmd?.TXNID
+  )
+
+  const specificStatus = firstNonEmptyString(
+    body?.STATUSCODE,
+    body?.REFTXNSTATE,
+    body?.STATUSVALUE,
+    body?.REFTXNSTATUS,
+    body?.txn_status,
+    body?.txnStatus,
+    body?.transactionStatus,
+    body?.status,
+    data?.STATUSCODE,
+    data?.txn_status,
+    data?.txnStatus,
+    data?.status,
+    cmd?.STATUSCODE,
+    cmd?.REFTXNSTATE,
+    cmd?.STATUSVALUE,
+    cmd?.txn_status,
+    cmd?.txnStatus
+  )
+
+  const rawStatus =
+    specificStatus ||
+    firstNonEmptyString(body?.TXNSTATUS, cmd?.TXNSTATUS) ||
+    ""
+
+  const outcome = parseAfriMoneyStatusString(rawStatus, true)
+  const payerMsisdn = firstNonEmptyString(
+    body?.payer_msisdn,
+    body?.SenderMSISDN,
+    body?.senderMSISDN,
+    body?.senderMobileNumber,
+    body?.msisdn,
+    data?.payer_msisdn,
+    cmd?.FROM
+  )
+  const amount = parseFiniteAmount(
+    body?.amount,
+    body?.Amount,
+    body?.TXNAMT,
+    data?.amount,
+    cmd?.TXNAMT
+  )
+
+  return {
+    outcome,
+    rawStatus,
+    txnId: transactionId,
+    ftxnId,
+    payerMsisdn,
+    amount,
+  }
+}

@@ -5,7 +5,8 @@ import { notifyFoodOrderConfirmed } from "@/lib/notifications"
 import { validateCoupon } from "@/lib/coupons"
 import { isSellerSubscriptionActive } from "@/lib/subscriptions"
 import { PlanType } from "@prisma/client"
-import { initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
+import { AFRIMONEY_POLLING_CONFIG, initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
+import { reconcileFoodOrderPayment } from "@/lib/afrimoney-reconcile"
 import { createFlotPaymentLink, normalizeFlotPaymentType } from "@/lib/flot"
 
 export async function GET(request: NextRequest) {
@@ -140,7 +141,7 @@ export async function POST(request: NextRequest) {
     const flotPaymentType = normalizeFlotPaymentType(rawFlotPaymentType ?? rawPaymentType, "card")
     const payerPhone = typeof payerMsisdn === "string" ? payerMsisdn.trim() : ""
 
-    if (requestedPaymentMethod === "AFRIMONEY" && !payerPhone) {
+    if (requestedPaymentMethod === "AFRIMONEY" && !payerPhone && !(couponCode && String(couponCode).trim())) {
       return NextResponse.json({ success: false, error: "AfriMoney phone number (payerMsisdn) is required for AfriMoney payment" }, { status: 400 })
     }
 
@@ -219,6 +220,10 @@ export async function POST(request: NextRequest) {
 
       const finalAmount = Math.max(0, subtotalAmount - couponDiscount)
 
+      if (requestedPaymentMethod === "AFRIMONEY" && finalAmount > 0 && !payerPhone) {
+        throw new Error("AfriMoney phone number (payerMsisdn) is required for AfriMoney payment")
+      }
+
       const now = new Date()
       const dateStr = now.toISOString().slice(0, 10).replace(/-/g, "")
       const randomStr = Math.floor(1000 + Math.random() * 9000).toString()
@@ -282,7 +287,13 @@ export async function POST(request: NextRequest) {
     let flotCode: string | null = null
     let flotOrderId: string | null = null
 
-    if (requestedPaymentMethod === "AFRIMONEY") {
+    if (requestedPaymentMethod === "AFRIMONEY" && result.totalAmount <= 0) {
+      await reconcileFoodOrderPayment(result.id, {
+        outcome: "COMPLETED",
+        method: "AFRIMONEY",
+        sourceLabel: "100% Coupon Food Checkout",
+      })
+    } else if (requestedPaymentMethod === "AFRIMONEY") {
       const externalRef = `FOOD_${result.id}`
       try {
         const pushResult = await initiateAfriMoneyPushUssd({
@@ -370,6 +381,13 @@ export async function POST(request: NextRequest) {
       data: result,
       paymentMethod: requestedPaymentMethod,
       ussdPromptSent,
+      requiresPaymentVerification: ussdPromptSent,
+      ...(ussdPromptSent
+        ? {
+            pollingTimeoutSeconds: AFRIMONEY_POLLING_CONFIG.timeoutSeconds,
+            pollingIntervalMs: AFRIMONEY_POLLING_CONFIG.intervalMs,
+          }
+        : {}),
       afriTxnId,
       flotPaymentLink,
       flotCode,

@@ -1,5 +1,6 @@
 ================================================================================
 📱 MOBILE API DOCUMENTATION: AI PRODUCT DIMENSIONS ESTIMATION
+   (Updated December 2026 — Auth, Rate Limit, 5MB Cap & Fallback Notes)
 ================================================================================
 
 1. ENDPOINT OVERVIEW
@@ -12,6 +13,15 @@ GET Endpoint:      GET  /mobileapi/product-seller/ai-dimensions?productName=...&
 Description: Estimates product weight, height, width, and depth using AI Vision
 or Category Heuristics for mobile sellers creating or editing products.
 
+Authentication & Rate Limiting (Dec 2026 Update):
+  - Header `Authorization: Bearer <SELLER_JWT>` is optional (backward-compatible)
+    but STRONGLY RECOMMENDED for mobile apps:
+      * With Bearer JWT: 40 requests / minute per IP (verified via verifyMobileAuth;
+        invalid/expired tokens return HTTP 401, missing seller returns HTTP 404).
+      * Without Authorization header: 12 requests / minute per IP.
+      * Exceeding limit returns HTTP 429 Too Many Requests.
+  - Recommended client HTTP timeout: 25-30 seconds (server Gemini AI pipeline has
+    an 18s total AI timeout budget + up to 5s image URL fetch timeout).
 
 2. REQUEST CONTENT TYPES & PARAMETERS
 -------------------------------------
@@ -22,10 +32,19 @@ Supported Content-Types:
 
 Parameters (Provide at least ONE input parameter):
   - image / file / photo (File): Binary image file from camera/gallery
+      * Max upload size: 5 MB (5 * 1024 * 1024 bytes).
+      * Files > 5 MB return HTTP 400: { "success": false, "error": "Image file must be 5MB or less" }.
   - imageUrl / image_url / url (String): Direct HTTP/HTTPS link to product image
-  - imageBase64 / image_base64 / base64 (String): Base64 encoded image string
+      * Must be a public http:// or https:// URL (localhost/private IPs & private redirects
+        are blocked server-side; max 3 redirects, 5s timeout, max 5 MB download).
+      * If URL fetch fails or > 5 MB, server still estimates via product title / heuristics.
+  - imageBase64 / image_base64 / base64 (String): Base64 encoded image string or Data URL
+      * Supports raw base64 or `data:image/<type>;base64,...` (MIME auto-detected from prefix).
+      * Max decoded size: 5 MB.
   - productName / product_name / title / name (String): Product title (e.g., "Gaming Chair")
   - variantName / variant_name / variant (String): Product variant (e.g., "XL Black")
+  - Note on GET requests: Accepts URL/query params (`imageUrl`, `imageBase64`,
+    `productName`, `variantName`); does not accept multipart files.
 
 
 3. RESPONSE FORMAT (JSON)
@@ -46,14 +65,38 @@ HTTP Status: 200 OK
   }
 }
 
+Fallback / AI Unavailable Response (still HTTP 200 OK):
+{
+  "success": true,
+  "warning": "AI models unavailable, using smart heuristics fallback",
+  "dimensions": {
+    "weight": 1.5,
+    "height": 20.0,
+    "width": 20.0,
+    "depth": 15.0
+  },
+  "unit": {
+    "weight": "kg",
+    "dimensions": "cm"
+  }
+}
+
 Field Descriptions:
-  - success: true when estimation succeeds
+  - success: true when estimation succeeds (including smart heuristics fallback)
+  - warning (optional string): Present only when AI models were unavailable/timed out
+    and category heuristics fallback dimensions were returned instead. Apps can auto-fill
+    `dimensions` either way and optionally show a subtle "Estimated — please verify" hint.
   - dimensions.weight: Estimated weight in kilograms (kg)
   - dimensions.height: Estimated height in centimeters (cm)
   - dimensions.width: Estimated width in centimeters (cm)
   - dimensions.depth: Estimated depth/length in centimeters (cm)
   - unit.weight: "kg"
   - unit.dimensions: "cm"
+
+Error Responses:
+  - 400 Bad Request: No input provided, or uploaded image file > 5 MB.
+  - 401 Unauthorized: Invalid/expired Bearer token (when Authorization header is sent).
+  - 429 Too Many Requests: Rate limit exceeded (40/min authenticated, 12/min anonymous).
 
 
 4. CODE EXAMPLES FOR MOBILE DEVELOPERS
@@ -69,10 +112,14 @@ Future<Map<String, dynamic>?> getAiDimensions({
   File? imageFile,
   String? productName,
   String? imageUrl,
+  String? bearerToken, // Recommended: raises limit from 12/min to 40/min
 }) async {
   final uri = Uri.parse('https://your-domain.com/mobileapi/product-seller/ai-dimensions');
   final request = http.MultipartRequest('POST', uri);
 
+  if (bearerToken != null && bearerToken.isNotEmpty) {
+    request.headers['Authorization'] = 'Bearer $bearerToken';
+  }
   if (productName != null && productName.isNotEmpty) {
     request.fields['productName'] = productName;
   }
@@ -80,10 +127,11 @@ Future<Map<String, dynamic>?> getAiDimensions({
     request.fields['imageUrl'] = imageUrl;
   }
   if (imageFile != null) {
+    // Keep imageFile <= 5 MB (larger files return HTTP 400)
     request.files.add(await http.MultipartFile.fromPath('image', imageFile.path));
   }
 
-  final streamedResponse = await request.send();
+  final streamedResponse = await request.send().timeout(const Duration(seconds: 25));
   final response = await http.Response.fromStream(streamedResponse);
 
   if (response.statusCode == 200) {
@@ -98,6 +146,7 @@ B) KOTLIN / ANDROID (Retrofit / OkHttp)
 @Multipart
 @POST("mobileapi/product-seller/ai-dimensions")
 suspend fun getAiDimensions(
+    @Header("Authorization") authorization: String?, // Recommended: "Bearer <SELLER_JWT>" (40/min limit)
     @Part image: MultipartBody.Part?,
     @Part("productName") productName: RequestBody?,
     @Part("imageUrl") imageUrl: RequestBody?
@@ -106,7 +155,8 @@ suspend fun getAiDimensions(
 data class AiDimensionResponse(
     val success: Boolean,
     val dimensions: DimensionsData,
-    val unit: UnitData
+    val unit: UnitData,
+    val warning: String? = null // Present if heuristics fallback was used
 )
 
 data class DimensionsData(
@@ -124,10 +174,13 @@ data class UnitData(
 
 C) SWIFT / IOS (URLSession)
 ---------------------------
-func fetchAiDimensions(image: UIImage?, productName: String?, completion: @escaping ([String: Any]?) -> Void) {
+func fetchAiDimensions(image: UIImage?, productName: String?, bearerToken: String? = nil, completion: @escaping ([String: Any]?) -> Void) {
     guard let url = URL(string: "https://your-domain.com/mobileapi/product-seller/ai-dimensions") else { return }
-    var request = URLRequest(url: url)
+    var request = URLRequest(url: url, timeoutInterval: 25)
     request.httpMethod = "POST"
+    if let bearerToken = bearerToken, !bearerToken.isEmpty {
+        request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization") // Recommended: 40/min limit
+    }
     
     let boundary = "Boundary-\(UUID().uuidString)"
     request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
@@ -156,10 +209,11 @@ func fetchAiDimensions(image: UIImage?, productName: String?, completion: @escap
 
 D) REACT NATIVE / JAVASCRIPT
 ----------------------------
-async function getAiDimensions(imageUri, productName) {
+async function getAiDimensions(imageUri, productName, bearerToken) {
   const formData = new FormData();
   if (productName) formData.append('productName', productName);
   if (imageUri) {
+    // Ensure selected image is <= 5 MB
     formData.append('image', {
       uri: imageUri,
       type: 'image/jpeg',
@@ -167,11 +221,22 @@ async function getAiDimensions(imageUri, productName) {
     });
   }
 
-  const response = await fetch('https://your-domain.com/mobileapi/product-seller/ai-dimensions', {
-    method: 'POST',
-    body: formData,
-    headers: { 'Content-Type': 'multipart/form-data' },
-  });
+  const headers = {};
+  if (bearerToken) {
+    headers['Authorization'] = `Bearer ${bearerToken}`; // Recommended: 40/min limit
+  }
 
-  return await response.json();
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 25000);
+  try {
+    const response = await fetch('https://your-domain.com/mobileapi/product-seller/ai-dimensions', {
+      method: 'POST',
+      body: formData,
+      headers,
+      signal: controller.signal,
+    });
+    return await response.json();
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }

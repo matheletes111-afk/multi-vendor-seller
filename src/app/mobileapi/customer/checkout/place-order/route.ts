@@ -9,7 +9,8 @@ import { notifyProductServiceOrderConfirmed } from "@/lib/notifications"
 import { validateCoupon } from "@/lib/coupons"
 import { calculateShippingBreakup, getRegionDeliveryChargeDetails } from "@/lib/shipping-calculator"
 import { resolveCheckoutRegionForAddress } from "@/lib/ai-region-matcher"
-import { initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
+import { AFRIMONEY_POLLING_CONFIG, initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
+import { reconcileOrderPayment } from "@/lib/afrimoney-reconcile"
 import { createFlotPaymentLink, normalizeFlotPaymentType } from "@/lib/flot"
 import { resolveCheckoutOrderCoords } from "@/lib/order-location"
 
@@ -88,7 +89,7 @@ export async function POST(request: NextRequest) {
   const flotPaymentType = normalizeFlotPaymentType(payload.flotPaymentType ?? payload.paymentType, "card")
   const payerMsisdn = typeof payload.payerMsisdn === "string" ? payload.payerMsisdn.trim() : ""
 
-  if (requestedPaymentMethod === "AFRIMONEY" && !payerMsisdn) {
+  if (requestedPaymentMethod === "AFRIMONEY" && !payerMsisdn && !couponCode) {
     return NextResponse.json({ success: false, error: "AfriMoney phone number (payerMsisdn) is required for AfriMoney payment" }, { status: 400 })
   }
   if (!addressId) {
@@ -305,6 +306,13 @@ export async function POST(request: NextRequest) {
 
   const totalAmount = Math.max(0, subtotal + tax + shipping - couponDiscount)
 
+  if (requestedPaymentMethod === "AFRIMONEY" && totalAmount > 0 && !payerMsisdn) {
+    return NextResponse.json(
+      { success: false, error: "AfriMoney phone number (payerMsisdn) is required for AfriMoney payment" },
+      { status: 400 }
+    )
+  }
+
   const sellerIds = Array.from(new Set(normalizedItems.map((r) => r.sellerId).filter(Boolean))) as string[]
   const sellerRecords = await prisma.seller.findMany({
     where: { id: { in: sellerIds } },
@@ -437,7 +445,13 @@ export async function POST(request: NextRequest) {
   let flotCode: string | null = null
   let flotOrderId: string | null = null
 
-  if (requestedPaymentMethod === "AFRIMONEY") {
+  if (requestedPaymentMethod === "AFRIMONEY" && totalAmount <= 0) {
+    await reconcileOrderPayment(order.id, {
+      outcome: "COMPLETED",
+      method: "AFRIMONEY",
+      sourceLabel: "Mobile 100% Coupon Checkout",
+    })
+  } else if (requestedPaymentMethod === "AFRIMONEY") {
     const externalRef = `ORD_${order.id}`
     try {
       const pushResult = await initiateAfriMoneyPushUssd({
@@ -597,6 +611,13 @@ export async function POST(request: NextRequest) {
     ...response,
     paymentMethod: requestedPaymentMethod,
     ussdPromptSent,
+    requiresPaymentVerification: ussdPromptSent,
+    ...(ussdPromptSent
+      ? {
+          pollingTimeoutSeconds: AFRIMONEY_POLLING_CONFIG.timeoutSeconds,
+          pollingIntervalMs: AFRIMONEY_POLLING_CONFIG.intervalMs,
+        }
+      : {}),
     afriTxnId,
     flotPaymentLink,
     flotCode,

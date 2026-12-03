@@ -24,6 +24,12 @@ import {
   useAfriMoneyPhone,
   validateAfriMoneyPhone,
 } from "@/components/payments/afrimoney-phone-field"
+import {
+  AFRIMONEY_POLL_INTERVAL_MS,
+  AFRIMONEY_POLL_MAX_ATTEMPTS,
+  AFRIMONEY_POLL_TIMEOUT_SECONDS,
+  formatPollingCountdown,
+} from "@/components/payments/afrimoney-polling"
 
 type Address = {
   id: string
@@ -140,7 +146,8 @@ function CheckoutContent() {
     orderNumber: string
     message: string
   } | null>(null)
-  const [afriPollingCountdown, setAfriPollingCountdown] = useState(60)
+  const [afriPollingCountdown, setAfriPollingCountdown] = useState(AFRIMONEY_POLL_TIMEOUT_SECONDS)
+  const [afriChecking, setAfriChecking] = useState(false)
   const pollIntervalRef = useRef<NodeJS.Timeout | null>(null)
 
   const [floatSubType, setFloatSubType] = useState<FloatSubType>("card")
@@ -193,7 +200,7 @@ function CheckoutContent() {
     if (!targetId) return
     setFloatChecking(true)
     try {
-      const verifyRes = await fetch(`/api/customer/foods/orders/${encodeURIComponent(targetId)}/verify-payment`)
+      const verifyRes = await fetch(`/api/customer/foods/orders/${encodeURIComponent(targetId)}/verify-payment?recheck=true`)
       const verifyData = await verifyRes.json()
       if (verifyData.success || verifyData.paymentStatus === "COMPLETED") {
         if (floatPollIntervalRef.current) {
@@ -212,22 +219,64 @@ function CheckoutContent() {
     }
   }
 
-  const handleCancelAfriMoney = async (orderIdToCancel?: string) => {
+  const handleCancelAfriMoney = async (orderIdToCancel?: string): Promise<boolean> => {
     if (pollIntervalRef.current) {
       clearInterval(pollIntervalRef.current)
       pollIntervalRef.current = null
     }
-    setWaitingForAfriMoney(false)
-    setSubmittingOrder(false)
     const targetId = orderIdToCancel || afriPromptInfo?.orderId
     if (targetId) {
       try {
-        await fetch(`/api/customer/foods/orders/${encodeURIComponent(targetId)}/cancel-pending`, {
+        const cancelRes = await fetch(`/api/customer/foods/orders/${encodeURIComponent(targetId)}/cancel-pending`, {
           method: "POST",
         })
+        const cancelData = await cancelRes.json().catch(() => null)
+        // Guard against race where webhook/callback completed payment just before cancel/timeout ran
+        if (cancelData?.paymentStatus === "COMPLETED" || cancelData?.status === "CONFIRMED") {
+          if (!isSingleItem) {
+            localStorage.removeItem("meeem-food-cart")
+          }
+          router.push("/customer/food-orders")
+          return true
+        }
       } catch (err) {
         console.warn("Error cancelling pending food order:", err)
       }
+    }
+    setWaitingForAfriMoney(false)
+    setSubmittingOrder(false)
+    return false
+  }
+
+  const handleCheckAfriStatus = async (orderId?: string) => {
+    const targetId = orderId || afriPromptInfo?.orderId
+    if (!targetId) return
+    setAfriChecking(true)
+    try {
+      const verifyRes = await fetch(`/api/customer/foods/orders/${encodeURIComponent(targetId)}/verify-payment?recheck=true`)
+      const verifyData = await verifyRes.json()
+      if (verifyData.success || verifyData.paymentStatus === "COMPLETED") {
+        if (pollIntervalRef.current) {
+          clearInterval(pollIntervalRef.current)
+          pollIntervalRef.current = null
+        }
+        if (!isSingleItem) {
+          localStorage.removeItem("meeem-food-cart")
+        }
+        router.push("/customer/food-orders")
+      } else if (verifyData.paymentStatus === "FAILED") {
+        if (pollIntervalRef.current) {
+          clearInterval(pollIntervalRef.current)
+          pollIntervalRef.current = null
+        }
+        setWaitingForAfriMoney(false)
+        setSubmittingOrder(false)
+        setErrorMessage("AfriMoney payment was declined or failed. Please check your balance or try Cash on Delivery.")
+      }
+    } catch (err) {
+      console.warn("Food order AfriMoney status check error:", err)
+    } finally {
+      setAfriChecking(false)
     }
   }
 
@@ -466,15 +515,17 @@ function CheckoutContent() {
             orderNumber: orderData.data.orderNumber,
             message: orderData.message || "A USSD payment prompt has been sent to your phone. Please check your screen and enter your PIN.",
           })
-          setAfriPollingCountdown(60)
+          setAfriPollingCountdown(AFRIMONEY_POLL_TIMEOUT_SECONDS)
 
           const orderId = orderData.data.id
           let attempts = 0
-          const maxAttempts = 24 // 24 * 2.5s = 60s
+          const maxAttempts = AFRIMONEY_POLL_MAX_ATTEMPTS // 100 * 3s = 300s (5 minutes)
           if (pollIntervalRef.current) clearInterval(pollIntervalRef.current)
           pollIntervalRef.current = setInterval(async () => {
             attempts++
-            setAfriPollingCountdown((prev) => Math.max(0, prev - 2.5))
+            setAfriPollingCountdown((prev) =>
+              Math.max(0, prev - AFRIMONEY_POLL_INTERVAL_MS / 1000)
+            )
             try {
               const verifyRes = await fetch(`/api/customer/foods/orders/${encodeURIComponent(orderId)}/verify-payment`)
               const verifyData = await verifyRes.json()
@@ -507,10 +558,12 @@ function CheckoutContent() {
                 clearInterval(pollIntervalRef.current)
                 pollIntervalRef.current = null
               }
-              handleCancelAfriMoney(orderId)
-              setErrorMessage("AfriMoney payment prompt timed out. Please try again or choose Cash on Delivery.")
+              const alreadyCompleted = await handleCancelAfriMoney(orderId)
+              if (!alreadyCompleted) {
+                setErrorMessage("AfriMoney payment prompt timed out after 5 minutes. Please try again or choose Cash on Delivery.")
+              }
             }
-          }, 2500)
+          }, AFRIMONEY_POLL_INTERVAL_MS)
           return
         }
 
@@ -1229,18 +1282,31 @@ function CheckoutContent() {
 
             <div className="text-xs font-bold text-slate-400 flex items-center justify-center gap-1.5">
               <span>Time remaining:</span>
-              <span className="font-mono text-amber-600 text-sm font-black">{Math.ceil(afriPollingCountdown)}s</span>
+              <span className="font-mono text-amber-600 text-sm font-black">{formatPollingCountdown(afriPollingCountdown)}</span>
             </div>
 
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => handleCancelAfriMoney()}
-              className="w-full rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100"
-            >
-              Cancel / Choose Another Method
-            </Button>
+            <div className="space-y-2 pt-1">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={afriChecking}
+                onClick={() => handleCheckAfriStatus()}
+                className="w-full h-10 rounded-xl text-xs font-bold text-amber-700 border-amber-200 hover:bg-amber-50 flex items-center justify-center gap-2"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${afriChecking ? "animate-spin" : ""}`} />
+                {afriChecking ? "Checking Status…" : "I Have Paid / Check Status"}
+              </Button>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => handleCancelAfriMoney()}
+                className="w-full rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100"
+              >
+                Cancel / Choose Another Method
+              </Button>
+            </div>
           </div>
         </div>
       )}

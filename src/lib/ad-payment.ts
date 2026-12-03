@@ -6,7 +6,12 @@ import {
   type FlotPaymentType,
 } from "@/lib/flot"
 import { validateSellerCoupon, recordSellerCouponUsage } from "@/lib/coupons"
-import { initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
+import {
+  AFRIMONEY_POLLING_CONFIG,
+  initiateAfriMoneyPushUssd,
+  parseAfriMoneyEnquiryResponse,
+  queryAfriMoneyTransaction,
+} from "@/lib/afrimoney"
 import { notifySellerAdEvent } from "@/lib/notifications"
 
 export interface InitiateAdPaymentParams {
@@ -158,10 +163,14 @@ export async function initiateAdPayment(
 }
 
 /**
- * Reconcile / Verify payment status with Float gateway.
+ * Reconcile / Verify payment status with Float or AfriMoney gateway.
  * Idempotently updates the database when status changes.
  */
-export async function reconcileAdPayment(identifier: { adId?: string; orderId?: string }) {
+export async function reconcileAdPayment(identifier: {
+  adId?: string
+  orderId?: string
+  allowRecheckFailed?: boolean
+}) {
   const where = identifier.adId
     ? { id: identifier.adId }
     : identifier.orderId
@@ -186,6 +195,65 @@ export async function reconcileAdPayment(identifier: { adId?: string; orderId?: 
       success: true,
       status: "COMPLETED",
       ad,
+    }
+  }
+
+  // Reconcile AfriMoney Push USSD via live FTXNENQ when pending (or manual recheck)
+  const canQueryAfriMoney =
+    (ad.paymentMethod === "AFRIMONEY" || Boolean(ad.afriFtxnId)) &&
+    (ad.paymentStatus === "PENDING" ||
+      (ad.paymentStatus === "FAILED" && Boolean(identifier.allowRecheckFailed)))
+
+  if (canQueryAfriMoney) {
+    const ftxnRef = ad.afriFtxnId || `AD_${ad.id}`
+    try {
+      const enqRes = await queryAfriMoneyTransaction(ftxnRef)
+      const parsed = parseAfriMoneyEnquiryResponse(enqRes)
+
+      if (parsed.outcome === "COMPLETED") {
+        const transitioned = await prisma.sellerAd.updateMany({
+          where: { id: ad.id, paymentStatus: { not: "COMPLETED" } },
+          data: {
+            paymentStatus: "COMPLETED",
+            paymentMethod: "AFRIMONEY",
+            paidAt: ad.paidAt || new Date(),
+            afriTxnId: parsed.txnId || ad.afriTxnId,
+            afriFtxnId: ftxnRef,
+            afriMsisdn: parsed.payerMsisdn || ad.afriMsisdn,
+          },
+        })
+        const updated = await prisma.sellerAd.findUnique({ where: { id: ad.id } })
+        if (transitioned.count > 0) {
+          await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_COMPLETED" })
+        }
+        return {
+          success: true,
+          status: "COMPLETED",
+          ad: updated ?? ad,
+        }
+      }
+
+      if (parsed.outcome === "FAILED" && ad.paymentStatus === "PENDING") {
+        const transitionedFail = await prisma.sellerAd.updateMany({
+          where: { id: ad.id, paymentStatus: "PENDING" },
+          data: {
+            paymentStatus: "FAILED",
+            afriTxnId: parsed.txnId || ad.afriTxnId,
+            afriFtxnId: ftxnRef,
+          },
+        })
+        const updated = await prisma.sellerAd.findUnique({ where: { id: ad.id } })
+        if (transitionedFail.count > 0) {
+          await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_FAILED" })
+        }
+        return {
+          success: true,
+          status: "FAILED",
+          ad: updated ?? ad,
+        }
+      }
+    } catch (afriErr) {
+      console.warn("[AdPayment] AfriMoney FTXNENQ error:", afriErr)
     }
   }
 
@@ -313,8 +381,11 @@ export interface InitiateAfriMoneyAdPaymentParams {
 export interface InitiateAfriMoneyAdPaymentResult {
   success: boolean
   txnId?: string
+  ftxnId?: string
   payableAmount: number
   paymentStatus: string
+  pollingTimeoutSeconds?: number
+  pollingIntervalMs?: number
   message: string
   error?: string
 }
@@ -374,8 +445,12 @@ export async function initiateAfriMoneyAdPayment(
     }
   }
 
-  // Prefix AD_ guarantees zero collision in our callback route
-  const externalReferenceId = `AD_${ad.id}`
+  // Prefix AD_ guarantees zero collision in our callback route.
+  // Append a short timestamp suffix when re-initiating so retries use a fresh FTXNID.
+  const isRetry = Boolean(ad.afriFtxnId || ad.afriTxnId)
+  const externalReferenceId = isRetry
+    ? `AD_${ad.id}_${Date.now().toString(36).slice(-4)}`
+    : `AD_${ad.id}`
 
   const result = await initiateAfriMoneyPushUssd({
     amount: payableAmount,
@@ -400,6 +475,7 @@ export async function initiateAfriMoneyAdPayment(
       paymentStatus: "PENDING",
       paymentMethod: "AFRIMONEY",
       payableAmount,
+      afriFtxnId: externalReferenceId,
       afriTxnId: result.txnId || null,
       afriMsisdn: payerMsisdn || null,
     },
@@ -408,8 +484,11 @@ export async function initiateAfriMoneyAdPayment(
   return {
     success: true,
     txnId: result.txnId,
+    ftxnId: externalReferenceId,
     payableAmount,
     paymentStatus: "PENDING",
+    pollingTimeoutSeconds: AFRIMONEY_POLLING_CONFIG.timeoutSeconds,
+    pollingIntervalMs: AFRIMONEY_POLLING_CONFIG.intervalMs,
     message: "USSD payment prompt sent to your phone! Please enter your PIN to approve.",
   }
 }

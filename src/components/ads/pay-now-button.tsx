@@ -29,6 +29,11 @@ import {
   FloatPaymentInstructions,
   type FloatSubType,
 } from "@/components/payments/float-payment-options"
+import {
+  AFRIMONEY_POLL_INTERVAL_MS,
+  AFRIMONEY_POLL_TIMEOUT_SECONDS,
+  formatPollingCountdown,
+} from "@/components/payments/afrimoney-polling"
 
 export interface AdPaymentDialogProps {
   open: boolean
@@ -74,6 +79,9 @@ export function AdPaymentDialog({
   const [afriMessage, setAfriMessage] = useState("")
   const [afriError, setAfriError] = useState("")
   const [isCheckingAfri, setIsCheckingAfri] = useState(false)
+  const [afriPollingCountdown, setAfriPollingCountdown] = useState(
+    AFRIMONEY_POLL_TIMEOUT_SECONDS
+  )
   const pollIntervalRef = useRef<NodeJS.Timeout | null>(null)
   const pollTimeoutRef = useRef<NodeJS.Timeout | null>(null)
 
@@ -138,13 +146,24 @@ export function AdPaymentDialog({
   const checkAfriPaymentStatus = async (silent = false): Promise<boolean> => {
     if (!silent) setIsCheckingAfri(true)
     try {
-      const res = await fetch(`/api/seller/ads/${adId}/pay-afrimoney`)
+      const url = silent
+        ? `/api/seller/ads/${adId}/pay-afrimoney`
+        : `/api/seller/ads/${adId}/pay-afrimoney?recheck=true`
+      const res = await fetch(url)
       const data = await res.json().catch(() => ({}))
 
       if (data.paid || data.paymentStatus === "COMPLETED") {
         stopPolling()
         setAfriState("success")
         if (onSuccess) onSuccess()
+        return true
+      }
+      if (data.paymentStatus === "FAILED") {
+        stopPolling()
+        setAfriState("error")
+        setAfriError(
+          data.message || "AfriMoney payment was declined or failed. Please try again."
+        )
         return true
       }
       return false
@@ -155,19 +174,26 @@ export function AdPaymentDialog({
     }
   }
 
-  // Start polling every 3 seconds for up to 90 seconds
+  // Start polling every 3 seconds for up to 5 minutes (300s)
   const startAfriPolling = () => {
     stopPolling()
+    setAfriPollingCountdown(AFRIMONEY_POLL_TIMEOUT_SECONDS)
     pollIntervalRef.current = setInterval(async () => {
-      const isPaid = await checkAfriPaymentStatus(true)
-      if (isPaid) {
+      setAfriPollingCountdown((prev) =>
+        Math.max(0, prev - AFRIMONEY_POLL_INTERVAL_MS / 1000)
+      )
+      const isDone = await checkAfriPaymentStatus(true)
+      if (isDone) {
         stopPolling()
       }
-    }, 3000)
+    }, AFRIMONEY_POLL_INTERVAL_MS)
 
     pollTimeoutRef.current = setTimeout(() => {
       stopPolling()
-    }, 90000)
+      setAfriError(
+        "Automatic checking paused after 5 minutes. If you already completed payment on your phone, click 'Check Status'."
+      )
+    }, AFRIMONEY_POLL_TIMEOUT_SECONDS * 1000)
   }
 
   // Initiate AfriMoney Push USSD
@@ -354,7 +380,9 @@ export function AdPaymentDialog({
                 <div className="flex items-center justify-between pt-2 border-t border-amber-200 dark:border-amber-800/60">
                   <div className="flex items-center gap-1.5 text-xs text-amber-800 dark:text-amber-200">
                     <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />
-                    <span>Waiting for PIN authorization...</span>
+                    <span>
+                      Waiting for PIN ({formatPollingCountdown(afriPollingCountdown)})...
+                    </span>
                   </div>
                   <Button
                     size="sm"
@@ -369,6 +397,13 @@ export function AdPaymentDialog({
                     Check Status
                   </Button>
                 </div>
+
+                {afriError && (
+                  <div className="flex items-center gap-2 p-2.5 rounded-md bg-destructive/10 border border-destructive/20 text-destructive text-xs">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{afriError}</span>
+                  </div>
+                )}
 
                 <div className="pt-1">
                   <Button

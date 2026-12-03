@@ -30,6 +30,11 @@ import {
   FloatPaymentInstructions,
   type FloatSubType,
 } from "@/components/payments/float-payment-options"
+import {
+  AFRIMONEY_POLL_INTERVAL_MS,
+  AFRIMONEY_POLL_TIMEOUT_SECONDS,
+  formatPollingCountdown,
+} from "@/components/payments/afrimoney-polling"
 
 export interface SubscriptionPaymentDialogProps {
   open: boolean
@@ -79,6 +84,12 @@ export function SubscriptionPaymentDialog({
   const [flotUssdCode, setFlotUssdCode] = useState<string | null>(null)
   const [activatedStatus, setActivatedStatus] = useState<"ACTIVE" | "QUEUED">("ACTIVE")
   const [isChecking, setIsChecking] = useState(false)
+  const [pollingCountdown, setPollingCountdown] = useState(AFRIMONEY_POLL_TIMEOUT_SECONDS)
+
+  const stateRef = useRef(state)
+  stateRef.current = state
+  const purchaseIdRef = useRef<string | null>(purchaseId)
+  purchaseIdRef.current = purchaseId
 
   const pollIntervalRef = useRef<NodeJS.Timeout | null>(null)
   const pollTimeoutRef = useRef<NodeJS.Timeout | null>(null)
@@ -139,12 +150,18 @@ export function SubscriptionPaymentDialog({
   const isCurrentPaidActive = isCurrentActive && !isCurrentFree
 
   // Verify payment status via polling
-  const checkPaymentStatus = async (silent = false): Promise<boolean> => {
-    if (!purchaseId) return false
+  const checkPaymentStatus = async (
+    silent = false,
+    explicitPurchaseId?: string
+  ): Promise<boolean> => {
+    const targetPurchaseId = explicitPurchaseId || purchaseIdRef.current
+    if (!targetPurchaseId) return false
     if (!silent) setIsChecking(true)
 
     try {
-      const res = await fetch(`/api/seller/subscription/verify-payment?purchaseId=${purchaseId}`)
+      const res = await fetch(
+        `/api/seller/subscription/verify-payment?purchaseId=${encodeURIComponent(targetPurchaseId)}${silent ? "" : "&recheck=true"}`
+      )
       const data = await res.json().catch(() => ({}))
 
       if (data.isReady || data.status === "ACTIVE" || data.status === "QUEUED") {
@@ -170,23 +187,28 @@ export function SubscriptionPaymentDialog({
     }
   }
 
-  // Start polling every 3s for up to 90s
+  // Start polling every 3s for up to 5 minutes (300s)
   const startPolling = (pid: string) => {
     stopPolling()
+    purchaseIdRef.current = pid
+    setPollingCountdown(AFRIMONEY_POLL_TIMEOUT_SECONDS)
     pollIntervalRef.current = setInterval(async () => {
-      await checkPaymentStatus(true)
-    }, 3000)
+      setPollingCountdown((prev) =>
+        Math.max(0, prev - AFRIMONEY_POLL_INTERVAL_MS / 1000)
+      )
+      await checkPaymentStatus(true, pid)
+    }, AFRIMONEY_POLL_INTERVAL_MS)
 
     pollTimeoutRef.current = setTimeout(() => {
       stopPolling()
-      if (state === "waiting") {
+      if (stateRef.current === "waiting") {
         setError(
           method === "FLOAT"
-            ? "Payment confirmation timed out. If you finished payment in the Float portal, please click 'Verify Now'."
-            : "Payment confirmation timed out. If you entered your PIN, please click 'Verify Now'."
+            ? "Payment confirmation timed out after 5 minutes. If you finished payment in the Float portal, please click 'Verify Now'."
+            : "Payment confirmation timed out after 5 minutes. If you entered your PIN, please click 'Verify Now'."
         )
       }
-    }, 90000)
+    }, AFRIMONEY_POLL_TIMEOUT_SECONDS * 1000)
   }
 
   // Initiate Push USSD payment
@@ -501,7 +523,9 @@ export function SubscriptionPaymentDialog({
 
             <div className="flex items-center justify-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
               <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
-              <span>Waiting for payment confirmation (checking every 3s)...</span>
+              <span>
+                Waiting for confirmation ({formatPollingCountdown(pollingCountdown)} left)...
+              </span>
             </div>
 
             {error && (

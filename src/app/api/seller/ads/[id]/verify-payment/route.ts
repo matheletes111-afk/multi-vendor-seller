@@ -76,8 +76,9 @@ export async function GET(
     })
   }
 
-  // Reconcile status with Float
-  const result = await reconcileAdPayment({ adId: id })
+  // Reconcile status with Float / AfriMoney
+  const allowRecheckFailed = searchParams.get("recheck") === "true"
+  const result = await reconcileAdPayment({ adId: id, allowRecheckFailed })
 
   return NextResponse.json({
     success: true,

@@ -101,8 +101,9 @@ Mobile Endpoint: GET /mobileapi/customer/orders/[id]/verify-payment
 Auth:            Session Cookie (Web) | Bearer Token (Mobile)
 
 Mobile/Web Polling Flow:
-  * Call this endpoint every 4 seconds for up to 90 seconds while waiting for
-    the customer to enter their AfriMoney PIN on their phone.
+  * Call this endpoint every 3 seconds for up to 5 minutes (300 seconds) while waiting for
+    the customer to enter their AfriMoney PIN on their phone and for the callback/enquiry
+    confirmation to finish.
   * This endpoint checks the database first (in case the `/api/afrimoney/callback`
     webhook already arrived) and actively queries the AfriMoney Transaction
     Enquiry API if still `PENDING`.
@@ -392,7 +393,7 @@ SECTION D: MOBILE APP UI IMPLEMENTATION CHECKLIST FOR CUSTOMER APP
    - When `requiresPaymentVerification === true` is returned after checkout:
      * Show a modal: "Approve Payment on Your Phone — Check your handset for the
        AfriMoney USSD prompt and enter your PIN."
-     * Poll `GET .../verify-payment` every 4 seconds (up to 90 seconds).
+     * Poll `GET .../verify-payment` every 3 seconds (up to 5 minutes / 300 seconds).
      * If `paymentStatus === "COMPLETED"`: show success animation, clear local cart
        state, and navigate to Order Success / Details screen.
      * If `paymentStatus === "FAILED"` or user taps "Cancel & Retry": call

@@ -161,9 +161,15 @@ export async function handleMobileAdVerifyPayment(
     })
   }
 
-  // Actively reconcile Float if Float attempt exists
-  if (ad.paymentMethod === "FLOAT" || ad.flotOrderId) {
-    const reconcileRes = await reconcileAdPayment({ adId: ad.id })
+  // Actively reconcile Float or AfriMoney payment status
+  if (
+    ad.paymentMethod === "FLOAT" ||
+    ad.flotOrderId ||
+    ad.paymentMethod === "AFRIMONEY" ||
+    ad.afriFtxnId
+  ) {
+    const allowRecheckFailed = new URL(request.url).searchParams.get("recheck") === "true"
+    const reconcileRes = await reconcileAdPayment({ adId: ad.id, allowRecheckFailed })
     const isCompleted = reconcileRes.status === "COMPLETED" || reconcileRes.ad?.paymentStatus === "COMPLETED"
     return NextResponse.json({
       success: reconcileRes.success,
@@ -171,6 +177,8 @@ export async function handleMobileAdVerifyPayment(
       paymentStatus: reconcileRes.ad?.paymentStatus || reconcileRes.status || ad.paymentStatus,
       paymentMethod: reconcileRes.ad?.paymentMethod || ad.paymentMethod,
       flotOrderId: reconcileRes.ad?.flotOrderId || ad.flotOrderId,
+      afriTxnId: reconcileRes.ad?.afriTxnId || ad.afriTxnId,
+      afriFtxnId: reconcileRes.ad?.afriFtxnId || ad.afriFtxnId,
       paidAt: reconcileRes.ad?.paidAt || ad.paidAt,
     })
   }

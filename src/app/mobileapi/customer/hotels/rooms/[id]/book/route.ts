@@ -6,7 +6,8 @@ import { notifyHotelBookingConfirmed } from "@/lib/notifications"
 import { validateCoupon } from "@/lib/coupons"
 import { isSellerSubscriptionActive } from "@/lib/subscriptions"
 import { PlanType } from "@prisma/client"
-import { initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
+import { AFRIMONEY_POLLING_CONFIG, initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
+import { reconcileHotelBookingPayment } from "@/lib/afrimoney-reconcile"
 import { createFlotPaymentLink, normalizeFlotPaymentType } from "@/lib/flot"
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -39,7 +40,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const flotPaymentType = normalizeFlotPaymentType(rawFlotPaymentType ?? rawPaymentType, "card")
     const payerPhone = typeof payerMsisdn === "string" ? payerMsisdn.trim() : (guestPhone ? String(guestPhone).trim() : "")
 
-    if (requestedPaymentMethod === "AFRIMONEY" && !payerPhone) {
+    if (requestedPaymentMethod === "AFRIMONEY" && !payerPhone && !(couponCode && String(couponCode).trim())) {
       return NextResponse.json({ success: false, error: "AfriMoney phone number (payerMsisdn) is required for AfriMoney payment" }, { status: 400 })
     }
 
@@ -146,6 +147,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
     const finalPrice = Math.max(0, totalPrice - couponDiscount)
 
+    if (requestedPaymentMethod === "AFRIMONEY" && finalPrice > 0 && !payerPhone) {
+      return NextResponse.json(
+        { success: false, error: "AfriMoney phone number (payerMsisdn) is required for AfriMoney payment" },
+        { status: 400 }
+      )
+    }
+
     const hotelSellerRec = await prisma.hotelSeller.findUnique({
       where: { id: room.hotel.hotelSellerId },
       select: { commissionRate: true },
@@ -229,7 +237,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     let ussdPromptSent = false
     let pushMessage = ""
 
-    if (requestedPaymentMethod === "AFRIMONEY") {
+    if (requestedPaymentMethod === "AFRIMONEY" && booking.totalPrice <= 0) {
+      await reconcileHotelBookingPayment(booking.id, {
+        outcome: "COMPLETED",
+        method: "AFRIMONEY",
+        sourceLabel: "Mobile 100% Coupon Hotel Booking",
+      })
+    } else if (requestedPaymentMethod === "AFRIMONEY") {
       const externalRef = `HOTEL_${booking.id}`
       try {
         const pushResult = await initiateAfriMoneyPushUssd({
@@ -350,6 +364,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       data: booking,
       paymentMethod: requestedPaymentMethod,
       ussdPromptSent,
+      requiresPaymentVerification: ussdPromptSent,
+      ...(ussdPromptSent
+        ? {
+            pollingTimeoutSeconds: AFRIMONEY_POLLING_CONFIG.timeoutSeconds,
+            pollingIntervalMs: AFRIMONEY_POLLING_CONFIG.intervalMs,
+          }
+        : {}),
       afriTxnId,
       flotPaymentLink,
       flotCode,

@@ -42,7 +42,7 @@ PART A: MOBILE APP UI/UX SCREENS TO BUILD (ALL 4 SELLER PANELS)
   [ ] Once the USSD request succeeds, show a pulsing radar/handset screen:
       "USSD Prompt Sent! Please enter your AfriMoney PIN on your phone."
   [ ] Poll `GET /mobileapi/<seller-type>/subscription/verify-payment?purchaseId=...`
-      every 3 seconds (up to 90 seconds).
+      every 3 seconds (up to 5 minutes / 300 seconds).
   [ ] Cancel polling and transition immediately when:
       • `isReady === true`  --> Show Success screen!
       • `isFailed === true` --> Show Error screen with retry button!
@@ -308,7 +308,7 @@ Error Response (HTTP 400 Bad Request):
 ENDPOINT 3: GET 3-Second Live Polling / Verification Endpoint
 --------------------------------------------------------------------------------
 After sending the Push USSD prompt, the seller's phone screen prompts for their PIN.
-The mobile app must poll this verification endpoint every 3 seconds for up to 90 seconds.
+The mobile app must poll this verification endpoint every 3 seconds for up to 5 minutes (300 seconds).
 
 Method: GET
 Path:
@@ -444,7 +444,7 @@ Recommended Flow in your App:
   1. Show animated radar or pulsing smartphone icon:
      "USSD Prompt Sent! Please enter your AfriMoney PIN on your phone."
   2. Start a timer that calls GET `.../verify-payment?purchaseId=<id>` every 3 seconds.
-  3. Set an absolute timeout of 90 seconds. If timer expires, show a "Check Status" button.
+  3. Set an absolute timeout of 5 minutes (300 seconds). If timer expires, show a "Check Status" button.
   4. In the polling response:
      - IF `isReady === true`:
        • Cancel polling timer.
@@ -507,7 +507,7 @@ class SubscriptionService {
     return data;
   }
 
-  // 2. Poll Payment Verification every 3 seconds (up to 90s)
+  // 2. Poll Payment Verification every 3 seconds (up to 5 minutes / 300s)
   Future<Map<String, dynamic>> pollVerification({
     required String sellerType,
     required String purchaseId,
@@ -518,7 +518,7 @@ class SubscriptionService {
     );
 
     const pollInterval = Duration(seconds: 3);
-    const maxAttempts = 30; // 30 * 3s = 90 seconds
+    const maxAttempts = 100; // 100 * 3s = 300 seconds (5 minutes)
     int attempts = 0;
 
     while (attempts < maxAttempts) {
@@ -593,7 +593,7 @@ export async function pollSubscriptionStatus(
   onError: (err: any) => void
 ) {
   let attempts = 0;
-  const maxAttempts = 30; // 90 seconds max
+  const maxAttempts = 100; // 300 seconds (5 minutes) max
 
   const intervalId = setInterval(async () => {
     attempts++;

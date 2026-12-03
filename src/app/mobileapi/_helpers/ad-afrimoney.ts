@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { verifyMobileAccessToken } from "@/lib/mobile-jwt"
 import { UserRole } from "@prisma/client"
-import { initiateAfriMoneyAdPayment } from "@/lib/ad-payment"
+import { initiateAfriMoneyAdPayment, reconcileAdPayment } from "@/lib/ad-payment"
+import { AFRIMONEY_POLLING_CONFIG } from "@/lib/afrimoney"
 
 export const dynamic = "force-dynamic"
 
@@ -213,16 +214,22 @@ export async function handleMobileAdAfrimoneyPost(
     success: true,
     paid: result.paymentStatus === "COMPLETED",
     txnId: result.txnId,
+    ftxnId: result.ftxnId || `AD_${ad.id}`,
     payableAmount: result.payableAmount,
     paymentStatus: result.paymentStatus,
+    pollingTimeoutSeconds: result.pollingTimeoutSeconds ?? AFRIMONEY_POLLING_CONFIG.timeoutSeconds,
+    pollingIntervalMs: result.pollingIntervalMs ?? AFRIMONEY_POLLING_CONFIG.intervalMs,
     message: result.message,
     data: {
       adId: ad.id,
       txnId: result.txnId,
+      ftxnId: result.ftxnId || `AD_${ad.id}`,
       payableAmount: result.payableAmount,
       paymentStatus: result.paymentStatus,
-      externalReferenceId: `AD_${ad.id}`,
+      externalReferenceId: result.ftxnId || `AD_${ad.id}`,
       payerMsisdn: rawPhone,
+      pollingTimeoutSeconds: result.pollingTimeoutSeconds ?? AFRIMONEY_POLLING_CONFIG.timeoutSeconds,
+      pollingIntervalMs: result.pollingIntervalMs ?? AFRIMONEY_POLLING_CONFIG.intervalMs,
     },
   })
 }
@@ -252,7 +259,9 @@ export async function handleMobileAdAfrimoneyGet(
 
   const user = authResult.user
 
-  const ad = await prisma.sellerAd.findUnique({
+  const allowRecheckFailed = new URL(request.url).searchParams.get("recheck") === "true"
+
+  let ad = await prisma.sellerAd.findUnique({
     where: { id },
     select: {
       id: true,
@@ -291,6 +300,27 @@ export async function handleMobileAdAfrimoneyGet(
       { success: false, error: "Forbidden: You do not have permission to view this ad's payment status" },
       { status: 403 }
     )
+  }
+
+  if (
+    ad.paymentStatus === "PENDING" ||
+    (ad.paymentStatus === "FAILED" && allowRecheckFailed)
+  ) {
+    const rec = await reconcileAdPayment({ adId: id, allowRecheckFailed }).catch(() => null)
+    if (rec?.ad) {
+      ad = {
+        ...ad,
+        paymentStatus: rec.ad.paymentStatus,
+        paymentMethod: rec.ad.paymentMethod,
+        payableAmount: rec.ad.payableAmount,
+        totalBudget: rec.ad.totalBudget,
+        paidAt: rec.ad.paidAt,
+        afriTxnId: rec.ad.afriTxnId,
+        afriFtxnId: rec.ad.afriFtxnId,
+        afriMsisdn: rec.ad.afriMsisdn,
+        status: rec.ad.status,
+      }
+    }
   }
 
   const isPaid = ad.paymentStatus === "COMPLETED"
