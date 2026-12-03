@@ -1,7 +1,30 @@
 import { NextRequest, NextResponse } from "next/server"
+import { verifyMobileAuth } from "@/lib/mobile-auth-server"
+import { checkIpRateLimit } from "@/lib/ip-rate-limit"
 import { estimateProductDimensions } from "@/lib/ai-dimensions"
 
 export const dynamic = "force-dynamic"
+
+const MAX_UPLOAD_IMAGE_BYTES = 5 * 1024 * 1024
+
+async function authorizeMobileDimensionsRequest(request: NextRequest): Promise<NextResponse | null> {
+  const hasAuthHeader = Boolean(request.headers.get("authorization")?.trim())
+  if (hasAuthHeader) {
+    const mobileAuth = await verifyMobileAuth(request)
+    if (!mobileAuth.success) return mobileAuth.errorResponse
+  }
+
+  const rateLimit = await checkIpRateLimit(request, {
+    action: hasAuthHeader ? "ai_dimensions_mobile_auth" : "ai_dimensions_mobile_anon",
+    maxRequests: hasAuthHeader ? 40 : 12,
+    windowSeconds: 60,
+  })
+  if (!rateLimit.allowed) {
+    return rateLimit.response!
+  }
+
+  return null
+}
 
 async function extractParams(request: NextRequest) {
   let imageUrl = ""
@@ -10,6 +33,7 @@ async function extractParams(request: NextRequest) {
   let mimeType = "image/jpeg"
   let productName = ""
   let variantName = ""
+  let fileTooLarge = false
 
   const contentType = request.headers.get("content-type") || ""
 
@@ -18,9 +42,13 @@ async function extractParams(request: NextRequest) {
       const formData = await request.formData()
       const file = (formData.get("image") || formData.get("file") || formData.get("photo")) as File | null
       if (file && file.size > 0) {
-        const arrayBuffer = await file.arrayBuffer()
-        imageBuffer = Buffer.from(arrayBuffer)
-        mimeType = file.type || "image/jpeg"
+        if (file.size > MAX_UPLOAD_IMAGE_BYTES) {
+          fileTooLarge = true
+        } else {
+          const arrayBuffer = await file.arrayBuffer()
+          imageBuffer = Buffer.from(arrayBuffer)
+          mimeType = file.type || "image/jpeg"
+        }
       }
 
       imageUrl = (formData.get("imageUrl") || formData.get("image_url") || formData.get("url") || "") as string
@@ -55,13 +83,20 @@ async function extractParams(request: NextRequest) {
     imageBuffer,
     mimeType,
     productName,
-    variantName
+    variantName,
+    fileTooLarge
   }
 }
 
 export async function POST(request: NextRequest) {
   try {
+    const blockedResponse = await authorizeMobileDimensionsRequest(request)
+    if (blockedResponse) return blockedResponse
+
     const params = await extractParams(request)
+    if (params.fileTooLarge) {
+      return NextResponse.json({ success: false, error: "Image file must be 5MB or less" }, { status: 400 })
+    }
     const { imageUrl, imageBase64, imageBuffer, productName } = params
 
     if (!imageUrl && !imageBase64 && !imageBuffer && !productName) {
@@ -85,6 +120,9 @@ export async function POST(request: NextRequest) {
 
 export async function GET(request: NextRequest) {
   try {
+    const blockedResponse = await authorizeMobileDimensionsRequest(request)
+    if (blockedResponse) return blockedResponse
+
     const params = await extractParams(request)
     const { imageUrl, imageBase64, productName } = params
 

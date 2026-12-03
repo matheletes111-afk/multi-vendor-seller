@@ -1,11 +1,79 @@
 import { prisma } from "@/lib/prisma"
 import { estimateProductDimensions } from "@/lib/ai-dimensions"
 
+export interface MissingDimensionFields {
+  weight?: boolean
+  height?: boolean
+  width?: boolean
+  depth?: boolean
+}
+
 export interface BulkAIJobItem {
   variantId: string
   productName: string
   variantName: string
   imageUrl?: string
+  missingFields?: MissingDimensionFields
+}
+
+export function hasMissingDimensionFields(missing?: MissingDimensionFields): boolean {
+  if (!missing) return true
+  return Boolean(missing.weight || missing.height || missing.width || missing.depth)
+}
+
+/**
+ * Matches created DB variants with prepared per-variant missing-dimension metadata
+ * so seller-provided CSV/Excel dimensions are never overwritten by background AI enrichment.
+ */
+export function collectMissingBulkAiItems(
+  createdProducts: Array<{
+    name: string
+    variants: Array<{ id: string; name: string; images: unknown }>
+  }>,
+  preparedProducts: Array<{
+    variants: Array<{ name: string }>
+    missingDimensions: MissingDimensionFields[]
+  }>
+): BulkAIJobItem[] {
+  const items: BulkAIJobItem[] = []
+
+  for (let i = 0; i < createdProducts.length; i++) {
+    const createdProduct = createdProducts[i]
+    const preparedProduct = preparedProducts[i]
+    if (!createdProduct || !preparedProduct) continue
+
+    const missingQueues = new Map<string, MissingDimensionFields[]>()
+    for (let vIdx = 0; vIdx < preparedProduct.variants.length; vIdx++) {
+      const vName = preparedProduct.variants[vIdx]?.name ?? ""
+      const missing = preparedProduct.missingDimensions[vIdx] ?? {
+        weight: true,
+        height: true,
+        width: true,
+        depth: true,
+      }
+      const queue = missingQueues.get(vName)
+      if (queue) queue.push(missing)
+      else missingQueues.set(vName, [missing])
+    }
+
+    for (let idx = 0; idx < createdProduct.variants.length; idx++) {
+      const v = createdProduct.variants[idx]
+      const missing = missingQueues.get(v.name)?.shift() ?? preparedProduct.missingDimensions[idx]
+      if (missing && !hasMissingDimensionFields(missing)) {
+        continue
+      }
+      const imgs = Array.isArray(v.images) ? (v.images as string[]) : []
+      items.push({
+        variantId: v.id,
+        productName: createdProduct.name,
+        variantName: v.name,
+        imageUrl: imgs[0] || undefined,
+        missingFields: missing,
+      })
+    }
+  }
+
+  return items
 }
 
 export interface BulkAIJob {
@@ -92,15 +160,24 @@ async function processQueueAsync(job: BulkAIJob, items: BulkAIJobItem[]) {
 
           if (res.success && res.dimensions) {
             const { weight, height, width, depth } = res.dimensions
-            await prisma.productVariant.update({
-              where: { id: item.variantId },
-              data: {
-                weight: weight > 0 ? weight : null,
-                height: height >= 0 ? height : 0,
-                width: width >= 0 ? width : 0,
-                depth: depth >= 0 ? depth : 0,
-              },
-            })
+            const missing = item.missingFields
+            const updateData: {
+              weight?: number | null
+              height?: number
+              width?: number
+              depth?: number
+            } = {}
+            if (!missing || missing.weight) updateData.weight = weight > 0 ? weight : null
+            if (!missing || missing.height) updateData.height = height >= 0 ? height : 0
+            if (!missing || missing.width) updateData.width = width >= 0 ? width : 0
+            if (!missing || missing.depth) updateData.depth = depth >= 0 ? depth : 0
+
+            if (Object.keys(updateData).length > 0) {
+              await prisma.productVariant.update({
+                where: { id: item.variantId },
+                data: updateData,
+              })
+            }
 
             if (res.warning) {
               job.fallbackCount++

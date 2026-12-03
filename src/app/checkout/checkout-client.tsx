@@ -1186,7 +1186,7 @@ export function CheckoutClient({ customerPhone = null }: { customerPhone?: strin
                             : ""}
                         </span>
                         <span className="font-black text-emerald-800 shrink-0">
-                          {formatCurrency(aiRegionResult?.charge ?? shippingBreakup.regionShippingFee ?? 0)}
+                          {formatCurrency(shippingBreakup.regionShippingFee ?? aiRegionResult?.charge ?? 0)}
                         </span>
                       </div>
                     </div>

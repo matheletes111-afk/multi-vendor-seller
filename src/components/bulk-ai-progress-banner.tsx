@@ -35,6 +35,10 @@ export function BulkAIProgressBanner({
       if (!res.ok) return
       const data = await res.json()
       if (data.hasActiveJob && data.job) {
+        if (data.job.totalCount === 0) {
+          setJob(null)
+          return
+        }
         setJob(data.job)
         if (data.job.isCompleted && !completedFiredRef.current) {
           completedFiredRef.current = true
@@ -67,7 +71,7 @@ export function BulkAIProgressBanner({
     return () => clearInterval(interval)
   }, [job, dismissed, fetchProgress])
 
-  if (loading || !job || dismissed) return null
+  if (loading || !job || job.totalCount === 0 || dismissed) return null
 
   return (
     <div className="mb-6 rounded-2xl border border-blue-500/30 bg-gradient-to-r from-blue-500/10 via-indigo-500/10 to-purple-500/10 p-4 shadow-sm backdrop-blur-xs transition-all animate-in fade-in slide-in-from-top-2">

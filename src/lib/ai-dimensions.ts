@@ -1,3 +1,5 @@
+import { generateGeminiJson, getGeminiApiKey } from "@/lib/gemini-ai"
+
 export interface DimensionResult {
   weight: number // in kg
   height: number // in cm
@@ -68,6 +70,163 @@ export function getSmartFallbackDimensions(productName: string): DimensionResult
   return { weight: 1.5, height: 20, width: 20, depth: 15 }
 }
 
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024 // 5MB cap for inline Gemini image fetch
+const IMAGE_FETCH_TIMEOUT_MS = 5000
+const MAX_IMAGE_REDIRECTS = 3
+
+function isPrivateIpv4Tuple(a: number, b: number): boolean {
+  if (a === 10 || a === 127 || a === 0) return true
+  if (a === 169 && b === 254) return true
+  if (a === 192 && b === 168) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 100 && b >= 64 && b <= 127) return true
+  return false
+}
+
+function isPrivateOrLocalHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase().trim()
+  if (!host) return true
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal")
+  ) {
+    return true
+  }
+
+  // Only apply IPv6 literal checks when the hostname actually contains colons
+  if (host.includes(":")) {
+    if (
+      host === "::1" ||
+      host === "::" ||
+      host.startsWith("fc") ||
+      host.startsWith("fd") ||
+      host.startsWith("fe80:") ||
+      host.startsWith("fec0:")
+    ) {
+      return true
+    }
+
+    // Handle IPv4-mapped IPv6 addresses both dotted (::ffff:127.0.0.1) and hex-normalized (::ffff:7f00:1)
+    if (host.startsWith("::ffff:")) {
+      const suffix = host.slice("::ffff:".length)
+      const dotted = suffix.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+      if (dotted) {
+        return isPrivateIpv4Tuple(Number(dotted[1]), Number(dotted[2]))
+      }
+      const hexPair = suffix.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
+      if (hexPair) {
+        const hi = parseInt(hexPair[1], 16)
+        const a = (hi >> 8) & 0xff
+        const b = hi & 0xff
+        return isPrivateIpv4Tuple(a, b)
+      }
+    }
+
+    return true
+  }
+
+  // IPv4 literal check (covers loopback, private RFC1918, link-local/cloud metadata, CGNAT)
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+  if (ipv4Match) {
+    return isPrivateIpv4Tuple(Number(ipv4Match[1]), Number(ipv4Match[2]))
+  }
+
+  return false
+}
+
+function isPublicHttpUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return false
+    }
+    return !isPrivateOrLocalHost(parsed.hostname)
+  } catch {
+    return false
+  }
+}
+
+function toPositiveFiniteOrFallback(val: unknown, fallbackValue: number): number {
+  const num = Number(val)
+  return Number.isFinite(num) && num > 0 ? num : fallbackValue
+}
+
+async function fetchSafeImageInlinePart(
+  imageUrl: string
+): Promise<{ inlineData: { mimeType: string; data: string } } | null> {
+  let currentUrl = imageUrl
+  if (!isPublicHttpUrl(currentUrl)) {
+    return null
+  }
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), IMAGE_FETCH_TIMEOUT_MS)
+  try {
+    let imgRes: Response | null = null
+
+    // Inspect each redirect hop manually so private/loopback redirect targets are never contacted
+    for (let hop = 0; hop <= MAX_IMAGE_REDIRECTS; hop++) {
+      const res = await fetch(currentUrl, {
+        signal: controller.signal,
+        redirect: "manual",
+      })
+
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get("location")
+        void res.body?.cancel().catch(() => {})
+        if (!location || hop === MAX_IMAGE_REDIRECTS) {
+          return null
+        }
+        const resolvedNext = new URL(location, currentUrl).toString()
+        if (!isPublicHttpUrl(resolvedNext)) {
+          return null
+        }
+        currentUrl = resolvedNext
+        continue
+      }
+
+      imgRes = res
+      break
+    }
+
+    if (!imgRes || !imgRes.ok) {
+      void imgRes?.body?.cancel().catch(() => {})
+      return null
+    }
+
+    const rawContentType = (imgRes.headers.get("content-type") || "").split(";")[0].trim().toLowerCase()
+    if (!rawContentType.startsWith("image/")) {
+      void imgRes.body?.cancel().catch(() => {})
+      return null
+    }
+
+    const declaredLength = Number(imgRes.headers.get("content-length") || "0")
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_IMAGE_BYTES) {
+      void imgRes.body?.cancel().catch(() => {})
+      return null
+    }
+
+    const buffer = await imgRes.arrayBuffer()
+    if (buffer.byteLength === 0 || buffer.byteLength > MAX_IMAGE_BYTES) {
+      return null
+    }
+
+    return {
+      inlineData: {
+        mimeType: rawContentType,
+        data: Buffer.from(buffer).toString("base64"),
+      },
+    }
+  } catch (e) {
+    console.warn("Failed to fetch image URL in AI dimension helper:", e)
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export async function estimateProductDimensions(options: {
   imageUrl?: string
   imageBase64?: string
@@ -80,11 +239,7 @@ export async function estimateProductDimensions(options: {
   const fullProductTitle = [productName, variantName && variantName !== "Default" ? variantName : ""].filter(Boolean).join(" - ")
   const fallback = getSmartFallbackDimensions(fullProductTitle || productName)
 
-  const apiKey =
-    process.env.GEMINI_API_KEY ||
-    process.env.GOOGLE_GENERATIVE_AI_API_KEY ||
-    process.env.GOOGLE_AI_KEY ||
-    ""
+  const apiKey = getGeminiApiKey()
 
   if (!apiKey) {
     return {
@@ -104,79 +259,60 @@ export async function estimateProductDimensions(options: {
 Return ONLY a valid, raw JSON object with no markdown syntax, formatted exactly as:
 {"weight": 55, "height": 165, "width": 65, "depth": 60}`
 
+  const normalizedMime = (mimeType || "image/jpeg").split(";")[0].trim() || "image/jpeg"
   let imagePart: { inlineData: { mimeType: string; data: string } } | null = null
 
   if (imageBuffer) {
-    imagePart = {
-      inlineData: {
-        mimeType: mimeType || "image/jpeg",
-        data: imageBuffer.toString("base64"),
-      },
+    if (imageBuffer.byteLength > 0 && imageBuffer.byteLength <= MAX_IMAGE_BYTES) {
+      imagePart = {
+        inlineData: {
+          mimeType: normalizedMime,
+          data: imageBuffer.toString("base64"),
+        },
+      }
     }
   } else if (imageBase64) {
-    const cleanBase64 = imageBase64.replace(/^data:image\/\w+;base64,/, "")
-    imagePart = {
-      inlineData: {
-        mimeType: mimeType || "image/jpeg",
-        data: cleanBase64,
-      },
+    const dataUrlMatch = imageBase64.match(/^data:([^;,]+)(?:;[^,]*)?;base64,([\s\S]*)$/i)
+    const extractedMime = dataUrlMatch?.[1]?.trim().toLowerCase()
+    const cleanBase64 = (dataUrlMatch ? dataUrlMatch[2] : imageBase64).trim()
+    const resolvedMime =
+      extractedMime && extractedMime.startsWith("image/") ? extractedMime : normalizedMime
+    if (cleanBase64 && Buffer.byteLength(cleanBase64, "base64") <= MAX_IMAGE_BYTES) {
+      imagePart = {
+        inlineData: {
+          mimeType: resolvedMime,
+          data: cleanBase64,
+        },
+      }
     }
   } else if (imageUrl && !imageUrl.startsWith("blob:")) {
-    try {
-      const imgRes = await fetch(imageUrl)
-      if (imgRes.ok) {
-        const detectedMime = imgRes.headers.get("content-type") || "image/jpeg"
-        const buffer = await imgRes.arrayBuffer()
-        const base64Data = Buffer.from(buffer).toString("base64")
-        imagePart = {
-          inlineData: {
-            mimeType: detectedMime,
-            data: base64Data,
-          },
-        }
-      }
-    } catch (e) {
-      console.warn("Failed to fetch image URL in AI dimension helper:", e)
-    }
+    imagePart = await fetchSafeImageInlinePart(imageUrl)
   }
 
   const contents = imagePart
     ? [{ parts: [{ text: promptText }, imagePart] }]
     : [{ parts: [{ text: `${promptText}\nProduct Name: ${fullProductTitle || productName}` }] }]
 
-  const geminiModels = [
-    "gemini-2.5-flash",
-    "gemini-2.0-flash",
-    "gemini-2.0-flash-lite",
-    "gemini-flash-latest",
-    "gemini-1.5-flash",
-    "gemini-1.5-flash-8b",
-    "gemini-3-flash-preview",
-  ]
-  let parsed: any = null
-
-  for (const model of geminiModels) {
-    try {
-      const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`
-      const aiRes = await fetch(geminiUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contents }),
+  const { data: parsed } = await generateGeminiJson<DimensionResult>({
+    apiKey,
+    contents,
+    timeoutMs: 8000,
+    totalTimeoutMs: 18000,
+    logPrefix: "[AI Dimensions]",
+    validate: (obj) => {
+      const hasValidMetric = ["weight", "height", "width", "depth"].some((k) => {
+        const val = Number(obj[k])
+        return Number.isFinite(val) && val > 0
       })
-
-      if (aiRes.ok) {
-        const aiData = await aiRes.json()
-        const textOutput = aiData?.candidates?.[0]?.content?.parts?.[0]?.text || "{}"
-        const jsonMatch = textOutput.match(/\{[\s\S]*\}/)
-        if (jsonMatch) {
-          parsed = JSON.parse(jsonMatch[0])
-          break
-        }
+      if (!hasValidMetric) return null
+      return {
+        weight: toPositiveFiniteOrFallback(obj.weight, fallback.weight),
+        height: toPositiveFiniteOrFallback(obj.height, fallback.height),
+        width: toPositiveFiniteOrFallback(obj.width, fallback.width),
+        depth: toPositiveFiniteOrFallback(obj.depth, fallback.depth),
       }
-    } catch {
-      // Continue to next model
-    }
-  }
+    },
+  })
 
   if (!parsed) {
     return {
@@ -187,14 +323,9 @@ Return ONLY a valid, raw JSON object with no markdown syntax, formatted exactly 
     }
   }
 
-  const weight = Math.max(0, Number(parsed.weight || fallback.weight))
-  const height = Math.max(0, Number(parsed.height || fallback.height))
-  const width = Math.max(0, Number(parsed.width || fallback.width))
-  const depth = Math.max(0, Number(parsed.depth || fallback.depth))
-
   return {
     success: true,
-    dimensions: { weight, height, width, depth },
+    dimensions: parsed,
     unit: { weight: "kg", dimensions: "cm" }
   }
 }

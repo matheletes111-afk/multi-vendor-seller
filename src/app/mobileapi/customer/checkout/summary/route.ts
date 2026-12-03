@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { getMobileCustomerAuth } from "@/app/mobileapi/_helpers/customer-auth"
-import { calculateShippingBreakup, getRegionDeliveryCharge } from "@/lib/shipping-calculator"
+import { calculateShippingBreakup, getRegionDeliveryChargeDetails } from "@/lib/shipping-calculator"
+import { resolveCheckoutRegionForAddress } from "@/lib/ai-region-matcher"
 
 export const dynamic = "force-dynamic"
 
@@ -56,18 +57,20 @@ export async function GET(request: NextRequest) {
   const dimensionRanges = (globalSetting?.dimensionDeliveryChargeRanges as any[]) || []
   const regionCharges = (globalSetting?.regionDeliveryCharges as any[]) || []
 
-  // Determine destination state from address
+  // Determine destination state and AI-resolved region from address
   const searchParams = request.nextUrl.searchParams
   const addressId = searchParams.get("addressId")
 
-  let addressState = ""
-  if (addressId) {
-    const addr = await prisma.userAddress.findFirst({ where: { id: addressId, userId: auth.userId } })
-    addressState = addr?.state || ""
-  } else {
-    const addr = await prisma.userAddress.findFirst({ where: { userId: auth.userId, isDefault: true } })
-    addressState = addr?.state || ""
-  }
+  const selectedAddress = addressId
+    ? await prisma.userAddress.findFirst({ where: { id: addressId, userId: auth.userId } })
+    : await prisma.userAddress.findFirst({ where: { userId: auth.userId, isDefault: true } })
+
+  const addressState = selectedAddress?.state || ""
+  const resolvedGeo = await resolveCheckoutRegionForAddress(selectedAddress)
+  const regionDetails = getRegionDeliveryChargeDetails(addressState, regionCharges, {
+    regionName: resolvedGeo.regionName,
+    zoneName: resolvedGeo.zoneName,
+  })
 
   // Group cart items by seller
   const groupsMap = new Map<string, { sellerId: string; sellerName: string; items: typeof items }>()
@@ -101,6 +104,8 @@ export async function GET(request: NextRequest) {
     const breakup = calculateShippingBreakup({
       items: shippingItems,
       destinationState: addressState,
+      resolvedRegionName: resolvedGeo.regionName,
+      resolvedZoneName: resolvedGeo.zoneName,
       weightRanges,
       dimensionRanges,
       regionCharges,
@@ -128,7 +133,10 @@ export async function GET(request: NextRequest) {
       dimensionShippingFee: totalDimensionShippingFee,
       regionShippingFee: totalRegionShippingFee,
       totalShippingFee,
+      matchedRegionName: regionDetails.matchedRegionName,
+      matchedZoneName: regionDetails.matchedZoneName,
     },
+    regionFee: totalRegionShippingFee,
     sellerGroups,
     isMultiVendor: sellerGroups.length > 1,
   })
