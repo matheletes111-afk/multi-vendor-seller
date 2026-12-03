@@ -4,7 +4,35 @@
  * into appropriate vehicle categories: 2_WHEELER, 3_WHEELER, 4_WHEELER.
  */
 
+import { generateGeminiJson, getGeminiApiKey } from "@/lib/gemini-ai"
+
 export type VehicleType = "2_WHEELER" | "3_WHEELER" | "4_WHEELER"
+
+const VALID_VEHICLE_TYPES: readonly VehicleType[] = ["2_WHEELER", "3_WHEELER", "4_WHEELER"]
+
+const VEHICLE_CACHE_TTL_MS = 30 * 60 * 1000 // 30 minutes
+const MAX_VEHICLE_CACHE_ENTRIES = 500
+const vehicleAiCache = new Map<string, { value: VehicleMatchResult; expiresAt: number }>()
+
+function getCachedVehicleMatch(key: string): VehicleMatchResult | null {
+  const entry = vehicleAiCache.get(key)
+  if (!entry) return null
+  if (entry.expiresAt < Date.now()) {
+    vehicleAiCache.delete(key)
+    return null
+  }
+  return entry.value
+}
+
+function setCachedVehicleMatch(key: string, value: VehicleMatchResult): void {
+  if (vehicleAiCache.size >= MAX_VEHICLE_CACHE_ENTRIES) {
+    const oldestKey = vehicleAiCache.keys().next().value
+    if (oldestKey !== undefined) {
+      vehicleAiCache.delete(oldestKey)
+    }
+  }
+  vehicleAiCache.set(key, { value, expiresAt: Date.now() + VEHICLE_CACHE_TTL_MS })
+}
 
 export interface VehicleMatchResult {
   requiredVehicle: VehicleType
@@ -291,11 +319,7 @@ export async function determineRequiredVehicleForItems(
 
   const heuristic = getHeuristicVehicleMatch(items)
 
-  const apiKey =
-    process.env.GEMINI_API_KEY ||
-    process.env.GOOGLE_GENERATIVE_AI_API_KEY ||
-    process.env.GOOGLE_AI_KEY ||
-    ""
+  const apiKey = getGeminiApiKey()
 
   if (!apiKey) {
     return heuristic
@@ -312,6 +336,12 @@ export async function determineRequiredVehicleForItems(
         d: i.depth || i.productVariant?.depth || null,
       },
     }))
+
+    const cacheKey = JSON.stringify(itemSummaries)
+    const cached = getCachedVehicleMatch(cacheKey)
+    if (cached) {
+      return cached
+    }
 
     const promptText = `You are an expert delivery logistics vehicle matching AI.
 Analyze the following items for a delivery order package and classify the REQUIRED vehicle type.
@@ -335,59 +365,48 @@ Return ONLY a raw, valid JSON object with NO markdown syntax, formatted as:
   "reason": "Brief explanation of why this vehicle category is needed"
 }`
 
-    const geminiModels = [
-      "gemini-2.5-flash",
-      "gemini-2.0-flash",
-      "gemini-2.0-flash-lite",
-      "gemini-flash-latest",
-      "gemini-1.5-flash",
-      "gemini-1.5-flash-8b",
-      "gemini-3-flash-preview",
-    ]
-
-    for (const model of geminiModels) {
-      try {
-        const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`
-        const aiRes = await fetch(geminiUrl, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ contents: [{ parts: [{ text: promptText }] }] }),
-        })
-
-        if (aiRes.ok) {
-          const aiData = await aiRes.json()
-          const candidateText =
-            aiData?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || ""
-          const cleanedText = candidateText
-            .replace(/```json\n?/g, "")
-            .replace(/```\n?/g, "")
-            .trim()
-
-          const parsed = JSON.parse(cleanedText)
-          if (
-            parsed.requiredVehicle &&
-            ["2_WHEELER", "3_WHEELER", "4_WHEELER"].includes(parsed.requiredVehicle)
-          ) {
-            const compatible: VehicleType[] = Array.isArray(parsed.compatibleVehicles) && parsed.compatibleVehicles.length > 0
-              ? parsed.compatibleVehicles
-              : parsed.requiredVehicle === "2_WHEELER"
-              ? ["2_WHEELER"]
-              : parsed.requiredVehicle === "3_WHEELER"
-              ? ["3_WHEELER", "4_WHEELER"]
-              : ["4_WHEELER"]
-
-            return {
-              requiredVehicle: parsed.requiredVehicle,
-              compatibleVehicles: compatible,
-              reason: parsed.reason || heuristic.reason,
-              estimatedWeightKg: heuristic.estimatedWeightKg,
-              confidence: "AI_MODEL",
-            }
-          }
+    const { data: aiMatch } = await generateGeminiJson<VehicleMatchResult>({
+      apiKey,
+      contents: [{ parts: [{ text: promptText }] }],
+      timeoutMs: 6000,
+      totalTimeoutMs: 11000,
+      logPrefix: "[AI Vehicle Matcher]",
+      validate: (parsed) => {
+        const required = parsed.requiredVehicle
+        if (typeof required !== "string" || !VALID_VEHICLE_TYPES.includes(required as VehicleType)) {
+          return null
         }
-      } catch {
-        // Try next model
-      }
+        const requiredVehicle = required as VehicleType
+        const rawCompat = Array.isArray(parsed.compatibleVehicles)
+          ? parsed.compatibleVehicles.filter(
+              (v): v is VehicleType => typeof v === "string" && VALID_VEHICLE_TYPES.includes(v as VehicleType)
+            )
+          : []
+        const compatible: VehicleType[] =
+          rawCompat.length > 0
+            ? Array.from(new Set(rawCompat))
+            : requiredVehicle === "2_WHEELER"
+              ? ["2_WHEELER"]
+              : requiredVehicle === "3_WHEELER"
+                ? ["3_WHEELER", "4_WHEELER"]
+                : ["4_WHEELER"]
+
+        return {
+          requiredVehicle,
+          compatibleVehicles: compatible,
+          reason:
+            typeof parsed.reason === "string" && parsed.reason.trim()
+              ? parsed.reason.trim()
+              : heuristic.reason,
+          estimatedWeightKg: heuristic.estimatedWeightKg,
+          confidence: "AI_MODEL",
+        }
+      },
+    })
+
+    if (aiMatch) {
+      setCachedVehicleMatch(cacheKey, aiMatch)
+      return aiMatch
     }
   } catch (err) {
     console.warn("[AIVehicleMatcher] AI classification failed, using heuristic:", err)

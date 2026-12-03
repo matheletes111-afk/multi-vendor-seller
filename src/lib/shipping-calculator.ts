@@ -142,59 +142,113 @@ export interface RegionDeliveryDetails {
   matchedZoneName: string
 }
 
+function findMatchingRegionChargeEntry(
+  targetRegion: string,
+  regionCharges: RegionCharge[]
+): number | null {
+  const cleanTarget = targetRegion.trim().toLowerCase()
+  if (!cleanTarget) return null
+
+  for (const rc of regionCharges) {
+    const regName = typeof rc?.region === "string" ? rc.region.trim().toLowerCase() : ""
+    if (regName && regName === cleanTarget) {
+      return typeof rc?.charge === "number" && !isNaN(rc.charge) ? Math.max(0, Number(rc.charge)) : 0
+    }
+  }
+
+  const normTarget = cleanTarget.replace(/[^a-z0-9]/g, "")
+  if (!normTarget) return null
+  for (const rc of regionCharges) {
+    const regName = typeof rc?.region === "string" ? rc.region.trim().toLowerCase() : ""
+    const normReg = regName.replace(/[^a-z0-9]/g, "")
+    if (normReg && normReg === normTarget) {
+      return typeof rc?.charge === "number" && !isNaN(rc.charge) ? Math.max(0, Number(rc.charge)) : 0
+    }
+  }
+
+  return null
+}
+
+/**
+ * Resolves the surcharge amount for a matched region name (and optional parent zone),
+ * falling back to the Admin "Other" region charge when the specific region has no explicit override.
+ */
+export function resolveRegionChargeAmount(
+  regionName: string | null | undefined,
+  regionCharges: RegionCharge[] | null | undefined,
+  zoneName?: string | null
+): number {
+  if (!regionCharges || !Array.isArray(regionCharges) || regionCharges.length === 0) {
+    return 0
+  }
+
+  if (regionName) {
+    const direct = findMatchingRegionChargeEntry(regionName, regionCharges)
+    if (direct !== null) return direct
+  }
+
+  if (zoneName && zoneName !== "Other" && zoneName !== "Administrative Provinces") {
+    const byZone = findMatchingRegionChargeEntry(zoneName, regionCharges)
+    if (byZone !== null) return byZone
+  }
+
+  const otherRc = regionCharges.find((rc) => {
+    const regName = typeof rc?.region === "string" ? rc.region.trim().toLowerCase() : ""
+    return regName === "other" || regName === "other region"
+  })
+  if (otherRc) {
+    return typeof otherRc?.charge === "number" && !isNaN(otherRc.charge)
+      ? Math.max(0, Number(otherRc.charge))
+      : 0
+  }
+
+  return 0
+}
+
 export function getRegionDeliveryChargeDetails(
   destinationState: string | null | undefined,
-  regionCharges: RegionCharge[] | null | undefined
+  regionCharges: RegionCharge[] | null | undefined,
+  preMatched?: { regionName?: string | null; zoneName?: string | null }
 ): RegionDeliveryDetails {
-  const resolvedRegion = resolveAdministrativeRegion(destinationState)
-  const zone = getZoneForRegion(resolvedRegion)
+  const preRegion = typeof preMatched?.regionName === "string" && preMatched.regionName.trim()
+    ? preMatched.regionName.trim()
+    : null
+  const resolvedRegion = preRegion ?? resolveAdministrativeRegion(destinationState)
+  const zone = (typeof preMatched?.zoneName === "string" && preMatched.zoneName.trim())
+    ? preMatched.zoneName.trim()
+    : getZoneForRegion(resolvedRegion)
 
   if (!regionCharges || !Array.isArray(regionCharges) || regionCharges.length === 0) {
     return { charge: 0, matchedRegionName: resolvedRegion, matchedZoneName: zone }
   }
 
-  const cleanResolved = resolvedRegion.trim().toLowerCase()
+  const direct = findMatchingRegionChargeEntry(resolvedRegion, regionCharges)
+  if (direct !== null) {
+    return {
+      charge: direct,
+      matchedRegionName: resolvedRegion,
+      matchedZoneName: zone,
+    }
+  }
 
-  // 1. Exact match first
-  for (const rc of regionCharges) {
-    const regName = typeof rc?.region === "string" ? rc.region.trim().toLowerCase() : ""
-    if (regName && regName === cleanResolved) {
-      const charge = typeof rc?.charge === "number" && !isNaN(rc.charge) ? Math.max(0, Number(rc.charge)) : 0
+  if (zone && zone !== "Other" && zone !== "Administrative Provinces") {
+    const byZone = findMatchingRegionChargeEntry(zone, regionCharges)
+    if (byZone !== null) {
       return {
-        charge,
-        matchedRegionName: rc.region!.trim(),
-        matchedZoneName: getZoneForRegion(rc.region!),
+        charge: byZone,
+        matchedRegionName: resolvedRegion,
+        matchedZoneName: zone,
       }
     }
   }
 
-  // 2. Normalized match (removing dots & hyphens)
-  const normResolved = cleanResolved.replace(/[^a-z0-9]/g, "")
-  for (const rc of regionCharges) {
-    const regName = typeof rc?.region === "string" ? rc.region.trim().toLowerCase() : ""
-    const normReg = regName.replace(/[^a-z0-9]/g, "")
-    if (normReg && normReg === normResolved) {
-      const charge = typeof rc?.charge === "number" && !isNaN(rc.charge) ? Math.max(0, Number(rc.charge)) : 0
-      return {
-        charge,
-        matchedRegionName: rc.region!.trim(),
-        matchedZoneName: getZoneForRegion(rc.region!),
-      }
-    }
+  // Fallback to "Other" tariff while keeping any AI/zone display label intact
+  const charge = resolveRegionChargeAmount(resolvedRegion, regionCharges, zone)
+  return {
+    charge,
+    matchedRegionName: resolvedRegion,
+    matchedZoneName: zone,
   }
-
-  // 3. Fallback to "Other"
-  const otherRc = regionCharges.find((rc) => {
-    const regName = typeof rc?.region === "string" ? rc.region.trim().toLowerCase() : ""
-    return regName === "other" || regName === "other region"
-  })
-
-  if (otherRc) {
-    const charge = typeof otherRc?.charge === "number" && !isNaN(otherRc.charge) ? Math.max(0, Number(otherRc.charge)) : 0
-    return { charge, matchedRegionName: "Other", matchedZoneName: "Other" }
-  }
-
-  return { charge: 0, matchedRegionName: resolvedRegion, matchedZoneName: zone }
 }
 
 export function getRegionDeliveryCharge(
@@ -207,11 +261,21 @@ export function getRegionDeliveryCharge(
 export function calculateShippingBreakup(params: {
   items: ShippingItemInput[]
   destinationState?: string | null
+  resolvedRegionName?: string | null
+  resolvedZoneName?: string | null
   weightRanges?: WeightRange[] | null
   dimensionRanges?: DimensionRange[] | null
   regionCharges?: RegionCharge[] | null
 }): ShippingBreakup {
-  const { items, destinationState, weightRanges, dimensionRanges, regionCharges } = params
+  const {
+    items,
+    destinationState,
+    resolvedRegionName,
+    resolvedZoneName,
+    weightRanges,
+    dimensionRanges,
+    regionCharges,
+  } = params
 
   let totalWeight = 0
   let totalVolume = 0
@@ -246,7 +310,10 @@ export function calculateShippingBreakup(params: {
 
   const weightShippingFee = getShippingChargeForWeight(totalWeight, weightRanges)
   const dimensionShippingFee = getShippingChargeForDimension(totalVolume, dimensionRanges)
-  const regionDetails = getRegionDeliveryChargeDetails(destinationState, regionCharges)
+  const regionDetails = getRegionDeliveryChargeDetails(destinationState, regionCharges, {
+    regionName: resolvedRegionName,
+    zoneName: resolvedZoneName,
+  })
 
   // Additive shipping formula: Weight + Dimension + Region
   const totalShippingFee = weightShippingFee + dimensionShippingFee + regionDetails.charge

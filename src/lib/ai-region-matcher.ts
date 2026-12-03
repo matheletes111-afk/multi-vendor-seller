@@ -5,7 +5,62 @@ import {
   PROVINCE_REGIONS,
   getZoneForRegion,
 } from "./location-zones"
+import { generateGeminiJson, getGeminiApiKey } from "./gemini-ai"
 import { resolveAdministrativeRegion } from "./shipping-calculator"
+
+const REGION_LOOKUP = new Map<string, string>(
+  ALL_LOCATION_REGIONS.map((region) => [region.trim().toUpperCase(), region])
+)
+
+const REGION_CACHE_TTL_MS = 30 * 60 * 1000 // 30 minutes
+const MAX_REGION_CACHE_ENTRIES = 500
+const regionAiCache = new Map<string, { value: AIRegionMatchResult; expiresAt: number }>()
+
+function sanitizeAddressField(val: unknown): string {
+  return typeof val === "string" ? val.trim() : ""
+}
+
+function normalizeAddressInput(address?: AddressInput | null): {
+  addressLine1: string
+  addressLine2: string
+  city: string
+  state: string
+  postalCode: string
+} {
+  return {
+    addressLine1: sanitizeAddressField(address?.addressLine1),
+    addressLine2: sanitizeAddressField(address?.addressLine2),
+    city: sanitizeAddressField(address?.city),
+    state: sanitizeAddressField(address?.state),
+    postalCode: sanitizeAddressField(address?.postalCode),
+  }
+}
+
+function resolveValidAdminRegion(input?: string | null): string | null {
+  if (typeof input !== "string" || !input.trim()) return null
+  const resolved = resolveAdministrativeRegion(input)
+  return resolved && resolved !== "Other" ? resolved : null
+}
+
+function getCachedRegionMatch(key: string): AIRegionMatchResult | null {
+  const entry = regionAiCache.get(key)
+  if (!entry) return null
+  if (entry.expiresAt < Date.now()) {
+    regionAiCache.delete(key)
+    return null
+  }
+  return entry.value
+}
+
+function setCachedRegionMatch(key: string, value: AIRegionMatchResult): void {
+  if (regionAiCache.size >= MAX_REGION_CACHE_ENTRIES) {
+    const oldestKey = regionAiCache.keys().next().value
+    if (oldestKey !== undefined) {
+      regionAiCache.delete(oldestKey)
+    }
+  }
+  regionAiCache.set(key, { value, expiresAt: Date.now() + REGION_CACHE_TTL_MS })
+}
 
 export interface AIRegionMatchResult {
   matchedRegion: string
@@ -35,10 +90,10 @@ function escapeRegExp(str: string): string {
  * Evaluates street/line1, sublocality/line2, and city against specific zone regions.
  */
 export function fastMatchSpecificZoneRegion(address: AddressInput): string | null {
-  const streetAndArea = [address.addressLine1, address.addressLine2, address.city]
+  const clean = normalizeAddressInput(address)
+  const streetAndArea = [clean.addressLine1, clean.addressLine2, clean.city]
     .filter(Boolean)
     .join(" ")
-    .trim()
     .toLowerCase()
 
   if (!streetAndArea) return null
@@ -68,10 +123,10 @@ export function fastMatchSpecificZoneRegion(address: AddressInput): string | nul
  * Fast deterministic match for administrative provinces if no specific zone matched.
  */
 export function fastMatchProvinceRegion(address: AddressInput): string | null {
-  const fullText = [address.addressLine1, address.addressLine2, address.city, address.state]
+  const clean = normalizeAddressInput(address)
+  const fullText = [clean.addressLine1, clean.addressLine2, clean.city, clean.state]
     .filter(Boolean)
     .join(" ")
-    .trim()
     .toLowerCase()
 
   if (!fullText) return null
@@ -91,15 +146,17 @@ export function fastMatchProvinceRegion(address: AddressInput): string | null {
  */
 export function getFormattedDeliveryZone(address?: AddressInput | null): string {
   if (!address) return "Other"
-  const specificMatch = fastMatchSpecificZoneRegion(address)
+  const clean = normalizeAddressInput(address)
+  const specificMatch = fastMatchSpecificZoneRegion(clean)
   if (specificMatch) {
     const zone = getZoneForRegion(specificMatch)
     return `${specificMatch} (${zone})`
   }
   const provMatch =
-    fastMatchProvinceRegion(address) ||
-    (address.state ? resolveAdministrativeRegion(address.state) : null)
-  if (provMatch && provMatch !== "Other") {
+    fastMatchProvinceRegion(clean) ||
+    resolveValidAdminRegion(clean.state) ||
+    resolveValidAdminRegion(clean.city)
+  if (provMatch) {
     return provMatch
   }
   return "Other"
@@ -118,24 +175,27 @@ export function resolveOrderDeliveryRegionMeta(address?: AddressInput | null): O
   if (!address) {
     return { deliveryRegion: "Other", deliveryZone: "Other", deliveryZoneLabel: "Other" }
   }
-  const specificMatch = fastMatchSpecificZoneRegion(address)
+  const clean = normalizeAddressInput(address)
+  const specificMatch = fastMatchSpecificZoneRegion(clean)
   const provinceMatch =
-    fastMatchProvinceRegion(address) ||
-    (address.state ? resolveAdministrativeRegion(address.state) : null)
+    fastMatchProvinceRegion(clean) ||
+    resolveValidAdminRegion(clean.state) ||
+    resolveValidAdminRegion(clean.city)
 
   const deliveryRegion =
     specificMatch ||
-    (provinceMatch && provinceMatch !== "Other"
-      ? provinceMatch
-      : address.state?.trim() || address.city?.trim() || "Other")
+    provinceMatch ||
+    clean.state ||
+    clean.city ||
+    "Other"
 
   const deliveryZone = specificMatch
     ? getZoneForRegion(specificMatch)
-    : provinceMatch && provinceMatch !== "Other"
+    : provinceMatch
       ? "Administrative Provinces"
       : "Other"
 
-  let deliveryZoneLabel = getFormattedDeliveryZone(address)
+  let deliveryZoneLabel = getFormattedDeliveryZone(clean)
   if (deliveryZoneLabel === "Other" && deliveryRegion !== "Other") {
     deliveryZoneLabel = deliveryRegion
   }
@@ -151,18 +211,19 @@ export function resolveOrderDeliveryRegionMeta(address?: AddressInput | null): O
  * Priority 4: Other
  */
 export async function matchRegionWithAI(address: AddressInput): Promise<AIRegionMatchResult> {
+  const cleanAddress = normalizeAddressInput(address)
   const addressString = [
-    address.addressLine1 ? `Address Line 1: ${address.addressLine1}` : "",
-    address.addressLine2 ? `Address Line 2: ${address.addressLine2}` : "",
-    address.city ? `City: ${address.city}` : "",
-    address.state ? `State/Province: ${address.state}` : "",
-    address.postalCode ? `Postal Code: ${address.postalCode}` : "",
+    cleanAddress.addressLine1 ? `Address Line 1: ${cleanAddress.addressLine1}` : "",
+    cleanAddress.addressLine2 ? `Address Line 2: ${cleanAddress.addressLine2}` : "",
+    cleanAddress.city ? `City: ${cleanAddress.city}` : "",
+    cleanAddress.state ? `State/Province: ${cleanAddress.state}` : "",
+    cleanAddress.postalCode ? `Postal Code: ${cleanAddress.postalCode}` : "",
   ]
     .filter(Boolean)
     .join("\n")
 
   // Priority 1: Check deterministic match against specific zone regions (ZONE 1 - 15)
-  const specificMatch = fastMatchSpecificZoneRegion(address)
+  const specificMatch = fastMatchSpecificZoneRegion(cleanAddress)
   if (specificMatch) {
     const zone = getZoneForRegion(specificMatch)
     return {
@@ -174,8 +235,39 @@ export async function matchRegionWithAI(address: AddressInput): Promise<AIRegion
     }
   }
 
+  const cacheKey = [
+    cleanAddress.addressLine1,
+    cleanAddress.addressLine2,
+    cleanAddress.city,
+    cleanAddress.state,
+    cleanAddress.postalCode,
+  ]
+    .join("|")
+    .toLowerCase()
+  const cached = cacheKey.replace(/\|/g, "") ? getCachedRegionMatch(cacheKey) : null
+  if (cached) {
+    return cached
+  }
+
+  const resolveProvinceFallback = (): AIRegionMatchResult | null => {
+    const provinceMatch =
+      fastMatchProvinceRegion(cleanAddress) ||
+      resolveValidAdminRegion(cleanAddress.state) ||
+      resolveValidAdminRegion(cleanAddress.city)
+    if (provinceMatch) {
+      return {
+        matchedRegion: provinceMatch,
+        zone: "Administrative Provinces",
+        confidence: 0.8,
+        reasoning: `Identified by province (${provinceMatch}).`,
+        isAiMatched: false,
+      }
+    }
+    return null
+  }
+
   // Priority 2: Leverage Gemini AI spatial/semantic reasoning prioritizing specific zones
-  const apiKey = process.env.GEMINI_API_KEY || process.env.NEXT_PUBLIC_GEMINI_API_KEY
+  const apiKey = getGeminiApiKey()
 
   if (apiKey && addressString.trim()) {
     // Separate Specific Zones from Administrative Provinces in prompt for AI clarity
@@ -226,67 +318,57 @@ Output ONLY valid raw JSON with this exact structure (no markdown fences):
 }
 `
 
-    const geminiModels = [
-      "gemini-2.5-flash",
-      "gemini-2.0-flash",
-      "gemini-2.0-flash-lite",
-      "gemini-flash-latest",
-      "gemini-1.5-flash",
-      "gemini-1.5-flash-8b",
-      "gemini-3-flash-preview",
-    ]
-
-    for (const model of geminiModels) {
-      try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`
-        const res = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: promptText }] }],
-          }),
-        })
-
-        if (res.ok) {
-          const data = await res.json()
-          const text = data?.candidates?.[0]?.content?.parts?.[0]?.text
-          if (text) {
-            const cleanJson = text.replace(/```json/gi, "").replace(/```/g, "").trim()
-            const parsed = JSON.parse(cleanJson)
-            const candidateRegion = parsed.matchedRegion?.trim() || "Other"
-
-            // Verify matchedRegion is a valid region in system list
-            const matchedRegion = ALL_LOCATION_REGIONS.includes(candidateRegion)
-              ? candidateRegion
-              : "Other"
-
-            const zone = getZoneForRegion(matchedRegion)
-
-            return {
-              matchedRegion,
-              zone,
-              confidence: parsed.confidence || 0.9,
-              reasoning: parsed.reasoning || `Matched to ${matchedRegion} (${zone}).`,
-              isAiMatched: true,
-            }
-          }
+    const { data: aiMatched } = await generateGeminiJson<AIRegionMatchResult>({
+      apiKey,
+      contents: [{ parts: [{ text: promptText }] }],
+      timeoutMs: 6000,
+      totalTimeoutMs: 11000,
+      logPrefix: "[AI Region Matcher]",
+      validate: (parsed) => {
+        if (typeof parsed.matchedRegion !== "string" || !parsed.matchedRegion.trim()) {
+          return null
         }
-      } catch (e) {
-        console.warn(`[AI Region Matcher] Model ${model} fallback error:`, e)
+        const canonical = REGION_LOOKUP.get(parsed.matchedRegion.trim().toUpperCase()) ?? "Other"
+        const zone = getZoneForRegion(canonical)
+        const rawConfidence = Number(parsed.confidence)
+        const confidence = Number.isFinite(rawConfidence)
+          ? Math.min(1, Math.max(0, rawConfidence))
+          : 0.9
+        const reasoning =
+          typeof parsed.reasoning === "string" && parsed.reasoning.trim()
+            ? parsed.reasoning.trim()
+            : `Matched to ${canonical} (${zone}).`
+
+        return {
+          matchedRegion: canonical,
+          zone,
+          confidence,
+          reasoning,
+          isAiMatched: true,
+        }
+      },
+    })
+
+    if (aiMatched) {
+      // Only fall through to Priority 3 province detection if AI resolved to unmapped "Other"
+      if (aiMatched.matchedRegion !== "Other") {
+        setCachedRegionMatch(cacheKey, aiMatched)
+        return aiMatched
       }
+      const provFallback = resolveProvinceFallback()
+      if (provFallback) {
+        setCachedRegionMatch(cacheKey, provFallback)
+        return provFallback
+      }
+      setCachedRegionMatch(cacheKey, aiMatched)
+      return aiMatched
     }
   }
 
   // Priority 3: Fallback check for Administrative Provinces if AI was offline/unavailable
-  const provinceMatch = fastMatchProvinceRegion(address)
-  if (provinceMatch) {
-    return {
-      matchedRegion: provinceMatch,
-      zone: "Administrative Provinces",
-      confidence: 0.8,
-      reasoning: `Identified by province (${provinceMatch}).`,
-      isAiMatched: false,
-    }
+  const provFallback = resolveProvinceFallback()
+  if (provFallback) {
+    return provFallback
   }
 
   // Priority 4: Final fallback
@@ -296,5 +378,25 @@ Output ONLY valid raw JSON with this exact structure (no markdown fences):
     confidence: 0.5,
     reasoning: "Standard fallback region.",
     isAiMatched: false,
+  }
+}
+
+/**
+ * Shared server-side helper to resolve full delivery region & zone metadata for checkout summary & order creation.
+ */
+export async function resolveCheckoutRegionForAddress(address?: AddressInput | null): Promise<{
+  regionName: string
+  zoneName: string
+  aiMatch: AIRegionMatchResult | null
+}> {
+  const clean = normalizeAddressInput(address)
+  if (!clean.addressLine1 && !clean.addressLine2 && !clean.city && !clean.state && !clean.postalCode) {
+    return { regionName: "Other", zoneName: "Other", aiMatch: null }
+  }
+  const aiMatch = await matchRegionWithAI(clean)
+  return {
+    regionName: aiMatch.matchedRegion,
+    zoneName: aiMatch.zone,
+    aiMatch,
   }
 }

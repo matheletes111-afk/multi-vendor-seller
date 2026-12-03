@@ -5,7 +5,7 @@ import { verifyMobileAuth } from "@/lib/mobile-auth-server"
 import { checkProductLimit } from "@/lib/subscriptions"
 import { parseBulkFile, parseVariantAttributes, type BulkDataRow } from "@/lib/product-seller-bulk-import-parse"
 import { getSmartFallbackDimensions } from "@/lib/ai-dimensions"
-import { startBulkAIDimensionJob } from "@/lib/bulk-ai-dimension-queue"
+import { startBulkAIDimensionJob, collectMissingBulkAiItems, type MissingDimensionFields } from "@/lib/bulk-ai-dimension-queue"
 import {
   parseVariantInput,
   slugFromName,
@@ -122,6 +122,7 @@ type PreparedProduct = {
   condition: string
   deliveryChargePerKm: number
   variants: NormalizedVariant[]
+  missingDimensions: MissingDimensionFields[]
 }
 
 /**
@@ -404,6 +405,7 @@ export async function POST(request: NextRequest) {
     const condition = firstValidCondition === "USED" ? "USED" : "NEW"
 
     const variants: NormalizedVariant[] = []
+    const missingDimensions: MissingDimensionFields[] = []
     for (const r of sorted) {
       const c = r.cells
       const vName = (c.variant_name ?? "").trim()
@@ -437,13 +439,17 @@ export async function POST(request: NextRequest) {
 
       const smartFallback = getSmartFallbackDimensions(productName)
       const weightRaw = parseCleanNumber(c.weight)
-      const weight = !isNaN(weightRaw) && weightRaw > 0 ? weightRaw : smartFallback.weight
+      const missingWeight = isNaN(weightRaw) || weightRaw <= 0
+      const weight = !missingWeight ? weightRaw : smartFallback.weight
       const heightRaw = parseCleanNumber(c.height)
-      const height = !isNaN(heightRaw) && heightRaw > 0 ? heightRaw : smartFallback.height
+      const missingHeight = isNaN(heightRaw) || heightRaw <= 0
+      const height = !missingHeight ? heightRaw : smartFallback.height
       const widthRaw = parseCleanNumber(c.width)
-      const width = !isNaN(widthRaw) && widthRaw > 0 ? widthRaw : smartFallback.width
+      const missingWidth = isNaN(widthRaw) || widthRaw <= 0
+      const width = !missingWidth ? widthRaw : smartFallback.width
       const depthRaw = parseCleanNumber(c.depth)
-      const depth = !isNaN(depthRaw) && depthRaw > 0 ? depthRaw : smartFallback.depth
+      const missingDepth = isNaN(depthRaw) || depthRaw <= 0
+      const depth = !missingDepth ? depthRaw : smartFallback.depth
 
       let images = parseImageList(c.product_variant_images ?? "")
       if (!images.length) {
@@ -495,6 +501,12 @@ export async function POST(request: NextRequest) {
       }
 
       variants.push(parsed.variant)
+      missingDimensions.push({
+        weight: missingWeight,
+        height: missingHeight,
+        width: missingWidth,
+        depth: missingDepth,
+      })
     }
 
     if (errors.length > errBeforeGroup) continue
@@ -516,6 +528,7 @@ export async function POST(request: NextRequest) {
       condition,
       deliveryChargePerKm,
       variants,
+      missingDimensions,
     })
   }
 
@@ -587,33 +600,18 @@ export async function POST(request: NextRequest) {
               })),
             },
           } as any,
+          select: {
+            id: true,
+            name: true,
+            variants: {
+              select: { id: true, name: true, images: true },
+            },
+          },
         })
       )
     )
 
-    const createdWithVariants = await prisma.product.findMany({
-      where: { id: { in: created.map((p) => p.id) } },
-      select: {
-        id: true,
-        name: true,
-        variants: {
-          select: { id: true, name: true, images: true },
-        },
-      },
-    })
-
-    const itemsToEnrich = createdWithVariants.flatMap((p) =>
-      p.variants.map((v) => {
-        const imgs = Array.isArray(v.images) ? (v.images as string[]) : []
-        return {
-          variantId: v.id,
-          productName: p.name,
-          variantName: v.name,
-          imageUrl: imgs[0] || undefined,
-        }
-      })
-    )
-
+    const itemsToEnrich = collectMissingBulkAiItems(created, prepared)
     const jobId = startBulkAIDimensionJob(seller.id, itemsToEnrich)
     const variantCount = prepared.reduce((acc, p) => acc + p.variants.length, 0)
 

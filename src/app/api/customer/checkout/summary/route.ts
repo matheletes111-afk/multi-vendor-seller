@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { calculateShippingBreakup, getRegionDeliveryChargeDetails } from "@/lib/shipping-calculator"
+import { resolveCheckoutRegionForAddress } from "@/lib/ai-region-matcher"
 
 const CHECKOUT_CART_INCLUDE = {
   product: {
@@ -58,17 +59,18 @@ export async function GET(req: NextRequest) {
   const searchParams = req.nextUrl.searchParams
   const addressId = searchParams.get("addressId")
 
-  let addressState = ""
-  if (addressId) {
-    const addr = await prisma.userAddress.findFirst({ where: { id: addressId, userId: session.user.id } })
-    addressState = addr?.state || ""
-  } else {
-    const addr = await prisma.userAddress.findFirst({ where: { userId: session.user.id, isDefault: true } })
-    addressState = addr?.state || ""
-  }
+  const selectedAddress = addressId
+    ? await prisma.userAddress.findFirst({ where: { id: addressId, userId: session.user.id } })
+    : await prisma.userAddress.findFirst({ where: { userId: session.user.id, isDefault: true } })
+
+  const addressState = selectedAddress?.state || ""
+  const resolvedGeo = await resolveCheckoutRegionForAddress(selectedAddress)
 
   // Resolve matched region name and zone for display in Delivery Breakdown UI
-  const regionDetails = getRegionDeliveryChargeDetails(addressState, regionCharges)
+  const regionDetails = getRegionDeliveryChargeDetails(addressState, regionCharges, {
+    regionName: resolvedGeo.regionName,
+    zoneName: resolvedGeo.zoneName,
+  })
 
   // Group by seller
   const groupsMap = new Map<string, {
@@ -117,6 +119,8 @@ export async function GET(req: NextRequest) {
     const breakup = calculateShippingBreakup({
       items: shippingItems,
       destinationState: addressState,
+      resolvedRegionName: resolvedGeo.regionName,
+      resolvedZoneName: resolvedGeo.zoneName,
       weightRanges,
       dimensionRanges,
       regionCharges,

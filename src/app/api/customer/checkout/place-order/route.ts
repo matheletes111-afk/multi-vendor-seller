@@ -8,6 +8,7 @@ import type { PlaceOrderResponse } from "../types"
 import { notifyProductServiceOrderConfirmed } from "@/lib/notifications"
 import { validateCoupon } from "@/lib/coupons"
 import { calculateShippingBreakup, getRegionDeliveryChargeDetails } from "@/lib/shipping-calculator"
+import { resolveCheckoutRegionForAddress } from "@/lib/ai-region-matcher"
 import { initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
 import { createFlotPaymentLink, normalizeFlotPaymentType } from "@/lib/flot"
 import { resolveCheckoutOrderCoords } from "@/lib/order-location"
@@ -235,6 +236,8 @@ export async function POST(request: NextRequest) {
     itemsBySeller.set(row.sellerId, list)
   }
 
+  const resolvedGeo = await resolveCheckoutRegionForAddress(address)
+
   const sellerShippingMap = new Map<string, number>()
   for (const [sellerId, sellerItems] of itemsBySeller.entries()) {
     const shippingItems = sellerItems.map((item) => {
@@ -252,6 +255,8 @@ export async function POST(request: NextRequest) {
     const breakup = calculateShippingBreakup({
       items: shippingItems,
       destinationState: address.state,
+      resolvedRegionName: resolvedGeo.regionName,
+      resolvedZoneName: resolvedGeo.zoneName,
       weightRanges,
       dimensionRanges,
       regionCharges,
@@ -266,7 +271,10 @@ export async function POST(request: NextRequest) {
     shipping += sellerShipping
   }
 
-  const regionBreakupDetails = getRegionDeliveryChargeDetails(address.state, regionCharges)
+  const regionBreakupDetails = getRegionDeliveryChargeDetails(address.state, regionCharges, {
+    regionName: resolvedGeo.regionName,
+    zoneName: resolvedGeo.zoneName,
+  })
   const shippingBreakup = {
     weightShippingFee: totalWeightFee,
     dimensionShippingFee: totalDimFee,
