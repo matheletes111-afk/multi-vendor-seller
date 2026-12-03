@@ -361,101 +361,118 @@ export async function POST(request: NextRequest) {
     return { rate, commAmt, lineTotalInclGst, itemShippingAmount }
   })
 
-  // ── Resolve dropoff coordinates & Create Order ───────────────────────────────
+  // ── Resolve dropoff coordinates & Create Order + Items Atomically ───────────
   const dropoffCoords = await resolveCheckoutOrderCoords(address)
-  const order = await prisma.$transaction(async (tx) => {
-    const orderNumber = await allocateNextOrderNumberTx(tx)
-    const newOrder = await tx.order.create({
-      data: {
-        orderNumber,
-        customerId: session.user.id,
-        sellerId: null,
-        status: "PENDING",
-        totalAmount,
-        subtotal,
-        tax,
-        shipping,
-        weightShippingFee: shippingBreakup.weightShippingFee,
-        dimensionShippingFee: shippingBreakup.dimensionShippingFee,
-        regionShippingFee: shippingBreakup.regionShippingFee,
-        commission: totalOrderCommission,
-        commissionRate: baseRate,
-        paymentStatus: "PENDING",
-        paymentMethod: requestedPaymentMethod,
-        shippingFullName: address.fullName,
-        shippingPhone: address.phone,
-        shippingAddressLine1: address.addressLine1,
-        shippingAddressLine2: address.addressLine2,
-        shippingCity: address.city,
-        shippingState: address.state,
-        shippingPostalCode: address.postalCode,
-        shippingCountry: address.country,
-        shippingLatitude: dropoffCoords?.latitude ?? null,
-        shippingLongitude: dropoffCoords?.longitude ?? null,
-        couponId: coupon ? (coupon as any).id : null,
-        couponCode: coupon ? (coupon as any).code : null,
-        couponDiscount,
-      },
-    })
-
-    if (coupon) {
-      await tx.couponUsage.create({
+  let order: Awaited<ReturnType<typeof prisma.order.create>>
+  try {
+    order = await prisma.$transaction(async (tx) => {
+      const orderNumber = await allocateNextOrderNumberTx(tx)
+      const newOrder = await tx.order.create({
         data: {
-          couponId: (coupon as any).id,
-          userId: session.user.id,
-          orderId: newOrder.id,
+          orderNumber,
+          customerId: session.user.id,
+          sellerId: null,
+          status: "PENDING",
+          totalAmount,
+          subtotal,
+          tax,
+          shipping,
+          weightShippingFee: shippingBreakup.weightShippingFee,
+          dimensionShippingFee: shippingBreakup.dimensionShippingFee,
+          regionShippingFee: shippingBreakup.regionShippingFee,
+          commission: totalOrderCommission,
+          commissionRate: baseRate,
+          paymentStatus: "PENDING",
+          paymentMethod: requestedPaymentMethod,
+          shippingFullName: address.fullName,
+          shippingPhone: address.phone,
+          shippingAddressLine1: address.addressLine1,
+          shippingAddressLine2: address.addressLine2,
+          shippingCity: address.city,
+          shippingState: address.state,
+          shippingPostalCode: address.postalCode,
+          shippingCountry: address.country,
+          shippingLatitude: dropoffCoords?.latitude ?? null,
+          shippingLongitude: dropoffCoords?.longitude ?? null,
+          couponId: coupon ? (coupon as any).id : null,
+          couponCode: coupon ? (coupon as any).code : null,
+          couponDiscount,
         },
       })
-    }
 
-    return newOrder
-  })
+      if (coupon) {
+        await tx.couponUsage.create({
+          data: {
+            couponId: (coupon as any).id,
+            userId: session.user.id,
+            orderId: newOrder.id,
+          },
+        })
+      }
 
-  // ── Create Order Items ──────────────────────────────────────────────────────
-  for (let idx = 0; idx < normalizedItems.length; idx++) {
-    const row = normalizedItems[idx]
-    const { productName, serviceName } = getItemName(row.item)
-    const itemData = itemCommissionData[idx]
+      for (let idx = 0; idx < normalizedItems.length; idx++) {
+        const row = normalizedItems[idx]
+        const { productName, serviceName } = getItemName(row.item)
+        const itemData = itemCommissionData[idx]
 
-    const createdItem = await prisma.orderItem.create({
-      data: {
-        orderId: order.id,
-        sellerId: row.sellerId,
-        productId: row.item.productId,
-        productVariantId: row.item.productVariantId,
-        serviceId: row.item.serviceId,
-        servicePackageId: row.item.servicePackageId,
-        serviceSlotId: row.item.serviceSlotId,
-        productNameSnapshot: productName,
-        serviceNameSnapshot: serviceName,
-        quantity: row.item.quantity,
-        price: row.item.unitPrice,
-        subtotal: row.item.totalPrice,
-        hasGst: row.item.hasGst,
-        gstAmount: row.item.totalGst,
-        subtotalInclGst: itemData.lineTotalInclGst,
-        itemStatus: "PENDING",
-        settlementStatus: (requestedPaymentMethod === "AFRIMONEY" || requestedPaymentMethod === "FLOAT") ? "ESCROW_HELD" : "PENDING",
-        shippingAmount: itemData.itemShippingAmount,
-        commissionAmount: itemData.commAmt,
-        commissionRateSnapshot: itemData.rate,
-      },
+        const createdItem = await tx.orderItem.create({
+          data: {
+            orderId: newOrder.id,
+            sellerId: row.sellerId,
+            productId: row.item.productId,
+            productVariantId: row.item.productVariantId,
+            serviceId: row.item.serviceId,
+            servicePackageId: row.item.servicePackageId,
+            serviceSlotId: row.item.serviceSlotId,
+            productNameSnapshot: productName,
+            serviceNameSnapshot: serviceName,
+            quantity: row.item.quantity,
+            price: row.item.unitPrice,
+            subtotal: row.item.totalPrice,
+            hasGst: row.item.hasGst,
+            gstAmount: row.item.totalGst,
+            subtotalInclGst: itemData.lineTotalInclGst,
+            itemStatus: "PENDING",
+            settlementStatus: (requestedPaymentMethod === "AFRIMONEY" || requestedPaymentMethod === "FLOAT") ? "ESCROW_HELD" : "PENDING",
+            shippingAmount: itemData.itemShippingAmount,
+            commissionAmount: itemData.commAmt,
+            commissionRateSnapshot: itemData.rate,
+          },
+        })
+
+        await tx.orderItemStatusHistory.create({
+          data: {
+            orderItemId: createdItem.id,
+            status: "PENDING",
+            note: "Order placed",
+          },
+        })
+
+        if (row.item.productVariantId) {
+          const updatedVariant = await tx.productVariant.updateMany({
+            where: {
+              id: row.item.productVariantId,
+              stock: { gte: row.item.quantity },
+            },
+            data: { stock: { decrement: row.item.quantity } },
+          })
+          if (updatedVariant.count === 0) {
+            throw new Error(`INSUFFICIENT_STOCK:${productName || "Item"}`)
+          }
+        }
+      }
+
+      return newOrder
     })
-
-    await prisma.orderItemStatusHistory.create({
-      data: {
-        orderItemId: createdItem.id,
-        status: "PENDING",
-        note: "Order placed",
-      },
-    })
-
-    if (row.item.productVariantId) {
-      await prisma.productVariant.update({
-        where: { id: row.item.productVariantId },
-        data: { stock: { decrement: row.item.quantity } },
-      })
+  } catch (txErr: any) {
+    if (String(txErr?.message || "").startsWith("INSUFFICIENT_STOCK:")) {
+      const itemName = String(txErr.message).slice("INSUFFICIENT_STOCK:".length)
+      return NextResponse.json(
+        { error: `Insufficient stock for "${itemName}". Please update your cart and try again.` },
+        { status: 409 }
+      )
     }
+    throw txErr
   }
 
   let afriTxnId: string | undefined = undefined
@@ -465,10 +482,10 @@ export async function POST(request: NextRequest) {
   let flotCode: string | null = null
   let flotOrderId: string | null = null
 
-  if (requestedPaymentMethod === "AFRIMONEY" && totalAmount <= 0) {
+  if ((requestedPaymentMethod === "AFRIMONEY" || requestedPaymentMethod === "FLOAT") && totalAmount <= 0) {
     await reconcileOrderPayment(order.id, {
       outcome: "COMPLETED",
-      method: "AFRIMONEY",
+      method: requestedPaymentMethod,
       sourceLabel: "100% Coupon Checkout",
     })
   } else if (requestedPaymentMethod === "AFRIMONEY") {

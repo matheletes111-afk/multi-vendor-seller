@@ -44,6 +44,122 @@ async function extractCallbackBody(request: NextRequest): Promise<any | null> {
   return Object.keys(queryObj).length > 0 ? queryObj : null
 }
 
+async function handleLegacySubscriptionFallback(params: {
+  sellerType: PlanType
+  cleanId: string
+  ftxnId: string
+  transactionId: string
+  payerMsisdn: string
+  amount: number | null
+  isSuccess: boolean
+  isFailed: boolean
+}): Promise<string | null> {
+  const { sellerType, cleanId, ftxnId, transactionId, payerMsisdn, amount, isSuccess, isFailed } = params
+  const conds: any[] = []
+  const ownerField =
+    sellerType === PlanType.PRODUCT_SERVICE
+      ? "sellerId"
+      : sellerType === PlanType.HOTEL
+      ? "hotelSellerId"
+      : "restaurantSellerId"
+
+  if (cleanId) {
+    conds.push({ id: cleanId }, { [ownerField]: cleanId }, { afriFtxnId: cleanId })
+  }
+  if (ftxnId) {
+    conds.push({ afriFtxnId: ftxnId }, { afriTxnId: ftxnId })
+  }
+  if (transactionId) {
+    conds.push({ afriTxnId: transactionId })
+  }
+  if (conds.length === 0) return null
+
+  const findSub = async () => {
+    if (sellerType === PlanType.PRODUCT_SERVICE) {
+      return prisma.subscription.findFirst({ where: { OR: conds } }).catch(() => null)
+    }
+    if (sellerType === PlanType.HOTEL) {
+      return prisma.hotelSubscription.findFirst({ where: { OR: conds } }).catch(() => null)
+    }
+    return prisma.restaurantSubscription.findFirst({ where: { OR: conds } }).catch(() => null)
+  }
+
+  const sub: any = await findSub()
+  if (!sub) return null
+
+  const categoryLabel =
+    sellerType === PlanType.PRODUCT_SERVICE
+      ? "PRODUCT_OR_SERVICE_SELLER_SUBSCRIPTION"
+      : sellerType === PlanType.HOTEL
+      ? "HOTEL_SELLER_SUBSCRIPTION"
+      : "RESTAURANT_SELLER_SUBSCRIPTION"
+
+  console.log(`[AfriMoney Callback] Matched Legacy ${sellerType} Subscription (id: ${sub.id})`)
+
+  const updateSub = async (data: any) => {
+    if (sellerType === PlanType.PRODUCT_SERVICE) {
+      await prisma.subscription.update({ where: { id: sub.id }, data })
+    } else if (sellerType === PlanType.HOTEL) {
+      await prisma.hotelSubscription.update({ where: { id: sub.id }, data })
+    } else {
+      await prisma.restaurantSubscription.update({ where: { id: sub.id }, data })
+    }
+  }
+
+  if (isSuccess) {
+    // Idempotency: ignore duplicate success callbacks for the same transaction
+    const alreadyActivatedSameTxn = Boolean(
+      sub.status === "ACTIVE" &&
+        ((transactionId && sub.afriTxnId === transactionId) ||
+          (ftxnId && sub.afriFtxnId === ftxnId))
+    )
+    if (alreadyActivatedSameTxn) {
+      return categoryLabel
+    }
+
+    const plan = await prisma.plan
+      .findUnique({ where: { id: sub.planId }, select: { name: true, displayName: true, duration: true } })
+      .catch(() => null)
+    const durationDays = plan?.duration || 30
+    const now = new Date()
+    const periodEnd =
+      sub.currentPeriodEnd && sub.currentPeriodEnd > now
+        ? new Date(sub.currentPeriodEnd.getTime() + durationDays * 24 * 60 * 60 * 1000)
+        : new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000)
+
+    await updateSub({
+      status: "ACTIVE",
+      provider: "afrimoney",
+      paymentMethod: "AFRIMONEY",
+      latestTransactionId: transactionId || sub.latestTransactionId,
+      afriTxnId: transactionId || sub.afriTxnId,
+      afriFtxnId: ftxnId || sub.afriFtxnId,
+      afriMsisdn: payerMsisdn || sub.afriMsisdn,
+      paidPrice: amount ?? sub.paidPrice,
+      paidAt: sub.paidAt || now,
+      currentPeriodStart: sub.currentPeriodStart || now,
+      currentPeriodEnd: periodEnd,
+    })
+
+    await notifySubscriptionActivated({
+      sellerType,
+      sellerId: sub[ownerField],
+      planName: plan?.displayName || plan?.name || "Subscription",
+      status: "ACTIVE",
+      periodEnd,
+      paymentMethod: "AFRIMONEY",
+    })
+  } else if (isFailed && sub.status !== "ACTIVE") {
+    await updateSub({
+      afriTxnId: transactionId || sub.afriTxnId,
+      afriFtxnId: ftxnId || sub.afriFtxnId,
+      afriMsisdn: payerMsisdn || sub.afriMsisdn,
+    })
+  }
+
+  return categoryLabel
+}
+
 /**
  * AfriMoney Payment Webhook Callback Endpoint
  *
@@ -59,6 +175,23 @@ async function extractCallbackBody(request: NextRequest): Promise<any | null> {
  * 6. (No prefix / MMTransactionID-only Mobiquity callback) ➔ Sequential fallback via afriTxnId / ID
  */
 export async function POST(request: NextRequest) {
+  // Optional strict bridge/webhook secret check when enabled in environment
+  const requireBridgeKey = process.env.AFRIMONEY_REQUIRE_CALLBACK_KEY === "true"
+  const expectedCallbackSecret =
+    process.env.AFRIMONEY_CALLBACK_SECRET?.trim() ||
+    (requireBridgeKey ? process.env.AFRIMONEY_BRIDGE_KEY?.trim() : "")
+  if (expectedCallbackSecret) {
+    const providedSecret =
+      request.headers.get("x-bridge-key")?.trim() ||
+      request.headers.get("x-callback-secret")?.trim() ||
+      new URL(request.url).searchParams.get("secret")?.trim() ||
+      ""
+    if (providedSecret !== expectedCallbackSecret) {
+      console.warn("[AfriMoney Callback] Rejected request with missing or invalid callback secret")
+      return NextResponse.json({ status: 401, message: "Unauthorized" }, { status: 401 })
+    }
+  }
+
   const body = await extractCallbackBody(request)
   if (!body || typeof body !== "object") {
     console.warn("[AfriMoney Callback] Received non-JSON or empty payload")
@@ -340,211 +473,19 @@ export async function POST(request: NextRequest) {
           }
         }
 
-        // 4B. Legacy Product & Service Sellers (Subscription table fallback)
-        if (!matchedCategory) {
-          const subConditions: any[] = []
-          if (cleanId) {
-            subConditions.push({ id: cleanId }, { sellerId: cleanId }, { afriFtxnId: cleanId })
-          }
-          if (ftxnId) {
-            subConditions.push({ afriFtxnId: ftxnId })
-          }
-          if (transactionId) {
-            subConditions.push({ afriTxnId: transactionId })
-          }
-
-          const sub =
-            subConditions.length > 0
-              ? await prisma.subscription.findFirst({ where: { OR: subConditions } }).catch(() => null)
-              : null
-
-          if (sub) {
-            matchedCategory = "PRODUCT_OR_SERVICE_SELLER_SUBSCRIPTION"
-            console.log(`[AfriMoney Callback] Matched Legacy Product/Service Subscription (id: ${sub.id})`)
-
-            const now = new Date()
-            const periodEnd =
-              sub.currentPeriodEnd && sub.currentPeriodEnd > now
-                ? new Date(sub.currentPeriodEnd.getTime() + 30 * 24 * 60 * 60 * 1000)
-                : new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000)
-
-            const alreadyNotified = Boolean(
-              isSuccess && sub.status === "ACTIVE" && transactionId && sub.afriTxnId === transactionId
-            )
-
-            await prisma.subscription.update({
-              where: { id: sub.id },
-              data: {
-                status: isSuccess ? "ACTIVE" : sub.status,
-                provider: "afrimoney",
-                paymentMethod: "AFRIMONEY",
-                latestTransactionId: transactionId || sub.latestTransactionId,
-                afriTxnId: transactionId || sub.afriTxnId,
-                afriFtxnId: ftxnId || sub.afriFtxnId,
-                afriMsisdn: payerMsisdn || sub.afriMsisdn,
-                paidPrice: amount ?? sub.paidPrice,
-                paidAt: isSuccess ? sub.paidAt || now : sub.paidAt,
-                currentPeriodStart: isSuccess ? sub.currentPeriodStart || now : sub.currentPeriodStart,
-                currentPeriodEnd: isSuccess ? periodEnd : sub.currentPeriodEnd,
-              },
-            })
-
-            if (isSuccess && !alreadyNotified) {
-              const plan = await prisma.plan
-                .findUnique({ where: { id: sub.planId }, select: { name: true, displayName: true } })
-                .catch(() => null)
-              await notifySubscriptionActivated({
-                sellerType: PlanType.PRODUCT_SERVICE,
-                sellerId: sub.sellerId,
-                planName: plan?.displayName || plan?.name || "Subscription",
-                status: "ACTIVE",
-                periodEnd,
-                paymentMethod: "AFRIMONEY",
-              })
-            }
-          }
-        }
-
-        // 4C. Legacy Hotel Sellers (HotelSubscription table fallback)
-        if (!matchedCategory) {
-          const hotelConditions: any[] = []
-          if (cleanId) {
-            hotelConditions.push({ id: cleanId }, { hotelSellerId: cleanId }, { afriFtxnId: cleanId })
-          }
-          if (ftxnId) {
-            hotelConditions.push({ afriFtxnId: ftxnId })
-          }
-          if (transactionId) {
-            hotelConditions.push({ afriTxnId: transactionId })
-          }
-
-          const hotelSub =
-            hotelConditions.length > 0
-              ? await prisma.hotelSubscription.findFirst({ where: { OR: hotelConditions } }).catch(() => null)
-              : null
-
-          if (hotelSub) {
-            matchedCategory = "HOTEL_SELLER_SUBSCRIPTION"
-            console.log(`[AfriMoney Callback] Matched Legacy Hotel Subscription (id: ${hotelSub.id})`)
-
-            const now = new Date()
-            const periodEnd =
-              hotelSub.currentPeriodEnd && hotelSub.currentPeriodEnd > now
-                ? new Date(hotelSub.currentPeriodEnd.getTime() + 30 * 24 * 60 * 60 * 1000)
-                : new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000)
-
-            const alreadyNotified = Boolean(
-              isSuccess &&
-                hotelSub.status === "ACTIVE" &&
-                transactionId &&
-                hotelSub.afriTxnId === transactionId
-            )
-
-            await prisma.hotelSubscription.update({
-              where: { id: hotelSub.id },
-              data: {
-                status: isSuccess ? "ACTIVE" : hotelSub.status,
-                provider: "afrimoney",
-                paymentMethod: "AFRIMONEY",
-                latestTransactionId: transactionId || hotelSub.latestTransactionId,
-                afriTxnId: transactionId || hotelSub.afriTxnId,
-                afriFtxnId: ftxnId || hotelSub.afriFtxnId,
-                afriMsisdn: payerMsisdn || hotelSub.afriMsisdn,
-                paidPrice: amount ?? hotelSub.paidPrice,
-                paidAt: isSuccess ? hotelSub.paidAt || now : hotelSub.paidAt,
-                currentPeriodStart: isSuccess
-                  ? hotelSub.currentPeriodStart || now
-                  : hotelSub.currentPeriodStart,
-                currentPeriodEnd: isSuccess ? periodEnd : hotelSub.currentPeriodEnd,
-              },
-            })
-
-            if (isSuccess && !alreadyNotified) {
-              const plan = await prisma.plan
-                .findUnique({ where: { id: hotelSub.planId }, select: { name: true, displayName: true } })
-                .catch(() => null)
-              await notifySubscriptionActivated({
-                sellerType: PlanType.HOTEL,
-                sellerId: hotelSub.hotelSellerId,
-                planName: plan?.displayName || plan?.name || "Subscription",
-                status: "ACTIVE",
-                periodEnd,
-                paymentMethod: "AFRIMONEY",
-              })
-            }
-          }
-        }
-
-        // 4D. Legacy Restaurant Sellers (RestaurantSubscription table fallback)
-        if (!matchedCategory) {
-          const restConditions: any[] = []
-          if (cleanId) {
-            restConditions.push(
-              { id: cleanId },
-              { restaurantSellerId: cleanId },
-              { afriFtxnId: cleanId }
-            )
-          }
-          if (ftxnId) {
-            restConditions.push({ afriFtxnId: ftxnId })
-          }
-          if (transactionId) {
-            restConditions.push({ afriTxnId: transactionId })
-          }
-
-          const restSub =
-            restConditions.length > 0
-              ? await prisma.restaurantSubscription.findFirst({ where: { OR: restConditions } }).catch(() => null)
-              : null
-
-          if (restSub) {
-            matchedCategory = "RESTAURANT_SELLER_SUBSCRIPTION"
-            console.log(`[AfriMoney Callback] Matched Legacy Restaurant Subscription (id: ${restSub.id})`)
-
-            const now = new Date()
-            const periodEnd =
-              restSub.currentPeriodEnd && restSub.currentPeriodEnd > now
-                ? new Date(restSub.currentPeriodEnd.getTime() + 30 * 24 * 60 * 60 * 1000)
-                : new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000)
-
-            const alreadyNotified = Boolean(
-              isSuccess &&
-                restSub.status === "ACTIVE" &&
-                transactionId &&
-                restSub.afriTxnId === transactionId
-            )
-
-            await prisma.restaurantSubscription.update({
-              where: { id: restSub.id },
-              data: {
-                status: isSuccess ? "ACTIVE" : restSub.status,
-                provider: "afrimoney",
-                paymentMethod: "AFRIMONEY",
-                latestTransactionId: transactionId || restSub.latestTransactionId,
-                afriTxnId: transactionId || restSub.afriTxnId,
-                afriFtxnId: ftxnId || restSub.afriFtxnId,
-                afriMsisdn: payerMsisdn || restSub.afriMsisdn,
-                paidPrice: amount ?? restSub.paidPrice,
-                paidAt: isSuccess ? restSub.paidAt || now : restSub.paidAt,
-                currentPeriodStart: isSuccess ? restSub.currentPeriodStart || now : restSub.currentPeriodStart,
-                currentPeriodEnd: isSuccess ? periodEnd : restSub.currentPeriodEnd,
-              },
-            })
-
-            if (isSuccess && !alreadyNotified) {
-              const plan = await prisma.plan
-                .findUnique({ where: { id: restSub.planId }, select: { name: true, displayName: true } })
-                .catch(() => null)
-              await notifySubscriptionActivated({
-                sellerType: PlanType.RESTAURANT,
-                sellerId: restSub.restaurantSellerId,
-                planName: plan?.displayName || plan?.name || "Subscription",
-                status: "ACTIVE",
-                periodEnd,
-                paymentMethod: "AFRIMONEY",
-              })
-            }
-          }
+        // 4B/4C/4D. Legacy Seller Subscriptions (Subscription / HotelSubscription / RestaurantSubscription fallbacks)
+        for (const legacyType of [PlanType.PRODUCT_SERVICE, PlanType.HOTEL, PlanType.RESTAURANT]) {
+          if (matchedCategory) break
+          matchedCategory = await handleLegacySubscriptionFallback({
+            sellerType: legacyType,
+            cleanId,
+            ftxnId,
+            transactionId,
+            payerMsisdn,
+            amount,
+            isSuccess,
+            isFailed,
+          })
         }
       }
 

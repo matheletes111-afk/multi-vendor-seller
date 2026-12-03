@@ -17,9 +17,9 @@ import { resolveCheckoutOrderCoords } from "@/lib/order-location"
 export const dynamic = "force-dynamic"
 
 const CHECKOUT_CART_INCLUDE = {
-  product: { select: { sellerId: true, name: true, isDeleted: true } },
+  product: { select: { sellerId: true, name: true, isActive: true, isDeleted: true } },
   productVariant: { select: { name: true, weight: true, height: true, width: true, depth: true } },
-  service: { select: { sellerId: true, name: true, isDeleted: true } },
+  service: { select: { sellerId: true, name: true, isActive: true, isDeleted: true } },
   servicePackage: { select: { name: true } },
 } as const
 
@@ -114,15 +114,15 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ success: false, error: "Cart is empty" }, { status: 400 })
   }
 
-  // Double check that No products/services in cart were recently deleted
+  // Double check that no products/services in cart were recently deleted or made inactive
   for (const item of items) {
-    if (item.productId && (!item.product || (item.product as any).isDeleted)) {
+    if (item.productId && (!item.product || item.product.isDeleted || !item.product.isActive)) {
       return NextResponse.json(
         { success: false, error: `Product "${item.product?.name || 'Unknown'}" is no longer available.` },
         { status: 400 }
       )
     }
-    if (item.serviceId && (!item.service || (item.service as any).isDeleted)) {
+    if (item.serviceId && (!item.service || item.service.isDeleted || !item.service.isActive)) {
       return NextResponse.json(
         { success: false, error: `Service "${item.service?.name || 'Unknown'}" is no longer available.` },
         { status: 400 }
@@ -340,102 +340,121 @@ export async function POST(request: NextRequest) {
   })
 
   const dropoffCoords = await resolveCheckoutOrderCoords(address)
-  const order = await prisma.$transaction(async (tx) => {
-    const orderNumber = await allocateNextOrderNumberTx(tx)
-    const newOrder = await tx.order.create({
-      data: {
-        orderNumber,
-        customerId: auth.userId,
-        sellerId: null,
-        status: "PENDING",
-        totalAmount,
-        subtotal,
-        tax,
-        shipping,
-        weightShippingFee: shippingBreakup.weightShippingFee,
-        dimensionShippingFee: shippingBreakup.dimensionShippingFee,
-        regionShippingFee: shippingBreakup.regionShippingFee,
-        commission: totalOrderCommission,
-        commissionRate: itemCommissionData.length > 0 ? itemCommissionData[0].effectiveRate : defaultProductRate,
-        paymentStatus: "PENDING",
-        paymentMethod: requestedPaymentMethod,
-        shippingFullName: address.fullName,
-        shippingPhone: address.phone,
-        shippingAddressLine1: address.addressLine1,
-        shippingAddressLine2: address.addressLine2,
-        shippingCity: address.city,
-        shippingState: address.state,
-        shippingPostalCode: address.postalCode,
-        shippingCountry: address.country,
-        shippingLatitude: dropoffCoords?.latitude ?? null,
-        shippingLongitude: dropoffCoords?.longitude ?? null,
-        couponId: coupon ? (coupon as any).id : null,
-        couponCode: coupon ? (coupon as any).code : null,
-        couponDiscount,
-      },
-    })
-    if (coupon) {
-      await tx.couponUsage.create({
+  let order: Awaited<ReturnType<typeof prisma.order.create>>
+  try {
+    order = await prisma.$transaction(async (tx) => {
+      const orderNumber = await allocateNextOrderNumberTx(tx)
+      const newOrder = await tx.order.create({
         data: {
-          couponId: (coupon as any).id,
-          userId: auth.userId,
-          orderId: newOrder.id,
+          orderNumber,
+          customerId: auth.userId,
+          sellerId: null,
+          status: "PENDING",
+          totalAmount,
+          subtotal,
+          tax,
+          shipping,
+          weightShippingFee: shippingBreakup.weightShippingFee,
+          dimensionShippingFee: shippingBreakup.dimensionShippingFee,
+          regionShippingFee: shippingBreakup.regionShippingFee,
+          commission: totalOrderCommission,
+          commissionRate: itemCommissionData.length > 0 ? itemCommissionData[0].effectiveRate : defaultProductRate,
+          paymentStatus: "PENDING",
+          paymentMethod: requestedPaymentMethod,
+          shippingFullName: address.fullName,
+          shippingPhone: address.phone,
+          shippingAddressLine1: address.addressLine1,
+          shippingAddressLine2: address.addressLine2,
+          shippingCity: address.city,
+          shippingState: address.state,
+          shippingPostalCode: address.postalCode,
+          shippingCountry: address.country,
+          shippingLatitude: dropoffCoords?.latitude ?? null,
+          shippingLongitude: dropoffCoords?.longitude ?? null,
+          couponId: coupon ? (coupon as any).id : null,
+          couponCode: coupon ? (coupon as any).code : null,
+          couponDiscount,
         },
       })
-    }
-    return newOrder
-  })
+      if (coupon) {
+        await tx.couponUsage.create({
+          data: {
+            couponId: (coupon as any).id,
+            userId: auth.userId,
+            orderId: newOrder.id,
+          },
+        })
+      }
 
-  for (let idx = 0; idx < normalizedItems.length; idx++) {
-    const row = normalizedItems[idx]
-    const { productName, serviceName } = getItemName(row.item)
-    const lineTotalInclGst = row.item.totalPriceInclGst ?? row.item.totalPrice + row.item.totalGst
-    const itemData = itemCommissionData[idx]
+      for (let idx = 0; idx < normalizedItems.length; idx++) {
+        const row = normalizedItems[idx]
+        const { productName, serviceName } = getItemName(row.item)
+        const lineTotalInclGst = row.item.totalPriceInclGst ?? row.item.totalPrice + row.item.totalGst
+        const itemData = itemCommissionData[idx]
 
-    const createdOrderItem = await prisma.orderItem.create({
-      data: {
-        orderId: order.id,
-        sellerId: row.sellerId,
-        productId: row.item.productId,
-        productVariantId: row.item.productVariantId,
-        serviceId: row.item.serviceId,
-        servicePackageId: row.item.servicePackageId,
-        serviceSlotId: row.item.serviceSlotId,
-        productNameSnapshot: productName,
-        serviceNameSnapshot: serviceName,
-        quantity: row.item.quantity,
-        price: row.item.unitPrice,
-        subtotal: row.item.totalPrice,
-        hasGst: row.item.hasGst,
-        gstAmount: row.item.totalGst,
-        subtotalInclGst: lineTotalInclGst,
-        itemStatus: (requestedPaymentMethod === "AFRIMONEY" || requestedPaymentMethod === "FLOAT") ? "PENDING" : "CONFIRMED",
-        settlementStatus: (requestedPaymentMethod === "AFRIMONEY" || requestedPaymentMethod === "FLOAT") ? "ESCROW_HELD" : "PENDING",
-        shippingAmount: itemData.itemShippingAmount,
-        commissionAmount: itemData.itemCommissionAmount,
-        commissionRateSnapshot: itemData.effectiveRate,
-      },
+        const createdOrderItem = await tx.orderItem.create({
+          data: {
+            orderId: newOrder.id,
+            sellerId: row.sellerId,
+            productId: row.item.productId,
+            productVariantId: row.item.productVariantId,
+            serviceId: row.item.serviceId,
+            servicePackageId: row.item.servicePackageId,
+            serviceSlotId: row.item.serviceSlotId,
+            productNameSnapshot: productName,
+            serviceNameSnapshot: serviceName,
+            quantity: row.item.quantity,
+            price: row.item.unitPrice,
+            subtotal: row.item.totalPrice,
+            hasGst: row.item.hasGst,
+            gstAmount: row.item.totalGst,
+            subtotalInclGst: lineTotalInclGst,
+            itemStatus: "PENDING",
+            settlementStatus: (requestedPaymentMethod === "AFRIMONEY" || requestedPaymentMethod === "FLOAT") ? "ESCROW_HELD" : "PENDING",
+            shippingAmount: itemData.itemShippingAmount,
+            commissionAmount: itemData.itemCommissionAmount,
+            commissionRateSnapshot: itemData.effectiveRate,
+          },
+        })
+
+        await tx.orderItemStatusHistory.create({
+          data: {
+            orderItemId: createdOrderItem.id,
+            status: "PENDING",
+            note: requestedPaymentMethod === "AFRIMONEY"
+              ? "Order placed, awaiting AfriMoney payment"
+              : requestedPaymentMethod === "FLOAT"
+              ? "Order placed, awaiting Float card payment"
+              : "Order placed with Cash on Delivery",
+            location: "Mobile Checkout",
+          },
+        })
+
+        if (row.item.productVariantId) {
+          const updatedVariant = await tx.productVariant.updateMany({
+            where: {
+              id: row.item.productVariantId,
+              stock: { gte: row.item.quantity },
+            },
+            data: { stock: { decrement: row.item.quantity } },
+          })
+          if (updatedVariant.count === 0) {
+            throw new Error(`INSUFFICIENT_STOCK:${productName || "Item"}`)
+          }
+        }
+      }
+
+      return newOrder
     })
-
-    await prisma.orderItemStatusHistory.create({
-      data: {
-        orderItemId: createdOrderItem.id,
-        status: (requestedPaymentMethod === "AFRIMONEY" || requestedPaymentMethod === "FLOAT") ? "PENDING" : "CONFIRMED",
-        note: requestedPaymentMethod === "AFRIMONEY"
-          ? "Order placed, awaiting AfriMoney payment"
-          : requestedPaymentMethod === "FLOAT"
-          ? "Order placed, awaiting Float card payment"
-          : "Order placed with Cash on Delivery",
-        location: "Mobile Checkout",
-      },
-    }).catch(() => null)
-
-    if (row.item.productVariantId) {
-      await prisma.productVariant.update({
-        where: { id: row.item.productVariantId },
-        data: { stock: { decrement: row.item.quantity } },
-      })
+  } catch (txErr: any) {
+    if (String(txErr?.message || "").startsWith("INSUFFICIENT_STOCK:")) {
+      const itemName = String(txErr.message).slice("INSUFFICIENT_STOCK:".length)
+      return NextResponse.json(
+        { success: false, error: `Insufficient stock for "${itemName}". Please update your cart and try again.` },
+        { status: 409 }
+      )
     }
+    throw txErr
   }
 
   let afriTxnId: string | undefined = undefined
@@ -445,10 +464,10 @@ export async function POST(request: NextRequest) {
   let flotCode: string | null = null
   let flotOrderId: string | null = null
 
-  if (requestedPaymentMethod === "AFRIMONEY" && totalAmount <= 0) {
+  if ((requestedPaymentMethod === "AFRIMONEY" || requestedPaymentMethod === "FLOAT") && totalAmount <= 0) {
     await reconcileOrderPayment(order.id, {
       outcome: "COMPLETED",
-      method: "AFRIMONEY",
+      method: requestedPaymentMethod,
       sourceLabel: "Mobile 100% Coupon Checkout",
     })
   } else if (requestedPaymentMethod === "AFRIMONEY") {

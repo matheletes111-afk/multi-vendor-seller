@@ -97,6 +97,7 @@ export async function GET(
     select: {
       id: true,
       title: true,
+      customerUserId: true,
       paymentStatus: true,
       paymentMethod: true,
       payableAmount: true,
@@ -105,11 +106,24 @@ export async function GET(
       afriTxnId: true,
       afriFtxnId: true,
       afriMsisdn: true,
+      seller: { select: { userId: true } },
+      hotelSeller: { select: { userId: true } },
+      restaurantSeller: { select: { userId: true } },
     },
   })
 
   if (!ad) {
     return NextResponse.json({ error: "Ad not found" }, { status: 404 })
+  }
+
+  const isOwner =
+    ad.customerUserId === session.user.id ||
+    ad.seller?.userId === session.user.id ||
+    ad.hotelSeller?.userId === session.user.id ||
+    ad.restaurantSeller?.userId === session.user.id
+
+  if (!isOwner && !isAdmin(session.user)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 })
   }
 
   if (
@@ -119,6 +133,7 @@ export async function GET(
     const rec = await reconcileAdPayment({ adId: id, allowRecheckFailed }).catch(() => null)
     if (rec?.ad) {
       ad = {
+        ...ad,
         id: rec.ad.id,
         title: rec.ad.title,
         paymentStatus: rec.ad.paymentStatus,

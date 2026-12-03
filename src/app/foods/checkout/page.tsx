@@ -587,7 +587,7 @@ function CheckoutContent() {
 
           const orderId = orderData.data.id
           let floatAttempts = 0
-          const maxFloatAttempts = 40 // 40 * 3s = 120s
+          const maxFloatAttempts = AFRIMONEY_POLL_MAX_ATTEMPTS // 100 * 3s = 300s (5 minutes)
           if (floatPollIntervalRef.current) clearInterval(floatPollIntervalRef.current)
           floatPollIntervalRef.current = setInterval(async () => {
             floatAttempts++
@@ -604,6 +604,15 @@ function CheckoutContent() {
                 }
                 router.push("/customer/food-orders")
                 return
+              } else if (verifyData.paymentStatus === "FAILED") {
+                if (floatPollIntervalRef.current) {
+                  clearInterval(floatPollIntervalRef.current)
+                  floatPollIntervalRef.current = null
+                }
+                setWaitingForFloat(false)
+                setSubmittingOrder(false)
+                setErrorMessage("Float card payment was declined or failed. You may retry or choose another payment method.")
+                return
               }
             } catch (err) {
               console.warn("Food order Float verification error:", err)
@@ -614,8 +623,9 @@ function CheckoutContent() {
                 clearInterval(floatPollIntervalRef.current)
                 floatPollIntervalRef.current = null
               }
+              setErrorMessage("Automatic checking paused after 5 minutes. If you finished Float payment, click 'Check Payment Status'.")
             }
-          }, 3000)
+          }, AFRIMONEY_POLL_INTERVAL_MS)
           return
         }
 

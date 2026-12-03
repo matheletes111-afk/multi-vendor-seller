@@ -249,12 +249,18 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     let flotCode: string | null = null
     let flotOrderId: string | null = null
 
-    if (requestedPaymentMethod === "AFRIMONEY" && booking.totalPrice <= 0) {
-      await reconcileHotelBookingPayment(booking.id, {
+    if ((requestedPaymentMethod === "AFRIMONEY" || requestedPaymentMethod === "FLOAT") && booking.totalPrice <= 0) {
+      const reconciled = await reconcileHotelBookingPayment(booking.id, {
         outcome: "COMPLETED",
-        method: "AFRIMONEY",
+        method: requestedPaymentMethod,
         sourceLabel: "100% Coupon Hotel Booking",
       })
+      if (reconciled) {
+        booking.status = "CONFIRMED"
+        booking.paymentStatus = "COMPLETED"
+        booking.settlementStatus = "ESCROW_HELD"
+        booking.paidAt = reconciled.paidAt ?? new Date()
+      }
     } else if (requestedPaymentMethod === "AFRIMONEY") {
       const externalRef = buildAfriMoneyExternalRef("HTL", booking.id)
       try {

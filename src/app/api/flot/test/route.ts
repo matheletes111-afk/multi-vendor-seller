@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic"
  */
 export async function GET(request: NextRequest) {
   // Lock down: Disabled in production
-  if (process.env.NODE_ENV === "production" || process.env.NODE_ENV === "development") {
+  if (process.env.NODE_ENV === "production") {
     return NextResponse.json(
       { success: false, error: "Not Found" },
       { status: 404 }

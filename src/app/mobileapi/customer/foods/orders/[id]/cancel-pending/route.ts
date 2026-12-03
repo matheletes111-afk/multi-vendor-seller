@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { getMobileCustomerAuth } from "@/app/mobileapi/_helpers/customer-auth"
 import { prisma } from "@/lib/prisma"
+import { verifyCustomerFoodOrderPayment } from "@/lib/afrimoney-reconcile"
 
 export const dynamic = "force-dynamic"
 
@@ -34,15 +35,31 @@ export async function POST(
     })
   }
 
-  // Cancel order & release resources
-  await prisma.foodOrder.update({
-    where: { id: foodOrder.id },
+  const liveCheck = await verifyCustomerFoodOrderPayment(foodOrder.id, authStatus.userId, { isMobile: true }).catch(() => null)
+  if (liveCheck?.paymentStatus === "COMPLETED" || liveCheck?.status === "CONFIRMED") {
+    return NextResponse.json({
+      success: false,
+      message: "Food order payment is already completed.",
+      status: liveCheck.status,
+      paymentStatus: "COMPLETED",
+    })
+  }
+
+  // Atomically cancel order & release resources
+  const cancelled = await prisma.foodOrder.updateMany({
+    where: { id: foodOrder.id, paymentStatus: "PENDING", status: "PENDING" },
     data: {
       status: "CANCELLED",
       paymentStatus: "FAILED",
       settlementStatus: "CANCELLED",
     },
   })
+  if (cancelled.count === 0) {
+    return NextResponse.json({
+      success: false,
+      message: "Food order is already confirmed or completed.",
+    })
+  }
 
   // Release coupon if used
   await prisma.couponUsage.deleteMany({

@@ -247,7 +247,7 @@ export async function POST(request: NextRequest) {
           sellerNetPayout,
           paymentMethod: requestedPaymentMethod,
           paymentStatus: "PENDING",
-          settlementStatus: requestedPaymentMethod === "AFRIMONEY" ? "ESCROW_HELD" : "PENDING",
+          settlementStatus: (requestedPaymentMethod === "AFRIMONEY" || requestedPaymentMethod === "FLOAT") ? "ESCROW_HELD" : "PENDING",
           totalAmount: finalAmount,
           deliveryFullName,
           deliveryPhone,
@@ -287,12 +287,18 @@ export async function POST(request: NextRequest) {
     let flotCode: string | null = null
     let flotOrderId: string | null = null
 
-    if (requestedPaymentMethod === "AFRIMONEY" && result.totalAmount <= 0) {
-      await reconcileFoodOrderPayment(result.id, {
+    if ((requestedPaymentMethod === "AFRIMONEY" || requestedPaymentMethod === "FLOAT") && result.totalAmount <= 0) {
+      const reconciled = await reconcileFoodOrderPayment(result.id, {
         outcome: "COMPLETED",
-        method: "AFRIMONEY",
+        method: requestedPaymentMethod,
         sourceLabel: "100% Coupon Food Checkout",
       })
+      if (reconciled) {
+        result.status = "CONFIRMED"
+        result.paymentStatus = "COMPLETED"
+        result.settlementStatus = "ESCROW_HELD"
+        result.paidAt = reconciled.paidAt ?? new Date()
+      }
     } else if (requestedPaymentMethod === "AFRIMONEY") {
       const externalRef = buildAfriMoneyExternalRef("FOOD", result.id)
       try {

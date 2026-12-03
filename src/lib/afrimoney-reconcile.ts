@@ -19,6 +19,8 @@ export interface ReconcileGatewayPaymentInput {
   method: PaymentGatewayMethod
   txnId?: string | null
   ftxnId?: string | null
+  flotOrderId?: string | null
+  flotRequestId?: string | null
   payerMsisdn?: string | null
   amount?: number | null
   sourceLabel: string
@@ -44,13 +46,30 @@ export async function reconcileOrderPayment(
   })
   if (!order) return null
 
-  const { outcome, method, txnId, ftxnId, payerMsisdn, amount, sourceLabel, rawMetadata } = input
+  const {
+    outcome,
+    method,
+    txnId,
+    ftxnId,
+    flotOrderId,
+    flotRequestId,
+    payerMsisdn,
+    amount,
+    sourceLabel,
+    rawMetadata,
+  } = input
 
   if (outcome === "COMPLETED") {
     const wasCancelled = order.status === "CANCELLED"
     const nextStatus =
       order.status === "PENDING" || wasCancelled ? "CONFIRMED" : order.status
     const now = order.paidAt || new Date()
+    const nextFlotRequestId =
+      flotRequestId !== undefined
+        ? flotRequestId
+        : order.flotRequestId?.startsWith("FAIL:")
+        ? null
+        : order.flotRequestId
 
     const transitioned = await prisma.order.updateMany({
       where: { id: order.id, paymentStatus: { not: "COMPLETED" } },
@@ -64,7 +83,10 @@ export async function reconcileOrderPayment(
               afriFtxnId: ftxnId || order.afriFtxnId,
               afriMsisdn: payerMsisdn || order.afriMsisdn,
             }
-          : {}),
+          : {
+              flotOrderId: flotOrderId || order.flotOrderId,
+              flotRequestId: nextFlotRequestId,
+            }),
         paidAt: now,
       },
     })
@@ -281,13 +303,19 @@ export async function reconcileFoodOrderPayment(
   })
   if (!foodOrder) return null
 
-  const { outcome, method, txnId, ftxnId, payerMsisdn } = input
+  const { outcome, method, txnId, ftxnId, flotOrderId, flotRequestId, payerMsisdn } = input
 
   if (outcome === "COMPLETED") {
     const wasCancelled = foodOrder.status === "CANCELLED"
     const nextStatus =
       foodOrder.status === "PENDING" || wasCancelled ? "CONFIRMED" : foodOrder.status
     const now = foodOrder.paidAt || new Date()
+    const nextFlotRequestId =
+      flotRequestId !== undefined
+        ? flotRequestId
+        : foodOrder.flotRequestId?.startsWith("FAIL:")
+        ? null
+        : foodOrder.flotRequestId
 
     const transitioned = await prisma.foodOrder.updateMany({
       where: { id: foodOrder.id, paymentStatus: { not: "COMPLETED" } },
@@ -302,7 +330,10 @@ export async function reconcileFoodOrderPayment(
               afriFtxnId: ftxnId || foodOrder.afriFtxnId,
               afriMsisdn: payerMsisdn || foodOrder.afriMsisdn,
             }
-          : {}),
+          : {
+              flotOrderId: flotOrderId || foodOrder.flotOrderId,
+              flotRequestId: nextFlotRequestId,
+            }),
         paidAt: now,
       },
     })
@@ -386,11 +417,17 @@ export async function reconcileHotelBookingPayment(
   })
   if (!booking) return null
 
-  const { outcome, method, txnId, ftxnId, payerMsisdn } = input
+  const { outcome, method, txnId, ftxnId, flotOrderId, flotRequestId, payerMsisdn } = input
 
   if (outcome === "COMPLETED") {
     const wasCancelled = booking.status === "CANCELLED"
     const now = booking.paidAt || new Date()
+    const nextFlotRequestId =
+      flotRequestId !== undefined
+        ? flotRequestId
+        : booking.flotRequestId?.startsWith("FAIL:")
+        ? null
+        : booking.flotRequestId
 
     const transitioned = await prisma.hotelBooking.updateMany({
       where: { id: booking.id, paymentStatus: { not: "COMPLETED" } },
@@ -405,7 +442,10 @@ export async function reconcileHotelBookingPayment(
               afriFtxnId: ftxnId || booking.afriFtxnId,
               afriMsisdn: payerMsisdn || booking.afriMsisdn,
             }
-          : {}),
+          : {
+              flotOrderId: flotOrderId || booking.flotOrderId,
+              flotRequestId: nextFlotRequestId,
+            }),
         paidAt: now,
       },
     })

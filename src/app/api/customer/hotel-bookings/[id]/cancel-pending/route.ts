@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { getMobileCustomerAuth } from "@/app/mobileapi/_helpers/customer-auth"
 import { prisma } from "@/lib/prisma"
+import { verifyCustomerHotelBookingPayment } from "@/lib/afrimoney-reconcile"
 
 export const dynamic = "force-dynamic"
 
@@ -45,15 +46,31 @@ export async function POST(
     })
   }
 
-  // Cancel booking & payment
-  await prisma.hotelBooking.update({
-    where: { id: booking.id },
+  const liveCheck = await verifyCustomerHotelBookingPayment(booking.id, customerId, { isMobile: false }).catch(() => null)
+  if (liveCheck?.paymentStatus === "COMPLETED" || liveCheck?.status === "CONFIRMED") {
+    return NextResponse.json({
+      success: false,
+      message: "Hotel booking payment is already completed.",
+      status: liveCheck.status,
+      paymentStatus: "COMPLETED",
+    })
+  }
+
+  // Atomically cancel booking & payment
+  const cancelled = await prisma.hotelBooking.updateMany({
+    where: { id: booking.id, paymentStatus: "PENDING", status: "PENDING" },
     data: {
       status: "CANCELLED",
       paymentStatus: "FAILED",
       settlementStatus: "CANCELLED",
     },
   })
+  if (cancelled.count === 0) {
+    return NextResponse.json({
+      success: false,
+      message: "Hotel booking is already completed or processed.",
+    })
+  }
 
   // Rollback room availability (date-range matches UTC midnight dates safely across timezones)
   try {

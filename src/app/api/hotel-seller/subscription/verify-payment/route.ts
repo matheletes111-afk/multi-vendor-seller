@@ -33,7 +33,8 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 })
     }
 
-    const result = await verifySubscriptionPaymentStatus(purchaseId)
+    const allowRecheckFailed = searchParams.get("recheck") === "true"
+    const result = await verifySubscriptionPaymentStatus(purchaseId, { allowRecheckFailed })
     return NextResponse.json(result)
   } catch (error: any) {
     console.error("[GET /api/hotel-seller/subscription/verify-payment] Error:", error)
