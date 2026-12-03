@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma"
 import { verifyMobileAccessToken } from "@/lib/mobile-jwt"
 import { UserRole } from "@prisma/client"
 import { initiateAfriMoneyAdPayment, reconcileAdPayment } from "@/lib/ad-payment"
-import { AFRIMONEY_POLLING_CONFIG } from "@/lib/afrimoney"
+import { AFRIMONEY_POLLING_CONFIG, buildAfriMoneyExternalRef } from "@/lib/afrimoney"
 
 export const dynamic = "force-dynamic"
 
@@ -210,11 +210,12 @@ export async function handleMobileAdAfrimoneyPost(
     )
   }
 
+  const fallbackFtxnId = result.ftxnId || buildAfriMoneyExternalRef("AD", ad.id)
   return NextResponse.json({
     success: true,
     paid: result.paymentStatus === "COMPLETED",
     txnId: result.txnId,
-    ftxnId: result.ftxnId || `AD_${ad.id}`,
+    ftxnId: fallbackFtxnId,
     payableAmount: result.payableAmount,
     paymentStatus: result.paymentStatus,
     pollingTimeoutSeconds: result.pollingTimeoutSeconds ?? AFRIMONEY_POLLING_CONFIG.timeoutSeconds,
@@ -223,10 +224,10 @@ export async function handleMobileAdAfrimoneyPost(
     data: {
       adId: ad.id,
       txnId: result.txnId,
-      ftxnId: result.ftxnId || `AD_${ad.id}`,
+      ftxnId: fallbackFtxnId,
       payableAmount: result.payableAmount,
       paymentStatus: result.paymentStatus,
-      externalReferenceId: result.ftxnId || `AD_${ad.id}`,
+      externalReferenceId: fallbackFtxnId,
       payerMsisdn: rawPhone,
       pollingTimeoutSeconds: result.pollingTimeoutSeconds ?? AFRIMONEY_POLLING_CONFIG.timeoutSeconds,
       pollingIntervalMs: result.pollingIntervalMs ?? AFRIMONEY_POLLING_CONFIG.intervalMs,

@@ -1,15 +1,22 @@
 import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
+import { prisma } from "@/lib/prisma"
 import { isAdmin } from "@/lib/rbac"
 import {
+  buildAfriMoneyExternalRef,
   getAfriMoneyConfig,
   maskKey,
   checkBridgeHealth,
   testBridgeTunnel,
   testOAuthToken,
   initiateAfriMoneyPushUssd,
-  queryAfriMoneyTransaction,
+  queryAfriMoneyPaymentStatus,
 } from "@/lib/afrimoney"
+import {
+  reconcileFoodOrderPayment,
+  reconcileHotelBookingPayment,
+  reconcileOrderPayment,
+} from "@/lib/afrimoney-reconcile"
 
 export const dynamic = "force-dynamic"
 
@@ -19,6 +26,8 @@ export const dynamic = "force-dynamic"
  * Usage:
  * - Direct Browser / Postman: GET /api/afrimoney/test?secret=meeem_afrimoney_test
  * - Trigger Push USSD Test: GET /api/afrimoney/test?secret=meeem_afrimoney_test&action=push_test&msisdn=033600171
+ * - Query Specific Order/Food/Hotel: GET /api/afrimoney/test?secret=meeem_afrimoney_test&orderId=<id_or_orderNumber>
+ * - Query Specific Refs: GET /api/afrimoney/test?secret=meeem_afrimoney_test&action=query_test&ref=<ftxnId>&txnId=<txnId>
  * - Or logged in as Admin session
  */
 export async function GET(request: NextRequest) {
@@ -27,6 +36,10 @@ export async function GET(request: NextRequest) {
   const action = searchParams.get("action")
   const testMsisdn = searchParams.get("msisdn") || "033600171"
   const refParam = searchParams.get("ref")
+  const txnIdParam = searchParams.get("txnId")
+  const orderIdParam = searchParams.get("orderId")?.trim() || null
+  const shouldReconcile = searchParams.get("reconcile") === "true"
+  const probeTunnel = searchParams.get("probeTunnel") === "true"
 
   // Authentication check
   const session = await auth().catch(() => null)
@@ -74,16 +87,39 @@ export async function GET(request: NextRequest) {
   // 2. Step 1: Health check of public bridge domain
   const healthCheck = await checkBridgeHealth(config.bridgeUrl)
 
-  // 3. Step 2: Bridge tunnel test to AfriMoney Gateway
-  const tunnelTest = await testBridgeTunnel(config.bridgeUrl, config.bridgeKey)
-
-  // 4. Step 3: OAuth Token test (using Client Credentials)
+  // 3. Step 2: OAuth Token test FIRST so we do not send unnecessary unauthenticated requests to push-ussd
   const oauthTest = await testOAuthToken(config)
+
+  // 4. Step 3: Bridge tunnel check — only run raw unauthenticated push-ussd probe if OAuth couldn't reach WSO2 or explicitly requested
+  const oauthReachedGateway =
+    oauthTest.attempted && oauthTest.status > 0 && oauthTest.status !== 504
+  const shouldRunRawTunnelProbe =
+    probeTunnel || (!action && !orderIdParam && !oauthReachedGateway)
+
+  const tunnelTest = shouldRunRawTunnelProbe
+    ? await testBridgeTunnel(config.bridgeUrl, config.bridgeKey)
+    : {
+        status: oauthTest.status || 200,
+        headers: {} as Record<string, string>,
+        body: "",
+        verdict: (oauthTest.status === 504 || oauthTest.status === 0
+          ? "VPN_TUNNEL_DOWN_OR_TIMEOUT"
+          : !config.bridgeKey
+          ? "INVALID_BRIDGE_KEY"
+          : "TUNNEL_CONNECTED_AND_GATEWAY_REACHED") as
+          | "TUNNEL_CONNECTED_AND_GATEWAY_REACHED"
+          | "INVALID_BRIDGE_KEY"
+          | "VPN_TUNNEL_DOWN_OR_TIMEOUT"
+          | "UNEXPECTED_RESPONSE",
+        message: oauthTest.success
+          ? "Verified via OAuth token exchange across IPSec VPN tunnel without sending unauthenticated push-ussd probes."
+          : oauthTest.message,
+      }
 
   // 5. Optional Action: Push USSD Test Initiation
   let pushTestResult: any = null
   if (action === "push_test") {
-    const testRef = `TEST-${Date.now()}`
+    const testRef = buildAfriMoneyExternalRef("TST", String(Date.now()), false)
     try {
       pushTestResult = await initiateAfriMoneyPushUssd(
         {
@@ -102,11 +138,132 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  // 6. Optional Action: Query Transaction Status
+  // 6. Optional Action: Query Transaction Status (supports ref, txnId, or orderId DB lookup)
   let queryResult: any = null
-  if (action === "query_test" && refParam) {
+  if ((action === "query_test" && (refParam || txnIdParam)) || orderIdParam) {
     try {
-      queryResult = await queryAfriMoneyTransaction(refParam, config)
+      if (orderIdParam) {
+        const order = await prisma.order.findFirst({
+          where: { OR: [{ id: orderIdParam }, { orderNumber: orderIdParam }] },
+          select: {
+            id: true,
+            orderNumber: true,
+            status: true,
+            paymentStatus: true,
+            paymentMethod: true,
+            totalAmount: true,
+            afriFtxnId: true,
+            afriTxnId: true,
+            afriMsisdn: true,
+            createdAt: true,
+            paidAt: true,
+          },
+        })
+        const foodOrder = !order
+          ? await prisma.foodOrder.findFirst({
+              where: { OR: [{ id: orderIdParam }, { orderNumber: orderIdParam }] },
+              select: {
+                id: true,
+                orderNumber: true,
+                status: true,
+                paymentStatus: true,
+                paymentMethod: true,
+                totalAmount: true,
+                afriFtxnId: true,
+                afriTxnId: true,
+                afriMsisdn: true,
+                createdAt: true,
+                paidAt: true,
+              },
+            })
+          : null
+        const hotelBooking =
+          !order && !foodOrder
+            ? await prisma.hotelBooking.findFirst({
+                where: { id: orderIdParam },
+                select: {
+                  id: true,
+                  status: true,
+                  paymentStatus: true,
+                  paymentMethod: true,
+                  totalPrice: true,
+                  afriFtxnId: true,
+                  afriTxnId: true,
+                  afriMsisdn: true,
+                  createdAt: true,
+                  paidAt: true,
+                },
+              })
+            : null
+
+        const targetType = order
+          ? "ORDER"
+          : foodOrder
+          ? "FOOD_ORDER"
+          : hotelBooking
+          ? "HOTEL_BOOKING"
+          : null
+        const targetRecord = order || foodOrder || hotelBooking
+
+        if (!targetRecord) {
+          queryResult = { found: false, orderId: orderIdParam }
+        } else {
+          const enquiry = await queryAfriMoneyPaymentStatus(
+            {
+              afriFtxnId: targetRecord.afriFtxnId,
+              afriTxnId: targetRecord.afriTxnId,
+            },
+            config
+          )
+
+          let reconcileResult: any = null
+          if (
+            shouldReconcile &&
+            (enquiry.parsed.outcome === "COMPLETED" || enquiry.parsed.outcome === "FAILED")
+          ) {
+            const payload = {
+              outcome: enquiry.parsed.outcome,
+              method: "AFRIMONEY" as const,
+              txnId: enquiry.parsed.txnId,
+              ftxnId: enquiry.parsed.ftxnId || targetRecord.afriFtxnId,
+              payerMsisdn: enquiry.parsed.payerMsisdn,
+              amount: enquiry.parsed.amount,
+              sourceLabel: "Admin AfriMoney Diagnostic Reconcile",
+            }
+            if (targetType === "ORDER") {
+              reconcileResult = await reconcileOrderPayment(targetRecord.id, payload)
+            } else if (targetType === "FOOD_ORDER") {
+              reconcileResult = await reconcileFoodOrderPayment(targetRecord.id, payload)
+            } else if (targetType === "HOTEL_BOOKING") {
+              reconcileResult = await reconcileHotelBookingPayment(targetRecord.id, payload)
+            }
+          }
+
+          queryResult = {
+            found: true,
+            entityType: targetType,
+            record: {
+              id: targetRecord.id,
+              orderNumber: (targetRecord as any).orderNumber || null,
+              status: targetRecord.status,
+              paymentStatus: targetRecord.paymentStatus,
+              paymentMethod: targetRecord.paymentMethod,
+              afriFtxnId: targetRecord.afriFtxnId,
+              afriTxnId: targetRecord.afriTxnId,
+              afriMsisdn: targetRecord.afriMsisdn ? maskKey(targetRecord.afriMsisdn) : null,
+              createdAt: targetRecord.createdAt,
+              paidAt: targetRecord.paidAt,
+            },
+            enquiry,
+            reconcileResult,
+          }
+        }
+      } else {
+        queryResult = await queryAfriMoneyPaymentStatus(
+          { afriFtxnId: refParam, afriTxnId: txnIdParam },
+          config
+        )
+      }
     } catch (err: any) {
       queryResult = {
         success: false,

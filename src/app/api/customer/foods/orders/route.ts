@@ -5,7 +5,7 @@ import { notifyFoodOrderConfirmed } from "@/lib/notifications"
 import { validateCoupon } from "@/lib/coupons"
 import { isSellerSubscriptionActive } from "@/lib/subscriptions"
 import { PlanType } from "@prisma/client"
-import { AFRIMONEY_POLLING_CONFIG, initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
+import { AFRIMONEY_POLLING_CONFIG, buildAfriMoneyExternalRef, initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
 import { reconcileFoodOrderPayment } from "@/lib/afrimoney-reconcile"
 import { createFlotPaymentLink, normalizeFlotPaymentType } from "@/lib/flot"
 
@@ -294,7 +294,7 @@ export async function POST(request: NextRequest) {
         sourceLabel: "100% Coupon Food Checkout",
       })
     } else if (requestedPaymentMethod === "AFRIMONEY") {
-      const externalRef = `FOOD_${result.id}`
+      const externalRef = buildAfriMoneyExternalRef("FOOD", result.id)
       try {
         const pushResult = await initiateAfriMoneyPushUssd({
           amount: result.totalAmount,

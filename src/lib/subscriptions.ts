@@ -1,9 +1,9 @@
 import { prisma } from "@/lib/prisma"
 import {
   AFRIMONEY_POLLING_CONFIG,
+  buildAfriMoneyExternalRef,
   initiateAfriMoneyPushUssd,
-  parseAfriMoneyEnquiryResponse,
-  queryAfriMoneyTransaction,
+  queryAfriMoneyPaymentStatus,
 } from "@/lib/afrimoney"
 import {
   createFlotPaymentLink,
@@ -1496,16 +1496,22 @@ export async function initiateAfriMoneySubscriptionPayment(
 
   // 6. Create or update SubscriptionPurchase row
   let purchase: any
-  let prefix = "PROD"
-  if (sellerType === PlanType.HOTEL) prefix = "HOTEL"
-  if (sellerType === PlanType.RESTAURANT) prefix = "REST"
+  let compactPrefix: "SUBP" | "SUBH" | "SUBR" = "SUBP"
+  if (sellerType === PlanType.HOTEL) compactPrefix = "SUBH"
+  if (sellerType === PlanType.RESTAURANT) compactPrefix = "SUBR"
 
   if (existingPending) {
-    // Use a fresh unique FTXNID suffix when retrying Push USSD on an existing pending purchase
-    const isRetry = Boolean(existingPending.afriFtxnId && existingPending.afriTxnId)
-    const ftxnId = isRetry
-      ? `SUB_${prefix}_${existingPending.id}_${Date.now().toString(36).slice(-4)}`
-      : existingPending.afriFtxnId || `SUB_${prefix}_${existingPending.id}`
+    // Use a fresh unique <=20-char alphanumeric FTXNID when retrying Push USSD
+    const isRetry = Boolean(
+      existingPending.paymentMethod === "AFRIMONEY" &&
+        (existingPending.afriFtxnId || existingPending.afriTxnId)
+    )
+    const hasCompliantExisting = Boolean(
+      existingPending.afriFtxnId && /^[A-Za-z0-9]{1,20}$/.test(existingPending.afriFtxnId)
+    )
+    const ftxnId = isRetry || !hasCompliantExisting
+      ? buildAfriMoneyExternalRef(compactPrefix, existingPending.id, isRetry)
+      : existingPending.afriFtxnId!
     purchase = await prisma.subscriptionPurchase.update({
       where: { id: existingPending.id },
       data: {
@@ -1543,7 +1549,7 @@ export async function initiateAfriMoneySubscriptionPayment(
       include: { plan: true },
     })
 
-    const ftxnId = `SUB_${prefix}_${purchase.id}`
+    const ftxnId = buildAfriMoneyExternalRef(compactPrefix, purchase.id, false)
     purchase = await prisma.subscriptionPurchase.update({
       where: { id: purchase.id },
       data: { afriFtxnId: ftxnId },
@@ -1555,7 +1561,8 @@ export async function initiateAfriMoneySubscriptionPayment(
   const ussdRes = await initiateAfriMoneyPushUssd({
     amount: payableAmount,
     payerMsisdn,
-    externalReferenceId: purchase.afriFtxnId || `SUB_${prefix}_${purchase.id}`,
+    externalReferenceId:
+      purchase.afriFtxnId || buildAfriMoneyExternalRef(compactPrefix, purchase.id, false),
     remarks: `MEEEM Sub: ${(plan.displayName || plan.name).slice(0, 20)}`,
   })
 
@@ -1647,10 +1654,15 @@ export async function verifySubscriptionPaymentStatus(
       }
     }
 
-    if (purchase.paymentMethod === "AFRIMONEY" && purchase.afriFtxnId) {
+    if (
+      (purchase.paymentMethod === "AFRIMONEY" || Boolean(purchase.afriFtxnId || purchase.afriTxnId)) &&
+      (purchase.afriFtxnId || purchase.afriTxnId)
+    ) {
       try {
-        const enqRes = await queryAfriMoneyTransaction(purchase.afriFtxnId)
-        const parsed = parseAfriMoneyEnquiryResponse(enqRes)
+        const { parsed } = await queryAfriMoneyPaymentStatus({
+          afriFtxnId: purchase.afriFtxnId,
+          afriTxnId: purchase.afriTxnId,
+        })
 
         if (parsed.outcome === "COMPLETED") {
           const activation = await activateOrQueuePurchase({
@@ -1667,7 +1679,7 @@ export async function verifySubscriptionPaymentStatus(
             couponCode: purchase.couponCode,
             paymentMethod: "AFRIMONEY",
             afriTxnId: parsed.txnId || purchase.afriTxnId,
-            afriFtxnId: purchase.afriFtxnId,
+            afriFtxnId: parsed.ftxnId || purchase.afriFtxnId,
             afriMsisdn: parsed.payerMsisdn || purchase.afriMsisdn,
             paidAt: new Date(),
           })
