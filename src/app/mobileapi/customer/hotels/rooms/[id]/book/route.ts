@@ -6,7 +6,7 @@ import { notifyHotelBookingConfirmed } from "@/lib/notifications"
 import { validateCoupon } from "@/lib/coupons"
 import { isSellerSubscriptionActive } from "@/lib/subscriptions"
 import { PlanType } from "@prisma/client"
-import { AFRIMONEY_POLLING_CONFIG, initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
+import { AFRIMONEY_POLLING_CONFIG, buildAfriMoneyExternalRef, initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
 import { reconcileHotelBookingPayment } from "@/lib/afrimoney-reconcile"
 import { createFlotPaymentLink, normalizeFlotPaymentType } from "@/lib/flot"
 
@@ -244,7 +244,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         sourceLabel: "Mobile 100% Coupon Hotel Booking",
       })
     } else if (requestedPaymentMethod === "AFRIMONEY") {
-      const externalRef = `HOTEL_${booking.id}`
+      const externalRef = buildAfriMoneyExternalRef("HTL", booking.id)
       try {
         const pushResult = await initiateAfriMoneyPushUssd({
           amount: booking.totalPrice,

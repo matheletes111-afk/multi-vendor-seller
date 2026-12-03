@@ -79,7 +79,8 @@ export async function POST(request: NextRequest) {
   const amount = parsed.amount
   const payerMsisdn = parsed.payerMsisdn || ""
 
-  // Determine explicit target category from reference prefix to eliminate any cross-collision
+  // Determine explicit target category from reference prefix to eliminate any cross-collision.
+  // Skip prefix classification for UUID-shaped ftxn_id values (e.g. Push USSD data.txnID UUIDs).
   let targetCategory:
     | "PRODUCT_SERVICE"
     | "FOOD"
@@ -88,32 +89,40 @@ export async function POST(request: NextRequest) {
     | "SUBSCRIPTION"
     | "AUTO" = "AUTO"
   let cleanId = ftxnId
+  const isUuidLike = /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(ftxnId)
 
-  if (ftxnId.startsWith("FOOD_") || ftxnId.startsWith("F-")) {
-    targetCategory = "FOOD"
-    cleanId = ftxnId.replace(/^FOOD_/, "")
-  } else if (ftxnId.startsWith("HOTEL_")) {
-    targetCategory = "HOTEL"
-    cleanId = ftxnId.replace(/^HOTEL_/, "")
-  } else if (ftxnId.startsWith("AD_")) {
-    targetCategory = "AD"
-    cleanId = ftxnId.replace(/^AD_/, "")
-  } else if (
-    ftxnId.startsWith("SUB_") ||
-    ftxnId.startsWith("SUB_HOTEL_") ||
-    ftxnId.startsWith("SUB_REST_") ||
-    ftxnId.startsWith("SUB_PROD_")
-  ) {
-    targetCategory = "SUBSCRIPTION"
-    cleanId = ftxnId
-      .replace(/^SUB_HOTEL_/, "")
-      .replace(/^SUB_REST_/, "")
-      .replace(/^SUB_PROD_/, "")
-      .replace(/^SUB_SERV_/, "")
-      .replace(/^SUB_/, "")
-  } else if (ftxnId.startsWith("ORD_") || ftxnId.startsWith("meeem")) {
-    targetCategory = "PRODUCT_SERVICE"
-    cleanId = ftxnId.replace(/^ORD_/, "")
+  if (!isUuidLike) {
+    if (ftxnId.startsWith("FOOD_") || ftxnId.startsWith("F-") || /^FOOD[A-Za-z0-9]+$/.test(ftxnId)) {
+      targetCategory = "FOOD"
+      cleanId = ftxnId.replace(/^FOOD_?/, "")
+    } else if (ftxnId.startsWith("HOTEL_") || /^HTL[A-Za-z0-9]+$/.test(ftxnId)) {
+      targetCategory = "HOTEL"
+      cleanId = ftxnId.replace(/^(?:HOTEL_|HTL)/, "")
+    } else if (ftxnId.startsWith("AD_") || /^AD[A-Za-z0-9]+$/.test(ftxnId)) {
+      targetCategory = "AD"
+      cleanId = ftxnId.replace(/^AD_?/, "")
+    } else if (
+      ftxnId.startsWith("SUB_") ||
+      ftxnId.startsWith("SUB_HOTEL_") ||
+      ftxnId.startsWith("SUB_REST_") ||
+      ftxnId.startsWith("SUB_PROD_") ||
+      /^SUB[PHR][A-Za-z0-9]+$/.test(ftxnId)
+    ) {
+      targetCategory = "SUBSCRIPTION"
+      cleanId = ftxnId
+        .replace(/^SUB_HOTEL_/, "")
+        .replace(/^SUB_REST_/, "")
+        .replace(/^SUB_PROD_/, "")
+        .replace(/^SUB_SERV_/, "")
+        .replace(/^SUB(?:_?|[PHR])/, "")
+    } else if (
+      ftxnId.startsWith("ORD_") ||
+      /^ORD[A-Za-z0-9]+$/.test(ftxnId) ||
+      ftxnId.startsWith("meeem")
+    ) {
+      targetCategory = "PRODUCT_SERVICE"
+      cleanId = ftxnId.replace(/^ORD_?/, "")
+    }
   }
 
   let matchedCategory: string | null = null
@@ -129,7 +138,7 @@ export async function POST(request: NextRequest) {
           foodConditions.push({ id: cleanId }, { orderNumber: cleanId })
         }
         if (ftxnId) {
-          foodConditions.push({ orderNumber: ftxnId }, { afriFtxnId: ftxnId })
+          foodConditions.push({ orderNumber: ftxnId }, { afriFtxnId: ftxnId }, { afriTxnId: ftxnId })
         }
         if (transactionId) {
           foodConditions.push({ afriTxnId: transactionId })
@@ -171,7 +180,7 @@ export async function POST(request: NextRequest) {
           }
         }
         if (ftxnId) {
-          adConditions.push({ afriFtxnId: ftxnId }, { flotOrderId: ftxnId })
+          adConditions.push({ afriFtxnId: ftxnId }, { afriTxnId: ftxnId }, { flotOrderId: ftxnId })
         }
         if (transactionId) {
           adConditions.push({ afriTxnId: transactionId })
@@ -230,7 +239,7 @@ export async function POST(request: NextRequest) {
           hotelConditions.push({ id: cleanId })
         }
         if (ftxnId) {
-          hotelConditions.push({ id: ftxnId }, { afriFtxnId: ftxnId })
+          hotelConditions.push({ id: ftxnId }, { afriFtxnId: ftxnId }, { afriTxnId: ftxnId })
         }
         if (transactionId) {
           hotelConditions.push({ afriTxnId: transactionId })
@@ -274,7 +283,7 @@ export async function POST(request: NextRequest) {
           }
         }
         if (ftxnId) {
-          purchaseConditions.push({ id: ftxnId }, { afriFtxnId: ftxnId })
+          purchaseConditions.push({ id: ftxnId }, { afriFtxnId: ftxnId }, { afriTxnId: ftxnId })
         }
         if (transactionId) {
           purchaseConditions.push({ afriTxnId: transactionId })
@@ -548,7 +557,7 @@ export async function POST(request: NextRequest) {
           orderConditions.push({ id: cleanId }, { orderNumber: cleanId })
         }
         if (ftxnId) {
-          orderConditions.push({ orderNumber: ftxnId }, { afriFtxnId: ftxnId })
+          orderConditions.push({ orderNumber: ftxnId }, { afriFtxnId: ftxnId }, { afriTxnId: ftxnId })
         }
         if (transactionId) {
           orderConditions.push({ afriTxnId: transactionId })
@@ -620,13 +629,12 @@ export async function GET() {
     state: "ACTIVE",
     endpoint: "https://www.meeemsl.com/api/afrimoney/callback",
     supportedPrefixes: {
-      "FOOD_ or F-": "Food / Restaurant Orders (FoodOrder)",
-      "HOTEL_": "Hotel Room Bookings (HotelBooking)",
-      "AD_": "Seller & Customer Ads (SellerAd)",
-      "SUB_": "Product & Service Seller Subscriptions (SubscriptionPurchase / Subscription)",
-      "SUB_HOTEL_": "Hotel Seller Subscriptions (SubscriptionPurchase / HotelSubscription)",
-      "SUB_REST_": "Restaurant Seller Subscriptions (SubscriptionPurchase / RestaurantSubscription)",
-      "ORD_ or meeem...": "Product & Service Orders (Order)",
+      "FOOD / FOOD_ / F-": "Food / Restaurant Orders (FoodOrder)",
+      "HTL / HOTEL_": "Hotel Room Bookings (HotelBooking)",
+      "AD / AD_": "Seller & Customer Ads (SellerAd)",
+      "SUBP / SUBH / SUBR / SUB_": "All Seller Subscriptions (SubscriptionPurchase / legacy tables)",
+      "ORD / ORD_ / meeem...": "Product & Service Orders (Order)",
+      "UUID / MP...": "Auto-matched via afriTxnId across all categories",
     },
     supportedMethods: ["POST"],
     timestamp: new Date().toISOString(),

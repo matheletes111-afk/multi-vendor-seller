@@ -9,7 +9,7 @@ import { notifyProductServiceOrderConfirmed } from "@/lib/notifications"
 import { validateCoupon } from "@/lib/coupons"
 import { calculateShippingBreakup, getRegionDeliveryChargeDetails } from "@/lib/shipping-calculator"
 import { resolveCheckoutRegionForAddress } from "@/lib/ai-region-matcher"
-import { AFRIMONEY_POLLING_CONFIG, initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
+import { AFRIMONEY_POLLING_CONFIG, buildAfriMoneyExternalRef, initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
 import { reconcileOrderPayment } from "@/lib/afrimoney-reconcile"
 import { createFlotPaymentLink, normalizeFlotPaymentType } from "@/lib/flot"
 import { resolveCheckoutOrderCoords } from "@/lib/order-location"
@@ -452,7 +452,7 @@ export async function POST(request: NextRequest) {
       sourceLabel: "Mobile 100% Coupon Checkout",
     })
   } else if (requestedPaymentMethod === "AFRIMONEY") {
-    const externalRef = `ORD_${order.id}`
+    const externalRef = buildAfriMoneyExternalRef("ORD", order.id)
     try {
       const pushResult = await initiateAfriMoneyPushUssd({
         amount: totalAmount,

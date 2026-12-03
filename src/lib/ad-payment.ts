@@ -8,9 +8,9 @@ import {
 import { validateSellerCoupon, recordSellerCouponUsage } from "@/lib/coupons"
 import {
   AFRIMONEY_POLLING_CONFIG,
+  buildAfriMoneyExternalRef,
   initiateAfriMoneyPushUssd,
-  parseAfriMoneyEnquiryResponse,
-  queryAfriMoneyTransaction,
+  queryAfriMoneyPaymentStatus,
 } from "@/lib/afrimoney"
 import { notifySellerAdEvent } from "@/lib/notifications"
 
@@ -198,17 +198,19 @@ export async function reconcileAdPayment(identifier: {
     }
   }
 
-  // Reconcile AfriMoney Push USSD via live FTXNENQ when pending (or manual recheck)
+  // Reconcile AfriMoney Push USSD via live FTXNENQ/TRANSREQ when pending (or manual recheck)
   const canQueryAfriMoney =
-    (ad.paymentMethod === "AFRIMONEY" || Boolean(ad.afriFtxnId)) &&
+    (ad.paymentMethod === "AFRIMONEY" || Boolean(ad.afriFtxnId || ad.afriTxnId)) &&
     (ad.paymentStatus === "PENDING" ||
       (ad.paymentStatus === "FAILED" && Boolean(identifier.allowRecheckFailed)))
 
   if (canQueryAfriMoney) {
-    const ftxnRef = ad.afriFtxnId || `AD_${ad.id}`
+    const ftxnRef = ad.afriFtxnId || buildAfriMoneyExternalRef("AD", ad.id)
     try {
-      const enqRes = await queryAfriMoneyTransaction(ftxnRef)
-      const parsed = parseAfriMoneyEnquiryResponse(enqRes)
+      const { parsed } = await queryAfriMoneyPaymentStatus({
+        afriFtxnId: ftxnRef,
+        afriTxnId: ad.afriTxnId,
+      })
 
       if (parsed.outcome === "COMPLETED") {
         const transitioned = await prisma.sellerAd.updateMany({
@@ -218,7 +220,7 @@ export async function reconcileAdPayment(identifier: {
             paymentMethod: "AFRIMONEY",
             paidAt: ad.paidAt || new Date(),
             afriTxnId: parsed.txnId || ad.afriTxnId,
-            afriFtxnId: ftxnRef,
+            afriFtxnId: parsed.ftxnId || ftxnRef,
             afriMsisdn: parsed.payerMsisdn || ad.afriMsisdn,
           },
         })
@@ -445,12 +447,10 @@ export async function initiateAfriMoneyAdPayment(
     }
   }
 
-  // Prefix AD_ guarantees zero collision in our callback route.
-  // Append a short timestamp suffix when re-initiating so retries use a fresh FTXNID.
+  // Prefix AD (<=20 alphanumeric chars) guarantees zero collision & complies with Mobiquity FTXNID(20).
+  // Append a short nonce when re-initiating so retries use a fresh FTXNID.
   const isRetry = Boolean(ad.afriFtxnId || ad.afriTxnId)
-  const externalReferenceId = isRetry
-    ? `AD_${ad.id}_${Date.now().toString(36).slice(-4)}`
-    : `AD_${ad.id}`
+  const externalReferenceId = buildAfriMoneyExternalRef("AD", ad.id, isRetry)
 
   const result = await initiateAfriMoneyPushUssd({
     amount: payableAmount,

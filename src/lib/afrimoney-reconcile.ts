@@ -1,7 +1,6 @@
 import { prisma } from "@/lib/prisma"
 import {
-  parseAfriMoneyEnquiryResponse,
-  queryAfriMoneyTransaction,
+  queryAfriMoneyPaymentStatus,
   type AfriMoneyOutcome,
 } from "@/lib/afrimoney"
 import { verifyFlotPaymentAttempt } from "@/lib/flot"
@@ -511,11 +510,14 @@ export async function reconcileHotelBookingPayment(
   }
 }
 
-async function queryAfriMoneyOutcome(afriFtxnId: string) {
-  const enqRes = await queryAfriMoneyTransaction(afriFtxnId)
+async function queryAfriMoneyOutcome(refs: {
+  afriFtxnId?: string | null
+  afriTxnId?: string | null
+}) {
+  const result = await queryAfriMoneyPaymentStatus(refs)
   return {
-    enqRes,
-    parsed: parseAfriMoneyEnquiryResponse(enqRes),
+    enqRes: result.raw,
+    parsed: result.parsed,
   }
 }
 
@@ -567,15 +569,18 @@ export async function verifyCustomerOrderPayment(
     }
   }
 
-  if (order.afriFtxnId) {
+  if (order.afriFtxnId || order.afriTxnId) {
     try {
-      const { parsed } = await queryAfriMoneyOutcome(order.afriFtxnId)
+      const { parsed } = await queryAfriMoneyOutcome({
+        afriFtxnId: order.afriFtxnId,
+        afriTxnId: order.afriTxnId,
+      })
       if (parsed.outcome === "COMPLETED") {
         const res = await reconcileOrderPayment(order.id, {
           outcome: "COMPLETED",
           method: "AFRIMONEY",
           txnId: parsed.txnId,
-          ftxnId: order.afriFtxnId,
+          ftxnId: parsed.ftxnId || order.afriFtxnId,
           payerMsisdn: parsed.payerMsisdn,
           amount: parsed.amount,
           sourceLabel,
@@ -586,7 +591,7 @@ export async function verifyCustomerOrderPayment(
           outcome: "FAILED",
           method: "AFRIMONEY",
           txnId: parsed.txnId,
-          ftxnId: order.afriFtxnId,
+          ftxnId: parsed.ftxnId || order.afriFtxnId,
           payerMsisdn: parsed.payerMsisdn,
           sourceLabel,
         })
@@ -677,15 +682,18 @@ export async function verifyCustomerFoodOrderPayment(
     }
   }
 
-  if (foodOrder.afriFtxnId) {
+  if (foodOrder.afriFtxnId || foodOrder.afriTxnId) {
     try {
-      const { parsed } = await queryAfriMoneyOutcome(foodOrder.afriFtxnId)
+      const { parsed } = await queryAfriMoneyOutcome({
+        afriFtxnId: foodOrder.afriFtxnId,
+        afriTxnId: foodOrder.afriTxnId,
+      })
       if (parsed.outcome === "COMPLETED") {
         const res = await reconcileFoodOrderPayment(foodOrder.id, {
           outcome: "COMPLETED",
           method: "AFRIMONEY",
           txnId: parsed.txnId,
-          ftxnId: foodOrder.afriFtxnId,
+          ftxnId: parsed.ftxnId || foodOrder.afriFtxnId,
           payerMsisdn: parsed.payerMsisdn,
           sourceLabel,
         })
@@ -695,7 +703,7 @@ export async function verifyCustomerFoodOrderPayment(
           outcome: "FAILED",
           method: "AFRIMONEY",
           txnId: parsed.txnId,
-          ftxnId: foodOrder.afriFtxnId,
+          ftxnId: parsed.ftxnId || foodOrder.afriFtxnId,
           payerMsisdn: parsed.payerMsisdn,
           sourceLabel,
         })
@@ -780,15 +788,18 @@ export async function verifyCustomerHotelBookingPayment(
     }
   }
 
-  if (booking.afriFtxnId) {
+  if (booking.afriFtxnId || booking.afriTxnId) {
     try {
-      const { parsed } = await queryAfriMoneyOutcome(booking.afriFtxnId)
+      const { parsed } = await queryAfriMoneyOutcome({
+        afriFtxnId: booking.afriFtxnId,
+        afriTxnId: booking.afriTxnId,
+      })
       if (parsed.outcome === "COMPLETED") {
         const res = await reconcileHotelBookingPayment(booking.id, {
           outcome: "COMPLETED",
           method: "AFRIMONEY",
           txnId: parsed.txnId,
-          ftxnId: booking.afriFtxnId,
+          ftxnId: parsed.ftxnId || booking.afriFtxnId,
           payerMsisdn: parsed.payerMsisdn,
           sourceLabel,
         })
@@ -798,7 +809,7 @@ export async function verifyCustomerHotelBookingPayment(
           outcome: "FAILED",
           method: "AFRIMONEY",
           txnId: parsed.txnId,
-          ftxnId: booking.afriFtxnId,
+          ftxnId: parsed.ftxnId || booking.afriFtxnId,
           payerMsisdn: parsed.payerMsisdn,
           sourceLabel,
         })

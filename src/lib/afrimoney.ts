@@ -273,20 +273,35 @@ export async function testOAuthToken(config: AfriMoneyConfig): Promise<{
 }
 
 /**
- * In-memory OAuth token cache for AfriMoney WSO2 bearer tokens
+ * Scoped OAuth token cache & in-flight deduplication for AfriMoney WSO2 bearer tokens
  */
 interface CachedToken {
   accessToken: string
   expiresAt: number
 }
 
-let tokenCache: CachedToken | null = null
+const tokenCacheMap = new Map<string, CachedToken>()
+const tokenInFlightMap = new Map<string, Promise<string>>()
+
+function getTokenCacheKey(config: AfriMoneyConfig): string {
+  return `${config.tokenUrl}|${config.consumerKey || ""}`
+}
 
 /**
- * Retrieves a valid OAuth Bearer access token, renewing if expired
+ * Clears any cached OAuth token for the given config so the next call fetches a fresh token.
+ */
+export function invalidateAfriMoneyAccessToken(
+  config: AfriMoneyConfig = getAfriMoneyConfig()
+): void {
+  tokenCacheMap.delete(getTokenCacheKey(config))
+}
+
+/**
+ * Retrieves a valid OAuth Bearer access token, renewing if expired or when forceRefresh is true.
  */
 export async function getAfriMoneyAccessToken(
-  config: AfriMoneyConfig = getAfriMoneyConfig()
+  config: AfriMoneyConfig = getAfriMoneyConfig(),
+  forceRefresh = false
 ): Promise<string> {
   if (!config.consumerKey || !config.consumerSecret) {
     throw new Error(
@@ -294,48 +309,98 @@ export async function getAfriMoneyAccessToken(
     )
   }
 
+  const cacheKey = getTokenCacheKey(config)
+  const cached = tokenCacheMap.get(cacheKey)
+
   // Return cached token if still valid (with 60s safety buffer)
-  if (tokenCache && Date.now() < tokenCache.expiresAt - 60000) {
-    return tokenCache.accessToken
+  if (!forceRefresh && cached && Date.now() < cached.expiresAt - 60000) {
+    return cached.accessToken
   }
 
-  const credentials = Buffer.from(
-    `${config.consumerKey}:${config.consumerSecret}`
-  ).toString("base64")
-
-  const res = await fetch(config.tokenUrl, {
-    method: "POST",
-    headers: {
-      "X-Bridge-Key": config.bridgeKey,
-      Authorization: `Basic ${credentials}`,
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body: "grant_type=client_credentials",
-    signal: AbortSignal.timeout(30000), // 30s timeout as requested by DevOps
-    cache: "no-store",
-  })
-
-  if (!res.ok) {
-    const errorBody = await res.text().catch(() => "")
-    throw new Error(
-      `Failed to obtain AfriMoney OAuth token (HTTP ${res.status}): ${errorBody}`
-    )
+  if (forceRefresh) {
+    tokenCacheMap.delete(cacheKey)
   }
 
-  const data = await res.json()
-  const accessToken = data.access_token
-  const expiresIn = typeof data.expires_in === "number" ? data.expires_in : 3600
-
-  if (!accessToken) {
-    throw new Error("No access_token returned by AfriMoney token endpoint.")
+  const existingInFlight = !forceRefresh ? tokenInFlightMap.get(cacheKey) : undefined
+  if (existingInFlight) {
+    return existingInFlight
   }
 
-  tokenCache = {
-    accessToken,
-    expiresAt: Date.now() + expiresIn * 1000,
+  const fetchPromise = (async () => {
+    const credentials = Buffer.from(
+      `${config.consumerKey}:${config.consumerSecret}`
+    ).toString("base64")
+
+    const res = await fetch(config.tokenUrl, {
+      method: "POST",
+      headers: {
+        "X-Bridge-Key": config.bridgeKey,
+        Authorization: `Basic ${credentials}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: "grant_type=client_credentials",
+      signal: AbortSignal.timeout(30000), // 30s timeout as requested by DevOps
+      cache: "no-store",
+    })
+
+    if (!res.ok) {
+      const errorBody = await res.text().catch(() => "")
+      throw new Error(
+        `Failed to obtain AfriMoney OAuth token (HTTP ${res.status}): ${errorBody}`
+      )
+    }
+
+    const data = await res.json()
+    const accessToken = data?.access_token
+    // WSO2 "never expire" sometimes returns huge integers (e.g. 9223372036854775); cap at 1 hour for safety
+    const rawExpires = Number(data?.expires_in)
+    const expiresInSeconds =
+      Number.isFinite(rawExpires) && rawExpires > 0
+        ? Math.min(rawExpires, 3600)
+        : 3600
+
+    if (!accessToken) {
+      throw new Error("No access_token returned by AfriMoney token endpoint.")
+    }
+
+    tokenCacheMap.set(cacheKey, {
+      accessToken,
+      expiresAt: Date.now() + expiresInSeconds * 1000,
+    })
+
+    return accessToken
+  })()
+
+  tokenInFlightMap.set(cacheKey, fetchPromise)
+  try {
+    return await fetchPromise
+  } finally {
+    if (tokenInFlightMap.get(cacheKey) === fetchPromise) {
+      tokenInFlightMap.delete(cacheKey)
+    }
+  }
+}
+
+/**
+ * Performs an authenticated fetch against the AfriMoney gateway, ensuring a token is
+ * fetched/refreshed beforehand and retrying once with a fresh token on HTTP 401.
+ */
+async function fetchWithAfriMoneyAuth(
+  targetUrl: string,
+  buildInit: (token: string) => RequestInit,
+  config: AfriMoneyConfig
+): Promise<Response> {
+  const token = await getAfriMoneyAccessToken(config)
+  const res = await fetch(targetUrl, buildInit(token))
+
+  if (res.status === 401) {
+    // Discard potentially revoked/expired cached token, fetch fresh token, and retry once
+    invalidateAfriMoneyAccessToken(config)
+    const refreshedToken = await getAfriMoneyAccessToken(config, true)
+    return fetch(targetUrl, buildInit(refreshedToken))
   }
 
-  return accessToken
+  return res
 }
 
 /**
@@ -355,23 +420,26 @@ export async function callAfriMoneyGateway<T = any>({
   headers?: Record<string, string>
   config?: AfriMoneyConfig
 }): Promise<{ status: number; data: T }> {
-  const token = await getAfriMoneyAccessToken(config)
   const normalizedPath = path.startsWith("/") ? path : `/${path}`
   const targetUrl = `${config.bridgeUrl}${normalizedPath}`
 
   try {
-    const res = await fetch(targetUrl, {
-      method,
-      headers: {
-        "X-Bridge-Key": config.bridgeKey,
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-        ...headers,
-      },
-      body: payload ? JSON.stringify(payload) : undefined,
-      signal: AbortSignal.timeout(30000), // 30s timeout as requested by DevOps
-      cache: "no-store",
-    })
+    const res = await fetchWithAfriMoneyAuth(
+      targetUrl,
+      (token) => ({
+        method,
+        headers: {
+          "X-Bridge-Key": config.bridgeKey,
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          ...headers,
+        },
+        body: payload ? JSON.stringify(payload) : undefined,
+        signal: AbortSignal.timeout(30000), // 30s timeout as requested by DevOps
+        cache: "no-store",
+      }),
+      config
+    )
 
     const text = await res.text()
     let data: any
@@ -395,6 +463,36 @@ export async function callAfriMoneyGateway<T = any>({
       `AfriMoney Gateway request failed: ${err?.message || String(err)}`
     )
   }
+}
+
+export type AfriMoneyRefPrefix =
+  | "ORD"
+  | "FOOD"
+  | "HTL"
+  | "AD"
+  | "SUBP"
+  | "SUBH"
+  | "SUBR"
+  | "TST"
+
+/**
+ * Generates an AfriMoney / Mobiquity spec-compliant externalReferenceId / FTXNID:
+ * strictly alphanumeric (`[A-Za-z0-9]`, no underscores/hyphens) and max 20 characters
+ * (per Afrimoney Integration Document v4.0 section 4.3.2: FTXNID = Alphanumeric(20)).
+ */
+export function buildAfriMoneyExternalRef(
+  prefix: AfriMoneyRefPrefix,
+  entityId: string,
+  isRetry = false
+): string {
+  const cleanId = (entityId || "").replace(/[^A-Za-z0-9]/g, "")
+  if (!isRetry) {
+    const maxIdLen = Math.max(1, 20 - prefix.length)
+    return `${prefix}${cleanId.slice(-maxIdLen)}`.slice(0, 20)
+  }
+  const nonce = Date.now().toString(36).toUpperCase().slice(-5).padStart(5, "0")
+  const maxIdLen = Math.max(1, 20 - prefix.length - nonce.length)
+  return `${prefix}${cleanId.slice(-maxIdLen)}${nonce}`.slice(0, 20)
 }
 
 /**
@@ -427,8 +525,6 @@ export async function initiateAfriMoneyPushUssd(
   params: PushUssdInitiateParams,
   config: AfriMoneyConfig = getAfriMoneyConfig()
 ): Promise<PushUssdInitiateResult> {
-  const token = await getAfriMoneyAccessToken(config)
-
   if (!config.merchantMsisdn || !config.apiKey) {
     throw new Error(
       "AFRIMONEY_MERCHANT_MSISDN and AFRIMONEY_API_KEY must be configured."
@@ -461,28 +557,41 @@ export async function initiateAfriMoneyPushUssd(
     }
   }
 
+  const normalizedAmount = Number(Number(params.amount).toFixed(2))
+  if (!Number.isFinite(normalizedAmount) || normalizedAmount <= 0) {
+    return {
+      success: false,
+      status: 400,
+      message: "Payment amount must be greater than zero.",
+    }
+  }
+
   const targetEndpoint = `${config.bridgeUrl}/push-ussd/merchant-payment/v1.0`
 
   const payload = {
-    request_amount: Number(Number(params.amount).toFixed(2)),
-    remarks: params.remarks || "MEEEM Payment",
-    external_reference_id: params.externalReferenceId,
+    request_amount: normalizedAmount,
+    remarks: (params.remarks || "MEEEM Payment").trim().slice(0, 60),
+    external_reference_id: params.externalReferenceId.trim(),
     payer_msisdn: cleanMsisdn,
   }
 
   try {
-    const res = await fetch(targetEndpoint, {
-      method: "POST",
-      headers: {
-        "X-Bridge-Key": config.bridgeKey,
-        Authorization: `Bearer ${token}`,
-        "X-API-KEY": xApiKey,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(30000), // 30s timeout recommended by DevOps
-      cache: "no-store",
-    })
+    const res = await fetchWithAfriMoneyAuth(
+      targetEndpoint,
+      (token) => ({
+        method: "POST",
+        headers: {
+          "X-Bridge-Key": config.bridgeKey,
+          Authorization: `Bearer ${token}`,
+          "X-API-KEY": xApiKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(30000), // 30s timeout recommended by DevOps
+        cache: "no-store",
+      }),
+      config
+    )
 
     const text = await res.text()
     let json: any = null
@@ -497,11 +606,19 @@ export async function initiateAfriMoneyPushUssd(
         json?.message?.toLowerCase().includes("initiated") ||
         Boolean(json?.data?.txnID))
 
+    if (!isSuccess) {
+      console.warn(
+        `[AfriMoney Push USSD Non-OK] status=${res.status} ref=${payload.external_reference_id} msisdn=${cleanMsisdn} amount=${normalizedAmount} body=${text.slice(0, 400)}`
+      )
+    }
+
     return {
       success: isSuccess,
       status: res.status,
       message:
         json?.message ||
+        json?.error_description ||
+        json?.fault?.message ||
         (res.ok
           ? "Transaction Initiated"
           : `AfriMoney error (HTTP ${res.status}): ${text}`),
@@ -522,31 +639,68 @@ export async function initiateAfriMoneyPushUssd(
 }
 
 /**
- * Step 5: Query transaction status using external reference ID (FTXNENQ)
+ * Step 5A: Query transaction status using external reference ID (FTXNENQ)
  */
 export async function queryAfriMoneyTransaction(
   externalReferenceId: string,
   config: AfriMoneyConfig = getAfriMoneyConfig()
 ): Promise<any> {
-  const token = await getAfriMoneyAccessToken(config)
   const endpoint = `${config.bridgeUrl}/UserInfoJ/1.0`
 
-  const res = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "X-Bridge-Key": config.bridgeKey,
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      COMMAND: {
-        TYPE: "FTXNENQ",
-        FTXNID: externalReferenceId,
+  const res = await fetchWithAfriMoneyAuth(
+    endpoint,
+    (token) => ({
+      method: "POST",
+      headers: {
+        "X-Bridge-Key": config.bridgeKey,
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
       },
+      body: JSON.stringify({
+        COMMAND: {
+          TYPE: "FTXNENQ",
+          FTXNID: externalReferenceId,
+        },
+      }),
+      signal: AbortSignal.timeout(30000),
+      cache: "no-store",
     }),
-    signal: AbortSignal.timeout(30000),
-    cache: "no-store",
-  })
+    config
+  )
+
+  return res.json()
+}
+
+/**
+ * Step 5B: Query transaction status using AfriMoney transaction ID (TRANSREQ)
+ * Per Afrimoney Integration Document v4.0 section 4.4.
+ */
+export async function queryAfriMoneyByReferenceId(
+  referenceId: string,
+  config: AfriMoneyConfig = getAfriMoneyConfig()
+): Promise<any> {
+  const endpoint = `${config.bridgeUrl}/UserInfoJ/1.0`
+
+  const res = await fetchWithAfriMoneyAuth(
+    endpoint,
+    (token) => ({
+      method: "POST",
+      headers: {
+        "X-Bridge-Key": config.bridgeKey,
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        COMMAND: {
+          TYPE: "TRANSREQ",
+          REFERENCEID: referenceId,
+        },
+      }),
+      signal: AbortSignal.timeout(30000),
+      cache: "no-store",
+    }),
+    config
+  )
 
   return res.json()
 }
@@ -566,6 +720,9 @@ export interface AfriMoneyParsedStatus {
   ftxnId: string | null
   payerMsisdn: string | null
   amount: number | null
+  apiTxnStatus?: string | null
+  apiMessage?: string | null
+  hasTransactionRecord?: boolean
 }
 
 function firstNonEmptyString(...values: unknown[]): string | null {
@@ -649,8 +806,15 @@ export function parseAfriMoneyEnquiryResponse(enqRes: any): AfriMoneyParsedStatu
     cmd?.status
   )
 
+  const refTxnStatus = firstNonEmptyString(cmd?.REFTXNSTATUS, cmd?.reftxnstatus)
+  const hasRefTxnState = Boolean(firstNonEmptyString(cmd?.REFTXNSTATE, cmd?.reftxnstate))
+  // In TRANSREQ CLTRESP responses (doc section 4.4), REFTXNSTATUS: "200" represents Original transaction success
+  const allow200ForSpecific =
+    !hasRefTxnState &&
+    Boolean(refTxnStatus && specificStatus === refTxnStatus)
+
   let rawStatus = specificStatus || ""
-  let outcome = parseAfriMoneyStatusString(specificStatus, false)
+  let outcome = parseAfriMoneyStatusString(specificStatus, allow200ForSpecific)
 
   if (!specificStatus && cmd?.TXNSTATUS) {
     const txnStatusFallback = String(cmd.TXNSTATUS).trim()
@@ -695,8 +859,156 @@ export function parseAfriMoneyEnquiryResponse(enqRes: any): AfriMoneyParsedStatu
   )
 
   const amount = parseFiniteAmount(cmd?.TXNAMT, cmd?.amount, cmd?.Amount, enqRes?.amount)
+  const apiTxnStatus = firstNonEmptyString(cmd?.TXNSTATUS, cmd?.txnStatus)
+  const apiMessage = firstNonEmptyString(cmd?.MESSAGE, cmd?.REFMESSAGE, enqRes?.message)
+  const hasTransactionRecord = Boolean(
+    specificStatus && apiTxnStatus !== "888803"
+  )
 
-  return { outcome, rawStatus, txnId, ftxnId, payerMsisdn, amount }
+  return {
+    outcome,
+    rawStatus,
+    txnId,
+    ftxnId,
+    payerMsisdn,
+    amount,
+    apiTxnStatus,
+    apiMessage,
+    hasTransactionRecord,
+  }
+}
+
+export interface AfriMoneyEnquiryAttempt {
+  method: "FTXNENQ" | "TRANSREQ"
+  ref: string
+  parsed: AfriMoneyParsedStatus
+  raw?: any
+  error?: string
+}
+
+/**
+ * Multi-ID / dual-command AfriMoney status enquiry helper:
+ * 1. Tries FTXNENQ with stored afriFtxnId.
+ * 2. If AfriMoney does not recognize that FTXNID (e.g. 888803 Invalid Ftxn Id or legacy >20-char ref)
+ *    and an afriTxnId (such as Push USSD data.txnID UUID or MP... receipt) is present,
+ *    falls back to FTXNENQ(afriTxnId) and then TRANSREQ(afriTxnId).
+ */
+export async function queryAfriMoneyPaymentStatus(
+  refs: { afriFtxnId?: string | null; afriTxnId?: string | null },
+  config: AfriMoneyConfig = getAfriMoneyConfig()
+): Promise<{
+  parsed: AfriMoneyParsedStatus
+  raw: any
+  matchedBy: "FTXNENQ_FTXNID" | "FTXNENQ_TXNID" | "TRANSREQ_TXNID" | "TRANSREQ_FTXNID" | "NONE"
+  attempts: AfriMoneyEnquiryAttempt[]
+}> {
+  const ftxnRef = refs.afriFtxnId?.trim() || null
+  const txnRef = refs.afriTxnId?.trim() || null
+  const attempts: AfriMoneyEnquiryAttempt[] = []
+
+  const emptyParsed: AfriMoneyParsedStatus = {
+    outcome: "PENDING",
+    rawStatus: "",
+    txnId: null,
+    ftxnId: null,
+    payerMsisdn: null,
+    amount: null,
+    apiTxnStatus: null,
+    apiMessage: null,
+    hasTransactionRecord: false,
+  }
+
+  let primaryParsed = emptyParsed
+  let primaryRaw: any = null
+
+  // 1. Primary FTXNENQ using external reference ID (FTXNID)
+  if (ftxnRef) {
+    try {
+      const raw = await queryAfriMoneyTransaction(ftxnRef, config)
+      const parsed = parseAfriMoneyEnquiryResponse(raw)
+      attempts.push({ method: "FTXNENQ", ref: ftxnRef, parsed, raw })
+      primaryParsed = parsed
+      primaryRaw = raw
+
+      if (parsed.outcome === "COMPLETED" || parsed.outcome === "FAILED") {
+        return { parsed, raw, matchedBy: "FTXNENQ_FTXNID", attempts }
+      }
+      // If AfriMoney explicitly found this record and says it's still in progress (e.g. TI), stop here
+      if (parsed.hasTransactionRecord) {
+        return { parsed, raw, matchedBy: "FTXNENQ_FTXNID", attempts }
+      }
+    } catch (err: any) {
+      attempts.push({
+        method: "FTXNENQ",
+        ref: ftxnRef,
+        parsed: emptyParsed,
+        error: err?.message || String(err),
+      })
+    }
+  }
+
+  // 2. Fallback using stored afriTxnId (e.g. Push USSD data.txnID UUID or MP... receipt)
+  if (txnRef && txnRef !== ftxnRef) {
+    if (!txnRef.toUpperCase().startsWith("MP")) {
+      try {
+        const raw = await queryAfriMoneyTransaction(txnRef, config)
+        const parsed = parseAfriMoneyEnquiryResponse(raw)
+        attempts.push({ method: "FTXNENQ", ref: txnRef, parsed, raw })
+        if (parsed.outcome === "COMPLETED" || parsed.outcome === "FAILED" || parsed.hasTransactionRecord) {
+          return { parsed, raw, matchedBy: "FTXNENQ_TXNID", attempts }
+        }
+      } catch (err: any) {
+        attempts.push({
+          method: "FTXNENQ",
+          ref: txnRef,
+          parsed: emptyParsed,
+          error: err?.message || String(err),
+        })
+      }
+    }
+
+    try {
+      const raw = await queryAfriMoneyByReferenceId(txnRef, config)
+      const parsed = parseAfriMoneyEnquiryResponse(raw)
+      attempts.push({ method: "TRANSREQ", ref: txnRef, parsed, raw })
+      if (parsed.outcome === "COMPLETED" || parsed.outcome === "FAILED" || parsed.hasTransactionRecord) {
+        return { parsed, raw, matchedBy: "TRANSREQ_TXNID", attempts }
+      }
+    } catch (err: any) {
+      attempts.push({
+        method: "TRANSREQ",
+        ref: txnRef,
+        parsed: emptyParsed,
+        error: err?.message || String(err),
+      })
+    }
+  }
+
+  // 3. Fallback TRANSREQ if ftxnRef itself looks like a Mobiquity MP reference
+  if (ftxnRef && ftxnRef.toUpperCase().startsWith("MP")) {
+    try {
+      const raw = await queryAfriMoneyByReferenceId(ftxnRef, config)
+      const parsed = parseAfriMoneyEnquiryResponse(raw)
+      attempts.push({ method: "TRANSREQ", ref: ftxnRef, parsed, raw })
+      if (parsed.outcome === "COMPLETED" || parsed.outcome === "FAILED" || parsed.hasTransactionRecord) {
+        return { parsed, raw, matchedBy: "TRANSREQ_FTXNID", attempts }
+      }
+    } catch (err: any) {
+      attempts.push({
+        method: "TRANSREQ",
+        ref: ftxnRef,
+        parsed: emptyParsed,
+        error: err?.message || String(err),
+      })
+    }
+  }
+
+  return {
+    parsed: primaryParsed,
+    raw: primaryRaw,
+    matchedBy: "NONE",
+    attempts,
+  }
 }
 
 /**
