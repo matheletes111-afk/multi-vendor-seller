@@ -6,7 +6,8 @@ import { prisma } from "@/lib/prisma"
 import { isAdmin } from "@/lib/rbac"
 import { uploadPublicFile } from "@/lib/upload-public-file"
 import { sanitizeInput } from "@/lib/html-sanitization"
-import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
+import { findDuplicateUserByPhone } from "@/lib/phone-otp-lookup"
+import { validateRegistrationPhoneAndCountryCode } from "@/lib/phone-validation"
 
 interface DeliveryRangeInput {
   minWeight: number
@@ -230,7 +231,7 @@ export async function PUT(request: NextRequest) {
     if (!phone?.trim() || !countryCode?.trim()) {
       return { error: "Phone and country code are required." }
     }
-    const validation = validatePhoneAndCountryCode(phone, countryCode)
+    const validation = validateRegistrationPhoneAndCountryCode(phone, countryCode)
     if (!validation.isValid) {
       return { error: validation.error || "Invalid phone number or country code." }
     }
@@ -513,8 +514,10 @@ export async function PUT(request: NextRequest) {
 
   if (Object.keys(userData).length > 0) {
     if (userData.phone) {
-      const existing = await prisma.user.findFirst({
-        where: { phone: userData.phone, NOT: { id: session.user.id } }
+      const existing = await findDuplicateUserByPhone({
+        phone: userData.phone,
+        countryCode: userData.phoneCountryCode,
+        excludeUserId: session.user.id,
       })
       if (existing) return NextResponse.json({ error: "Phone number already in use" }, { status: 400 })
     }

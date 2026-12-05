@@ -20,7 +20,7 @@ import Checkbox from "@/ui/checkbox-v2"
 import { LegalPolicyTabContent } from "@/components/legal/legal-policy-tab-content"
 import { DeleteAccountTabContent } from "@/components/account/delete-account-tab-content"
 import { cn } from "@/lib/utils"
-import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
+import { validateRegistrationPhoneAndCountryCode } from "@/lib/phone-validation"
 import { CountryCodeSelect } from "@/ui/country-code-select"
 import { PaymentLockBanner, type PartnerPaymentLockInfo } from "@/components/settings/payment-lock-banner"
 
@@ -251,7 +251,7 @@ export function ServiceSettingsClient() {
             setSaving(null)
             return
         }
-        const validation = validatePhoneAndCountryCode(phone, phoneCountryCode)
+        const validation = validateRegistrationPhoneAndCountryCode(phone, phoneCountryCode)
         if (!validation.isValid) {
             setError(validation.error || "Please enter a valid phone number and country code.")
             setSaving(null)

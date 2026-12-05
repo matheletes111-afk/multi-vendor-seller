@@ -14,6 +14,7 @@ import { ProfilePictureInput } from "@/components/profile-picture-input"
 import { LegalPolicyTabContent } from "@/components/legal/legal-policy-tab-content"
 import { AppUpdateSettingsTab } from "@/components/admin/app-update-settings-tab"
 import { CountryCodeSelect } from "@/ui/country-code-select"
+import { validateRegistrationPhoneAndCountryCode } from "@/lib/phone-validation"
 import { cn } from "@/lib/utils"
 
 import { LOCATION_ZONES, ALL_LOCATION_REGIONS, getZoneForRegion } from "@/lib/location-zones"
@@ -418,18 +419,13 @@ export function AdminSettingsClient() {
 
     const phone = ((fd.get("phone") as string | null) ?? "").trim()
     const phoneCountryCode = ((fd.get("phoneCountryCode") as string | null) ?? "").trim()
-    if (!phone || !phoneCountryCode) {
-      setError("Phone and country code are required.")
+    const phoneValidation = validateRegistrationPhoneAndCountryCode(phone, phoneCountryCode)
+    if (!phoneValidation.isValid || !phoneValidation.cleanedPhone || !phoneValidation.cleanedCountryCode) {
+      setError(phoneValidation.error || "Invalid phone number or country code.")
       return
     }
-    if (!/^\+?[0-9]+$/.test(phoneCountryCode)) {
-      setError("Country code must contain only numbers (optionally starting with +).")
-      return
-    }
-    if (!/^[0-9]+$/.test(phone)) {
-      setError("Phone number must contain only numbers.")
-      return
-    }
+    fd.set("phone", phoneValidation.cleanedPhone)
+    fd.set("phoneCountryCode", phoneValidation.cleanedCountryCode)
 
     const password = ((fd.get("password") as string | null) ?? "").trim()
     const confirmPassword = ((fd.get("confirmPassword") as string | null) ?? "").trim()

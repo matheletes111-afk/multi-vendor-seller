@@ -9,6 +9,7 @@ import { Button } from "@/ui/button"
 import { Input } from "@/ui/input"
 import { Label } from "@/ui/label"
 import { Alert, AlertDescription } from "@/ui/alert"
+import { TurnstileWidget } from "@/components/auth/turnstile-widget"
 
 function CustomerResetPasswordForm() {
   const router = useRouter()
@@ -20,9 +21,12 @@ function CustomerResetPasswordForm() {
   const [newPassword, setNewPassword] = useState("")
   const [confirmPassword, setConfirmPassword] = useState("")
   const [error, setError] = useState("")
+  const [resendSuccess, setResendSuccess] = useState("")
   const [loading, setLoading] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
+  const [turnstileToken, setTurnstileToken] = useState("")
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0)
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -73,20 +77,28 @@ function CustomerResetPasswordForm() {
   const resendOtp = async () => {
     if (!identifier || loading) return
     setError("")
+    setResendSuccess("")
     setLoading(true)
     try {
       const res = await fetch("/api/customer/auth/forgot-password/send-otp", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(email ? { email } : { phone }),
+        headers: {
+          "Content-Type": "application/json",
+          ...(turnstileToken ? { "x-turnstile-token": turnstileToken } : {}),
+        },
+        body: JSON.stringify(email ? { email, turnstileToken } : { phone, turnstileToken }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
         setError(data.error || "Failed to send OTP.")
+      } else {
+        setResendSuccess("A new OTP has been sent.")
       }
     } catch {
       setError("Something went wrong. Please try again.")
     } finally {
+      setTurnstileToken("")
+      setTurnstileResetKey((k) => k + 1)
       setLoading(false)
     }
   }
@@ -119,6 +131,11 @@ function CustomerResetPasswordForm() {
             <Alert variant="destructive" className="mb-5">
               <AlertCircle className="h-4 w-4" />
               <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+          {resendSuccess && (
+            <Alert className="mb-5 border-emerald-200 bg-emerald-50 text-emerald-800">
+              <AlertDescription>{resendSuccess}</AlertDescription>
             </Alert>
           )}
           <div className="space-y-5">
@@ -174,6 +191,7 @@ function CustomerResetPasswordForm() {
                 {loading ? "Resetting..." : "Reset Password"}
               </Button>
             </div>
+            <TurnstileWidget onVerify={setTurnstileToken} resetKey={turnstileResetKey} />
             <div className="text-center">
               <Button type="button" variant="outline" disabled={loading} onClick={resendOtp} className="rounded-full">
                 Resend OTP

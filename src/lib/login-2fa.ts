@@ -4,6 +4,7 @@ import { UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
 import { sendLogin2faSms } from "@/lib/twilio-sms"
 import { sendLogin2faEmail } from "@/lib/email"
+import { checkPhoneOtpLimit } from "@/lib/phone-rate-limit"
 
 const LOGIN_2FA_SECRET =
   process.env.NEXTAUTH_SECRET?.trim() ||
@@ -133,8 +134,11 @@ export async function generateAndSendLogin2faOtp(
 ): Promise<Login2faGenerateResult> {
   const now = new Date()
 
-  // If resend, check cooldown
-  if (options?.isResend) {
+  // Check if role is seller (Product, Service, Hotel, Restaurant)
+  const isSeller = isSellerRole(role)
+
+  // Enforce 60s cooldown on resend for all roles, and on initial login for non-seller roles (Riders)
+  if (options?.isResend || !isSeller) {
     const existing = await prisma.user.findUnique({
       where: { id: user.id },
       select: { loginOtpSentAt: true },
@@ -151,9 +155,6 @@ export async function generateAndSendLogin2faOtp(
       }
     }
   }
-
-  // Check if role is seller (Product, Service, Hotel, Restaurant)
-  const isSeller = isSellerRole(role)
 
   // TEST MODE: For sellers login via email & password, generate fixed OTP '123456' for testing.
   // TODO: Revert to randomInt(100000, 999999).toString() later when testing is finished.
@@ -204,6 +205,31 @@ export async function generateAndSendLogin2faOtp(
     }
   }
 
+  // Enforce per-phone SMS rate limits (60s cooldown + 9/day + +232/+91 firewall) BEFORE dispatching SMS
+  let smsBlockedReason: string | null = null
+  let smsRetryAfterSec: number | undefined
+  let allowSmsDispatch = false
+
+  if (channels.includes("SMS") && effectivePhone) {
+    const phoneLimit = await checkPhoneOtpLimit(effectivePhone, effectiveCountryCode)
+    if (phoneLimit.allowed) {
+      allowSmsDispatch = true
+    } else {
+      smsBlockedReason = phoneLimit.error || "Please wait before requesting another SMS verification code."
+      smsRetryAfterSec = phoneLimit.retryAfterSeconds
+      console.warn(`[Login 2FA] SMS throttled/blocked for user ${user.id}: ${smsBlockedReason}`)
+
+      // Non-seller (e.g. Rider) without email fallback must stop cleanly with the cooldown/limit error
+      if (!isSeller && !hasEmail) {
+        return {
+          success: false,
+          error: smsBlockedReason,
+          cooldownRemaining: smsRetryAfterSec,
+        }
+      }
+    }
+  }
+
   // Update DB with OTP and reset attempts
   await prisma.user.update({
     where: { id: user.id },
@@ -218,8 +244,8 @@ export async function generateAndSendLogin2faOtp(
   let smsDispatched = false
   let emailDispatched = false
 
-  // Dispatch SMS
-  if (channels.includes("SMS") && effectivePhone) {
+  // Dispatch SMS only when allowed by phone firewall & quota
+  if (allowSmsDispatch && effectivePhone) {
     try {
       const smsSuccess = await sendLogin2faSms({
         to: effectivePhone,
@@ -271,7 +297,8 @@ export async function generateAndSendLogin2faOtp(
 
       return {
         success: false,
-        error: "Failed to deliver verification code via SMS or email. Please try again.",
+        error: smsBlockedReason || "Failed to deliver verification code via SMS or email. Please try again.",
+        ...(smsRetryAfterSec ? { cooldownRemaining: smsRetryAfterSec } : {}),
       }
     }
   }

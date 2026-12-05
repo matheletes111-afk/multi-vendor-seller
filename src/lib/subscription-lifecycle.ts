@@ -2,7 +2,7 @@ import { prisma } from "@/lib/prisma"
 import { PlanType } from "@prisma/client"
 import { promoteQueuedPackIfExists } from "@/lib/subscriptions"
 import { sendEmail } from "@/lib/email"
-import { sendSmsViaTwilio, normalizePhoneNumber } from "@/lib/twilio-sms"
+import { formatFullPhoneNumber, normalizePhoneNumber, sendSmsViaTwilio } from "@/lib/twilio-sms"
 import { sendPushNotification } from "@/lib/firebase-messaging"
 import { formatCurrency } from "@/lib/utils"
 
@@ -356,19 +356,19 @@ export async function runSubscriptionLifecycleSweep(options: SweepOptions = {}):
         plan: true,
         seller: {
           include: {
-            user: { select: { id: true, email: true, phone: true, name: true, deviceTokens: true } },
+            user: { select: { id: true, email: true, phone: true, phoneCountryCode: true, name: true, deviceTokens: true } },
             store: { select: { name: true } },
           },
         },
         hotelSeller: {
           include: {
-            user: { select: { id: true, email: true, phone: true, name: true, deviceTokens: true } },
+            user: { select: { id: true, email: true, phone: true, phoneCountryCode: true, name: true, deviceTokens: true } },
             businessInfo: { select: { businessName: true } },
           },
         },
         restaurantSeller: {
           include: {
-            user: { select: { id: true, email: true, phone: true, name: true, deviceTokens: true } },
+            user: { select: { id: true, email: true, phone: true, phoneCountryCode: true, name: true, deviceTokens: true } },
             businessInfo: { select: { businessName: true } },
           },
         },
@@ -504,7 +504,8 @@ export async function runSubscriptionLifecycleSweep(options: SweepOptions = {}):
       if (user.phone && !hasSmsLog) {
         if (!dryRun) {
           try {
-            const normalizedPhone = normalizePhoneNumber(user.phone)
+            const normalizedPhone =
+              formatFullPhoneNumber(user.phone, user.phoneCountryCode) || normalizePhoneNumber(user.phone)
             const smsText = daysLeft === 0
               ? `MEEEM: Your ${planName} expires today (${expiryFormatted}). Please recharge to keep your store items visible to buyers. Log in to recharge via AfriMoney.`
               : `MEEEM: Your ${planName} expires in ${daysLeft} days (${expiryFormatted}). Recharge now via AfriMoney on your dashboard to avoid marketplace downtime.`
@@ -628,7 +629,7 @@ async function sendExpiredNotice({
   sellerType: PlanType
   sellerId: string
   storeName: string
-  user: { id: string; email: string | null; phone: string | null; deviceTokens?: any } | null
+  user: { id: string; email: string | null; phone: string | null; phoneCountryCode?: string | null; deviceTokens?: any } | null
   planName: string
   dryRun: boolean
   result: SweepResult
@@ -700,7 +701,8 @@ async function sendExpiredNotice({
   // SMS
   if (user.phone && !hasSms) {
     try {
-      const normalizedPhone = normalizePhoneNumber(user.phone)
+      const normalizedPhone =
+        formatFullPhoneNumber(user.phone, user.phoneCountryCode) || normalizePhoneNumber(user.phone)
       await sendSmsViaTwilio({
         to: normalizedPhone,
         body: `MEEEM: Your ${planName} has expired. Your store items are now hidden from buyers. Log in and recharge via AfriMoney to restore your marketplace visibility.`,

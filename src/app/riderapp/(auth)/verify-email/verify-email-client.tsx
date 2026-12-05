@@ -15,7 +15,7 @@ export function RiderVerifyEmailClient() {
   const emailParam = searchParams.get("email")
   const phoneParam = searchParams.get("phone")
 
-  const [loading, setLoading] = useState(Boolean(token && emailParam))
+  const [loading, setLoading] = useState(Boolean(token && (emailParam || phoneParam)))
   const [success, setSuccess] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -27,9 +27,9 @@ export function RiderVerifyEmailClient() {
   const [resendMessage, setResendMessage] = useState<string | null>(null)
   const [resendCooldown, setResendCooldown] = useState(0)
 
-  // Auto-verify if token & email are provided in URL
+  // Auto-verify if token & email/phone are provided in URL
   useEffect(() => {
-    if (!token || !emailParam) {
+    if (!token || (!emailParam && !phoneParam)) {
       setLoading(false)
       return
     }
@@ -39,7 +39,9 @@ export function RiderVerifyEmailClient() {
         const res = await fetch("/api/riderapp/auth/verify-email", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token, email: emailParam }),
+          body: JSON.stringify(
+            emailParam ? { token, email: emailParam } : { token, phone: phoneParam }
+          ),
         })
 
         const data = await res.json()
@@ -49,14 +51,14 @@ export function RiderVerifyEmailClient() {
 
         setSuccess(true)
       } catch (err: any) {
-        setError(err.message || "Failed to verify email.")
+        setError(err.message || "Failed to verify account.")
       } finally {
         setLoading(false)
       }
     }
 
     verify()
-  }, [token, emailParam])
+  }, [token, emailParam, phoneParam])
 
   // Manual OTP submission
   const handleManualVerify = async (e: React.FormEvent) => {

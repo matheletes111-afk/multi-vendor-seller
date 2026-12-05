@@ -1,11 +1,22 @@
 import { NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
+import { checkIpRateLimit } from "@/lib/ip-rate-limit"
+import { checkOtpRateLimit, recordOtpFailure, resetOtpRateLimit } from "@/lib/rate-limit"
+import { buildPhoneLookupOrFilters, normalizeOtpRateLimitIdentifier } from "@/lib/phone-otp-lookup"
 import { getAppBaseUrl } from "@/lib/twilio-sms"
-import { getEquivalentPhoneVariants } from "@/lib/phone-validation"
 import { UserRole } from "@prisma/client"
 
 export async function GET(request: Request) {
   try {
+    const ipCheck = await checkIpRateLimit(request, {
+      action: "rider_verify_email_link",
+      maxRequests: 15,
+      windowSeconds: 60,
+    })
+    if (!ipCheck.allowed) {
+      return (ipCheck.response || NextResponse.json({ error: "Too many verification attempts. Please wait." }, { status: 429 })) as any
+    }
+
     const { searchParams } = new URL(request.url)
     const token = (searchParams.get("token") || searchParams.get("otp") || "").trim()
     const email = (searchParams.get("email") || "").trim().toLowerCase()
@@ -21,8 +32,7 @@ export async function GET(request: Request) {
     if (email) {
       whereClause.email = email
     } else if (phone) {
-      const phoneVariants = getEquivalentPhoneVariants(phone, phoneCountryCode)
-      whereClause.phone = { in: phoneVariants }
+      whereClause.OR = buildPhoneLookupOrFilters(phone, phoneCountryCode)
     }
 
     const user = await prisma.user.findFirst({
@@ -65,6 +75,15 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    const ipCheck = await checkIpRateLimit(request, {
+      action: "rider_verify_email_otp",
+      maxRequests: 15,
+      windowSeconds: 60,
+    })
+    if (!ipCheck.allowed) {
+      return (ipCheck.response || NextResponse.json({ error: "Too many attempts. Please wait." }, { status: 429 })) as any
+    }
+
     const body = await request.json()
     const { token, otp, email, phone, phoneCountryCode } = body
     const code = (token || otp || "").trim()
@@ -76,6 +95,16 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { error: "Verification code and email or mobile number are required" },
         { status: 400 }
+      )
+    }
+
+    const rateLimitKey = `${normalizeOtpRateLimitIdentifier({ email: cleanEmail, phone: cleanPhone, phoneCountryCode: cleanCountryCode })}:rider-reg-verify-otp`
+    const rateCheck = await checkOtpRateLimit(rateLimitKey)
+    if (!rateCheck.allowed) {
+      const minutesLeft = Math.ceil(rateCheck.blockTimeLeftMs / 60000)
+      return NextResponse.json(
+        { error: `Too many failed attempts. Try again in ${minutesLeft} minute(s).` },
+        { status: 429 }
       )
     }
 
@@ -91,9 +120,8 @@ export async function POST(request: Request) {
         },
       })
     } else if (cleanPhone) {
-      const phoneVariants = getEquivalentPhoneVariants(cleanPhone, cleanCountryCode)
       user = await prisma.user.findFirst({
-        where: { phone: { in: phoneVariants }, role: UserRole.RIDER },
+        where: { role: UserRole.RIDER, OR: buildPhoneLookupOrFilters(cleanPhone, cleanCountryCode) as any },
         select: {
           id: true,
           isEmailVerified: true,
@@ -104,6 +132,7 @@ export async function POST(request: Request) {
     }
 
     if (!user) {
+      await recordOtpFailure(rateLimitKey)
       return NextResponse.json(
         { error: "Rider account not found" },
         { status: 404 }
@@ -118,6 +147,7 @@ export async function POST(request: Request) {
     }
 
     if (user.verifyEmailOtp !== code) {
+      await recordOtpFailure(rateLimitKey)
       return NextResponse.json(
         { error: "Invalid verification code or link" },
         { status: 400 }
@@ -125,6 +155,7 @@ export async function POST(request: Request) {
     }
 
     if (user.emailVerificationExpires && user.emailVerificationExpires < new Date()) {
+      await recordOtpFailure(rateLimitKey)
       return NextResponse.json(
         { error: "Verification link has expired. Please request a new one." },
         { status: 400 }
@@ -140,6 +171,8 @@ export async function POST(request: Request) {
         emailVerificationExpires: null,
       },
     })
+
+    await resetOtpRateLimit(rateLimitKey)
 
     return NextResponse.json({
       success: true,

@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { UserRole } from "@prisma/client"
-import { getEquivalentPhoneVariants } from "@/lib/phone-validation"
+import { validateRequestSecurity } from "@/lib/security-guard"
+import { checkOtpRateLimit, recordOtpFailure, resetOtpRateLimit } from "@/lib/rate-limit"
+import { buildPhoneLookupOrFilters, normalizeOtpRateLimitIdentifier } from "@/lib/phone-otp-lookup"
 
 interface VerifyOtpRequest {
   email?: string
@@ -53,6 +55,16 @@ type ApiResponse = AlreadyVerifiedResponse | NewlyVerifiedResponse | ErrorRespon
 
 export async function POST(request: Request): Promise<NextResponse<ApiResponse>> {
   try {
+    const sec = await validateRequestSecurity(request, {
+      action: "reg_verify_otp",
+      isMobile: true,
+      maxRequests: 15,
+      windowSeconds: 60,
+    })
+    if (!sec.allowed) {
+      return (sec.response || NextResponse.json<ErrorResponse>({ success: false, error: "Too many requests. Please wait." }, { status: 429 })) as any
+    }
+
     let body: VerifyOtpRequest
     try {
       body = await request.json()
@@ -92,6 +104,16 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
       )
     }
 
+    const rateLimitKey = `${normalizeOtpRateLimitIdentifier({ email, phone, phoneCountryCode })}:reg-verify-otp`
+    const rateCheck = await checkOtpRateLimit(rateLimitKey)
+    if (!rateCheck.allowed) {
+      const minutesLeft = Math.ceil(rateCheck.blockTimeLeftMs / 60000)
+      return NextResponse.json<ErrorResponse>(
+        { success: false, error: `Too many failed attempts. Try again in ${minutesLeft} minute(s).` },
+        { status: 429 }
+      )
+    }
+
     let user: UserWithOtpInfo | null = null
     if (email) {
       user = await prisma.user.findFirst({
@@ -110,11 +132,10 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
         },
       }) as UserWithOtpInfo | null
     } else if (phone) {
-      const phoneVariants = getEquivalentPhoneVariants(phone, phoneCountryCode)
       user = await prisma.user.findFirst({
         where: { 
-          phone: { in: phoneVariants },
-          role: UserRole.SELLER_RESTAURANT 
+          role: UserRole.SELLER_RESTAURANT,
+          OR: buildPhoneLookupOrFilters(phone, phoneCountryCode) as any,
         },
         select: { 
           id: true, 
@@ -129,6 +150,7 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
     }
 
     if (!user) {
+      await recordOtpFailure(rateLimitKey)
       return NextResponse.json<ErrorResponse>(
         { 
           success: false,
@@ -159,6 +181,7 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
     }
 
     if (!user.verifyEmailOtp) {
+      await recordOtpFailure(rateLimitKey)
       return NextResponse.json<ErrorResponse>(
         { 
           success: false,
@@ -170,6 +193,7 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
     }
 
     if (user.verifyEmailOtp !== otp) {
+      await recordOtpFailure(rateLimitKey)
       return NextResponse.json<ErrorResponse>(
         { 
           success: false,
@@ -181,6 +205,7 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
 
     const now = new Date()
     if (!user.emailVerificationExpires || user.emailVerificationExpires < now) {
+      await recordOtpFailure(rateLimitKey)
       return NextResponse.json<ErrorResponse>(
         { 
           success: false,
@@ -200,6 +225,8 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
         emailOtpSentAt: null,
       },
     })
+
+    await resetOtpRateLimit(rateLimitKey)
 
     const responseData: NewlyVerifiedResponse["data"] = {
       email: user.email,

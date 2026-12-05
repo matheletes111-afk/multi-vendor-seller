@@ -8,6 +8,7 @@ import { Bike, KeyRound, Lock, ArrowRight, AlertCircle, RefreshCw, Eye, EyeOff, 
 import { Input } from "@/ui/input"
 import { Button } from "@/ui/button"
 import { Label } from "@/ui/label"
+import { TurnstileWidget } from "@/components/auth/turnstile-widget"
 
 export function RiderResetPasswordClient() {
   const router = useRouter()
@@ -25,6 +26,8 @@ export function RiderResetPasswordClient() {
   const [resending, setResending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [successMsg, setSuccessMsg] = useState<string | null>(null)
+  const [turnstileToken, setTurnstileToken] = useState("")
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0)
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -90,10 +93,14 @@ export function RiderResetPasswordClient() {
     try {
       const res = await fetch("/api/riderapp/auth/forgot-password/send-otp", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(turnstileToken ? { "x-turnstile-token": turnstileToken } : {}),
+        },
         body: JSON.stringify({
           email: email ? email.toLowerCase() : undefined,
           phone: phone || undefined,
+          turnstileToken,
         }),
       })
 
@@ -106,6 +113,8 @@ export function RiderResetPasswordClient() {
     } catch (err: any) {
       setError(err.message || "Failed to resend OTP.")
     } finally {
+      setTurnstileToken("")
+      setTurnstileResetKey((k) => k + 1)
       setResending(false)
     }
   }
@@ -257,6 +266,8 @@ export function RiderResetPasswordClient() {
                 </button>
               </div>
             </div>
+
+            <TurnstileWidget onVerify={setTurnstileToken} resetKey={turnstileResetKey} />
 
             <Button
               type="submit"

@@ -5,7 +5,7 @@ import { UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
 import bcrypt from "bcryptjs"
 import crypto from "crypto"
-import { validatePhoneAndCountryCode, getEquivalentPhoneVariants } from "@/lib/phone-validation"
+import { validateRegistrationPhoneAndCountryCode, getEquivalentPhoneVariants, isDisposableEmail } from "@/lib/phone-validation"
 import { sendRiderVerificationEmail } from "@/lib/email"
 import { getAppBaseUrl, sendEmailVerificationSms } from "@/lib/twilio-sms"
 
@@ -18,6 +18,7 @@ export async function POST(request: Request) {
     const sec = await validateRequestSecurity(request, {
       action: "register",
       isMobile: false,
+      registrationName: typeof name === "string" ? name : null,
       turnstileToken: turnstileToken || body["cf-turnstile-response"],
     })
     if (!sec.allowed) {
@@ -49,7 +50,7 @@ export async function POST(request: Request) {
     const code = typeof phoneCountryCode === "string" && phoneCountryCode.trim().length > 0
       ? phoneCountryCode.trim()
       : "+232"
-    const phoneValidation = validatePhoneAndCountryCode(phone.trim(), code)
+    const phoneValidation = validateRegistrationPhoneAndCountryCode(phone.trim(), code)
     if (!phoneValidation.isValid) {
       return NextResponse.json(
         { error: phoneValidation.error || "Invalid mobile number or country code" },
@@ -66,6 +67,12 @@ export async function POST(request: Request) {
       if (!emailRegex.test(cleanEmail)) {
         return NextResponse.json(
           { error: "Invalid email format" },
+          { status: 400 }
+        )
+      }
+      if (isDisposableEmail(cleanEmail)) {
+        return NextResponse.json(
+          { error: "Disposable or temporary email addresses are not allowed." },
           { status: 400 }
         )
       }
@@ -122,6 +129,13 @@ export async function POST(request: Request) {
             isFirstLogin: true,
           },
         })
+      }
+
+      const retryPhone = existingPhoneUser.phone || cleanedPhone
+      const retryCountryCode = existingPhoneUser.phoneCountryCode || cleanedCountryCode
+      const retryPhoneLimit = await checkPhoneOtpLimit(retryPhone, retryCountryCode)
+      if (!retryPhoneLimit.allowed) {
+        return (retryPhoneLimit.response || NextResponse.json({ error: "OTP limit reached for this phone number." }, { status: 429 })) as any
       }
 
       const verifyEmailOtp = crypto.randomInt(100000, 999999).toString()
@@ -207,7 +221,7 @@ export async function POST(request: Request) {
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000) // 24 hours
 
         // 🛡️ Security: Check phone cooldown & daily limit BEFORE creating user in DB
-    const phoneLimit = await checkPhoneOtpLimit(cleanedPhone)
+    const phoneLimit = await checkPhoneOtpLimit(cleanedPhone, cleanedCountryCode)
     if (!phoneLimit.allowed) {
       return (phoneLimit.response || NextResponse.json({ error: "OTP limit reached for this phone number." }, { status: 429 })) as any
     }

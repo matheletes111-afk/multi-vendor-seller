@@ -1,0 +1,366 @@
+================================================================================
+MEEEM MOBILE API — SECURITY, PHONE VALIDATION & OTP INTEGRATION GUIDE (ALL 6 PANELS)
+================================================================================
+Last Updated: 2026-12-05
+Applies To: Mobile Apps (Android / iOS / Flutter / React Native)
+
+Panels Covered:
+  1. Customer App           (/mobileapi/customer/...)
+  2. Product Seller App     (/mobileapi/product-seller/...)
+  3. Service Seller App     (/mobileapi/service-seller/...)
+  4. Hotel Seller App       (/mobileapi/hotel-seller/...)
+  5. Restaurant Seller App  (/mobileapi/restaurant-seller/...)
+  6. Delivery Rider App     (/mobileapi/rider/...)
+
+This document explains all backend security, phone-number, OTP, password-reset,
+2FA, and profile/settings updates implemented on `/mobileapi/*` so mobile apps
+can pass every check cleanly without hitting unexpected 400 / 401 / 429 errors.
+
+================================================================================
+SECTION A: GLOBAL REQUIREMENTS ACROSS ALL 6 MOBILE PANELS
+================================================================================
+
+1. MOBILE APP INTEGRITY HEADER (`x-meeem-app-token`)
+--------------------------------------------------------------------------------
+Send the mobile client token header on all `/mobileapi/<panel>/auth/*` requests
+that go through the security guard:
+  Header Name  : x-meeem-app-token  (also accepts x-app-key or x-api-key)
+  Header Value : Read from your app build config (`MOBILE_APP_SECRET` from server .env)
+
+Rollout Behaviour (Zero-Downtime Design):
+- Currently (`ENFORCE_MOBILE_APP_SECRET` is NOT `"true"` on server):
+  * Requests WITHOUT the header are temporarily allowed so older live Store
+    builds do not break.
+  * Requests WITH a wrong/forged header value are IMMEDIATELY REJECTED:
+    HTTP 401 -> { "success": false, "error": "Invalid mobile client authentication token." }
+- Once the updated mobile apps are released to Play Store / App Store and the
+  backend sets `ENFORCE_MOBILE_APP_SECRET="true"`:
+  * Missing header will return:
+    HTTP 401 -> { "success": false, "error": "Missing mobile client authentication token. Please update your Meeem app." }
+
+Action for Mobile Developer:
+  Add `x-meeem-app-token` to your shared API client/interceptor globally for all
+  `/mobileapi/*` calls now so we can enable strict enforcement smoothly later.
+
+
+2. STRICT PHONE COUNTRY RULES & SMART NORMALIZATION (+232 & +91 ONLY)
+--------------------------------------------------------------------------------
+Outbound SMS and Registration/Profile updates are strictly restricted to:
+  1) Sierra Leone (+232): 7 to 9 national digits (standard 8 digits, e.g. 76886661 or 076886661)
+  2) India (+91)        : 10 national digits (e.g. 8420863609 or 08420863609)
+
+All other country codes (+1, +44, +234, etc.) are REJECTED:
+  - Registration: HTTP 400
+    { "success": false, "error": "Registration is only supported for Sierra Leone (+232) and India (+91) phone numbers." }
+  - SMS OTP / Profile Update: HTTP 400
+    { "success": false, "error": "SMS verification is currently only supported for Sierra Leone (+232) and India (+91) numbers." }
+
+Accepted Phone Input Formats (Users don't get stuck on typos):
+The backend automatically cleans spaces, hyphens, parentheses, and handles:
+  - Standard local        : "76886661" + phoneCountryCode="+232"   -> "+23276886661"
+  - Leading 0 local       : "076886661" (SL) or "08420863609" (IN) -> "+23276886661" / "+918420863609"
+  - Double-zero intl      : "0023276886661" / "00918420863609"     -> "+23276886661" / "+918420863609"
+  - Embedded country code : "+232076886661" / "918420863609"       -> "+23276886661" / "+918420863609"
+  - Missing/default code  : User enters 10-digit India `[6-9]xxxxxxxxx` while
+                            dropdown is left on "+232" or omitted -> auto-detected as "+91".
+  - Leading-digit safety  : 10-digit India numbers starting with "91" (e.g. 9163123456)
+                            are NOT stripped as +91 country prefix; treated as "+919163123456".
+
+Action for Mobile Developer:
+  - Limit the UI country-code picker to Sierra Leone (+232) and India (+91).
+  - Still allow users to type numbers with or without leading `0` (or paste `+232...`).
+  - Always send both `phone` and `phoneCountryCode` when available.
+
+
+3. RATE LIMITS, SMS QUOTAS & OTP LOCKOUTS (UI ERROR HANDLING)
+--------------------------------------------------------------------------------
+All limits are persisted in PostgreSQL (`security_rate_limits` & `OtpAttempt`).
+
+A. IP Rate Limits (HTTP 429 with `Retry-After` header):
+   - Register / Resend OTP / Phone OTP Send / Email OTP Send / Forgot-Password Send / Resend 2FA:
+     Max 3 requests per 60 seconds per IP.
+   - Password Login (`/auth/login`):
+     Max 5 attempts per 60 seconds per IP.
+   - Verify OTP / Phone OTP Verify / Forgot-Password Reset:
+     Max 15 requests per 60 seconds per IP.
+   Response format:
+     HTTP 429
+     { "success": false, "error": "Too many requests. Please wait X seconds.", "retryAfter": 42 }
+
+B. Per-Phone SMS Cooldown & Daily Cap (HTTP 429):
+   - Minimum 60 seconds cooldown between SMS OTPs to the same phone number.
+   - Maximum 9 SMS OTPs per phone number per 24 hours.
+   Response format:
+     HTTP 429
+     { "success": false, "error": "Please wait 45 seconds before requesting another OTP.", "retryAfter": 45 }
+     or
+     { "success": false, "error": "Daily OTP verification limit (9/day) reached for this phone number. Please try again tomorrow." }
+
+C. OTP Verification Brute-Force Lockout (HTTP 429):
+   - Applies to `verify-otp`, `phone-otp/verify-otp`, and `forgot-password/reset`.
+   - 5 failed OTP attempts on a normalized email or phone locks verification for 15 minutes:
+     HTTP 429 -> { "success": false, "error": "Too many failed attempts. Try again in 15 minute(s)." }
+   - Note: Alternating between "076886661" and "+23276886661" shares the SAME lockout counter.
+
+D. Smart Email Fallback on Forgot Password & Resend Verification OTP:
+   - If an account has BOTH `email` and `phone`, and the user triggers recovery via
+     `email` when their phone has a legacy foreign number OR exhausted the 9/day SMS cap:
+     * Backend suppresses SMS cleanly and STILL sends the OTP to their email!
+     * Check `response.message` (it dynamically says whether sent to email only or both).
+   - If requested directly via `phone` without email and SMS quota/country is blocked:
+     * Backend returns the exact HTTP 400 or 429 error JSON.
+
+E. Disposable Email & Anti-Bot Flood Guard on Register:
+   - Burner/disposable email domains (e.g. mailinator.com, yopmail.com, 10minutemail.com, etc.)
+     are rejected with HTTP 400.
+   - Rapid global registration bursts or repeating identical names trigger HTTP 429.
+
+Action for Mobile Developer:
+  - Always display `error` from HTTP 400 / 401 / 403 / 429 responses cleanly in a toast/banner.
+  - Honor `retryAfter` / `waitTime` / `resendCooldown` (start a 60s countdown button).
+  - Do NOT pass Turnstile (`turnstileToken`) from mobile; Turnstile is for Web only,
+    while mobile uses `x-meeem-app-token`.
+
+
+4. PHONE UPDATE & DUPLICATE PREVENTION IN SETTINGS / PROFILE
+--------------------------------------------------------------------------------
+- Updating `phone` or `phoneCountryCode` validates `+232`/`+91` via
+  `validateRegistrationPhoneAndCountryCode`.
+- Duplicate phone check tests all equivalent variants (`076...`, `76...`, `+23276...`, `0023276...`):
+  HTTP 400 -> { "success": false, "error": "This phone number is already registered to another account." }
+- You CANNOT clear both `email` and `phone` to empty/null on an account:
+  HTTP 400 -> { "success": false, "error": "You must keep either an email address or a phone number on your account." }
+
+
+================================================================================
+SECTION B: PANEL-BY-PANEL ENDPOINT MATRIX & NOTES
+================================================================================
+
+--------------------------------------------------------------------------------
+PANEL 1: CUSTOMER APP (`/mobileapi/customer/...`)
+--------------------------------------------------------------------------------
+Required Header on Guarded Auth Routes: `x-meeem-app-token: <MOBILE_APP_SECRET>`
+
+1. Register
+   POST /mobileapi/customer/auth/register
+   Body: { name?, email?, phone, phoneCountryCode?, password }
+   - `phone` is required and restricted to +232 (7-9 digits) or +91 (10 digits).
+   - Validates `email` is not disposable, checks variant-aware duplicate phone,
+     enforces 60s phone cooldown + 9/day SMS cap before creating/sending OTP.
+
+2. Verify Account OTP (Post-Registration)
+   POST /mobileapi/customer/auth/verify-otp
+   Body: { email?, phone?, phoneCountryCode?, otp, deviceId?, platform? }
+   - Now enforces 15 req/min IP limit + 5-attempt/15-min lockout + multi-format phone lookup.
+   - Returns `{ success: true, data: { user, tokens } }`.
+
+3. Resend Verification OTP (Post-Registration)
+   POST /mobileapi/customer/auth/resend-otp
+   Body: { email?, phone?, phoneCountryCode? }
+   - Multi-format phone lookup (0/00/no-code supported).
+   - 60s cooldown + 9/day SMS limit; if invoked by email with email fallback, still sends email OTP if SMS is blocked.
+
+4. Password Login
+   POST /mobileapi/customer/auth/login
+   Body: { email?, phone?, identifier?, phoneCountryCode?, password }
+   - Protected by 5 req/min IP limit.
+   - Customer login returns JWT `tokens` directly (no 2FA step required if verified).
+   - If `!user.isEmailVerified`: HTTP 403 with `needsVerification: true`, `verifyUrl`.
+
+5. Phone OTP Login (Send & Verify)
+   - POST /mobileapi/customer/auth/phone-otp/send-otp   Body: { phone, phoneCountryCode? }
+   - POST /mobileapi/customer/auth/phone-otp/verify-otp Body: { phone, phoneCountryCode?, otp, deviceId?, platform? }
+   - Always pass `phoneCountryCode` if user picked a country; verifying marks `isEmailVerified: true` and returns tokens.
+   - Note: `verify-otp` locks out after 5 wrong OTPs / unknown-phone attempts for 15 mins.
+
+6. Email OTP Login (Send & Verify)
+   - POST /mobileapi/customer/auth/email-otp/send-otp   Body: { email }
+   - POST /mobileapi/customer/auth/email-otp/verify-otp Body: { email, otp }
+
+7. Forgot Password (Send & Reset)
+   - POST /mobileapi/customer/auth/forgot-password/send-otp  Body: { email?, phone?, phoneCountryCode?, identifier? }
+   - POST /mobileapi/customer/auth/forgot-password/reset     Body: { email?, phone?, phoneCountryCode?, identifier?, otp, newPassword }
+   - `reset` now enforces 15 req/min IP limit, 5-attempt/15-min lockout, and multi-format phone lookup.
+
+8. Profile / Settings Phone Update
+   - PUT / PATCH /mobileapi/customer/settings (JSON or multipart/form-data)
+   - Bearer access token required. Only allows +232 / +91 phones, checks variant duplicates, blocks removing both email and phone.
+
+
+--------------------------------------------------------------------------------
+PANEL 2: PRODUCT SELLER APP (`/mobileapi/product-seller/...`)
+--------------------------------------------------------------------------------
+Required Header on Guarded Auth Routes: `x-meeem-app-token: <MOBILE_APP_SECRET>`
+
+1. Register
+   POST /mobileapi/product-seller/auth/register
+   - Restricted to +232 / +91 phones, non-disposable emails, IP/burst/phone rate limits.
+
+2. Verify & Resend Account OTP
+   - POST /mobileapi/product-seller/auth/verify-otp  Body: { email?, phone?, phoneCountryCode?, otp }
+     (5-attempt/15-min lockout + 15 req/min IP guard + multi-format phone lookup).
+   - POST /mobileapi/product-seller/auth/resend-otp  Body: { email?, phone?, phoneCountryCode? }
+     (Email fallback supported if SMS quota exhausted / legacy non-+232/+91 phone).
+
+3. Password Login + Mandatory Seller 2FA Flow
+   - Step 1: POST /mobileapi/product-seller/auth/login
+     Body: { email?, phone?, identifier?, phoneCountryCode?, password }
+     * Protected by 5 req/min IP limit.
+     * Response HTTP 200: `{ success: true, requiresOtp: true, data: { preAuthToken, channels, maskedPhone, maskedEmail, expiresIn: 300, resendCooldown: 60 } }`
+     * TESTING MODE NOTE: For Seller roles (`SELLER_PRODUCT`, `SELLER_SERVICE`, `SELLER_HOTEL`, `SELLER_RESTAURANT`), backend 2FA currently uses fixed test OTP `"123456"` (while still dispatching SMS/Email if eligible). Do NOT hardcode `"123456"` in the app UI — always let the seller enter it in the 2FA screen and submit to `verify-2fa`.
+   - Step 2: POST /mobileapi/product-seller/auth/verify-2fa
+     Body: { preAuthToken, otp }
+     -> Returns `{ success: true, data: { user, tokens, sessionInfo } }`.
+   - Step 3 (Optional): POST /mobileapi/product-seller/auth/resend-2fa
+     Body: { preAuthToken } (60s cooldown + phone rate limit + 3/min IP limit).
+
+4. Phone OTP Login
+   - POST /mobileapi/product-seller/auth/phone-otp/send-otp   Body: { phone, phoneCountryCode? }
+     * NOTE: If seller account is unverified (`!isEmailVerified`), this still sends a Twilio verification OTP SMS and returns HTTP 200 with `needsVerification: true`, `authStatus: "PENDING_VERIFICATION"`, `verifyUrl: "/mobileapi/product-seller/auth/verify-otp"` so onboarding/verification doesn't stall!
+   - POST /mobileapi/product-seller/auth/phone-otp/verify-otp Body: { phone, phoneCountryCode?, otp }
+     * Send `phoneCountryCode` here too! Enforces 5-attempt lockout + 15 req/min IP guard.
+
+5. Email OTP Login
+   - POST /mobileapi/product-seller/auth/email-otp/send-otp   Body: { email }
+   - POST /mobileapi/product-seller/auth/email-otp/verify-otp Body: { email, otp }
+
+6. Forgot Password
+   - POST /mobileapi/product-seller/auth/forgot-password/send-otp  Body: { email?, phone?, phoneCountryCode?, identifier? }
+   - POST /mobileapi/product-seller/auth/forgot-password/reset     Body: { email?, phone?, phoneCountryCode?, identifier?, otp, newPassword }
+     * Protected with 15 req/min IP guard + 5-attempt/15-min lockout + multi-format lookup.
+
+7. Seller Settings Phone Update (Multipart & JSON)
+   - PUT /mobileapi/product-seller/settings
+   - UPDATED BEHAVIOUR: Both `multipart/form-data` and `application/json` branches now strictly validate `phone` + `phoneCountryCode` (+232 / +91 only), check duplicate phone variants across all users, and ensure at least email or phone remains on the account.
+
+
+--------------------------------------------------------------------------------
+PANEL 3: SERVICE SELLER APP (`/mobileapi/service-seller/...`)
+--------------------------------------------------------------------------------
+Exact same flows, headers, validation rules, error codes, and 2FA test mode ("123456") as Product Seller under `/mobileapi/service-seller/*`:
+  - POST /mobileapi/service-seller/auth/register
+  - POST /mobileapi/service-seller/auth/verify-otp
+  - POST /mobileapi/service-seller/auth/resend-otp
+  - POST /mobileapi/service-seller/auth/login          (returns `requiresOtp: true` + `preAuthToken`)
+  - POST /mobileapi/service-seller/auth/verify-2fa
+  - POST /mobileapi/service-seller/auth/resend-2fa
+  - POST /mobileapi/service-seller/auth/phone-otp/send-otp
+  - POST /mobileapi/service-seller/auth/phone-otp/verify-otp
+  - POST /mobileapi/service-seller/auth/email-otp/send-otp
+  - POST /mobileapi/service-seller/auth/email-otp/verify-otp
+  - POST /mobileapi/service-seller/auth/forgot-password/send-otp
+  - POST /mobileapi/service-seller/auth/forgot-password/reset
+  - PUT  /mobileapi/service-seller/settings           (Multipart & JSON phone validation + duplicate check added)
+
+
+--------------------------------------------------------------------------------
+PANEL 4: HOTEL SELLER APP (`/mobileapi/hotel-seller/...`)
+--------------------------------------------------------------------------------
+Exact same flows, headers, validation rules, error codes, and 2FA test mode ("123456") under `/mobileapi/hotel-seller/*`:
+  - POST /mobileapi/hotel-seller/auth/register
+  - POST /mobileapi/hotel-seller/auth/verify-otp
+  - POST /mobileapi/hotel-seller/auth/resend-otp
+  - POST /mobileapi/hotel-seller/auth/login          (returns `requiresOtp: true` + `preAuthToken`)
+  - POST /mobileapi/hotel-seller/auth/verify-2fa
+  - POST /mobileapi/hotel-seller/auth/resend-2fa
+  - POST /mobileapi/hotel-seller/auth/phone-otp/send-otp
+  - POST /mobileapi/hotel-seller/auth/phone-otp/verify-otp
+  - POST /mobileapi/hotel-seller/auth/email-otp/send-otp
+  - POST /mobileapi/hotel-seller/auth/email-otp/verify-otp
+  - POST /mobileapi/hotel-seller/auth/forgot-password/send-otp
+  - POST /mobileapi/hotel-seller/auth/forgot-password/reset
+  - PUT  /mobileapi/hotel-seller/settings             (+232/+91 validation & variant duplicate check enforced)
+
+
+--------------------------------------------------------------------------------
+PANEL 5: RESTAURANT SELLER APP (`/mobileapi/restaurant-seller/...`)
+--------------------------------------------------------------------------------
+Exact same flows, headers, validation rules, error codes, and 2FA test mode ("123456") under `/mobileapi/restaurant-seller/*`:
+  - POST /mobileapi/restaurant-seller/auth/register
+  - POST /mobileapi/restaurant-seller/auth/verify-otp
+  - POST /mobileapi/restaurant-seller/auth/resend-otp
+  - POST /mobileapi/restaurant-seller/auth/login     (returns `requiresOtp: true` + `preAuthToken`)
+  - POST /mobileapi/restaurant-seller/auth/verify-2fa
+  - POST /mobileapi/restaurant-seller/auth/resend-2fa
+  - POST /mobileapi/restaurant-seller/auth/phone-otp/send-otp
+  - POST /mobileapi/restaurant-seller/auth/phone-otp/verify-otp
+  - POST /mobileapi/restaurant-seller/auth/email-otp/send-otp
+  - POST /mobileapi/restaurant-seller/auth/email-otp/verify-otp
+  - POST /mobileapi/restaurant-seller/auth/forgot-password/send-otp
+  - POST /mobileapi/restaurant-seller/auth/forgot-password/reset
+  - PUT  /mobileapi/restaurant-seller/settings        (+232/+91 validation & variant duplicate check enforced)
+
+
+--------------------------------------------------------------------------------
+PANEL 6: DELIVERY RIDER APP (`/mobileapi/rider/...`)
+--------------------------------------------------------------------------------
+Required Header on Guarded Auth Routes: `x-meeem-app-token: <MOBILE_APP_SECRET>`
+
+1. Register
+   POST /mobileapi/rider/auth/register
+   - Restricted to +232 / +91 phones, non-disposable email, IP/burst/phone limits.
+
+2. Verify & Resend Account OTP
+   - POST /mobileapi/rider/auth/verify-otp   Body: { email?, phone?, phoneCountryCode?, otp }
+     * Validates 6-digit OTP format, enforces 15 req/min IP limit + 5-attempt/15-min lockout
+       + multi-format phone lookup.
+   - POST /mobileapi/rider/auth/resend-otp   Body: { email?, phone?, phoneCountryCode? }
+     * Supports email fallback if SMS blocked + multi-format phone lookup.
+
+3. Password Login + Mandatory Live 2FA OTP
+   - Step 1: POST /mobileapi/rider/auth/login
+     Body: { email?, phone?, identifier?, phoneCountryCode?, password, deviceId?, platform?, deviceToken?, userAgent? }
+     * IMPORTANT DIFFERENCE FROM SELLERS:
+       - Rider 2FA ALWAYS sends a real random 6-digit OTP via SMS/Email (NO "123456" test OTP).
+       - Rider initial login ALSO enforces the 60-second `loginOtpSentAt` cooldown so calling
+         `/login` repeatedly cannot trigger SMS floods.
+     * Response returns `requiresOtp: true`, `preAuthToken`, `channels`, `expiresIn: 300`, `resendCooldown: 60`.
+   - Step 2: POST /mobileapi/rider/auth/verify-2fa
+     Body: { preAuthToken, otp, deviceId?, platform?, deviceToken?, userAgent? }
+     * Max 5 attempts before `sessionExpired: true` / `codeExpired: true`.
+   - Step 3: POST /mobileapi/rider/auth/resend-2fa
+     Body: { preAuthToken } (60s cooldown + phone rate limit + 3/min IP limit).
+
+4. Phone OTP Login
+   - POST /mobileapi/rider/auth/phone-otp/send-otp
+     Body: { phone, phoneCountryCode? }
+     * Checks rider exists & is NOT suspended BEFORE checking/consuming phone SMS quota.
+     * Enforces +232 / +91 only, 60s cooldown, 9/day SMS cap.
+   - POST /mobileapi/rider/auth/phone-otp/verify-otp
+     Body: { phone, phoneCountryCode?, otp, deviceId?, platform?, deviceToken?, userAgent? }
+     * Enforces 15 req/min IP limit + 5-attempt/15-min lockout (`mobile-rider-verify-otp`).
+
+5. Email OTP Login
+   - POST /mobileapi/rider/auth/email-otp/send-otp   Body: { email }
+   - POST /mobileapi/rider/auth/email-otp/verify-otp Body: { email, otp, deviceId?, platform?, deviceToken?, userAgent? }
+
+6. Forgot Password
+   - POST /mobileapi/rider/auth/forgot-password/send-otp  Body: { email?, phone?, phoneCountryCode?, identifier? }
+   - POST /mobileapi/rider/auth/forgot-password/reset     Body: { email?, phone?, phoneCountryCode?, identifier?, otp, newPassword }
+     * Enforces 15 req/min IP limit, 5-attempt/15-min lockout, +232/+91/0/00 normalization,
+       and marks `isFirstLogin: false` on success.
+
+7. Rider Settings & Profile Phone Updates
+   - POST /mobileapi/rider/settings
+   - PATCH /mobileapi/rider/profile
+   - UPDATED BEHAVIOUR: Both routes now enforce `+232`/`+91` phone validation,
+     check duplicate phone variants across all accounts, and prevent removing both
+     `email` and `phone` simultaneously.
+
+
+================================================================================
+SECTION C: MOBILE DEVELOPER CHECKLIST BEFORE RELEASING APP UPDATE
+================================================================================
+[ ] 1. Add `x-meeem-app-token` header from secure app config on all `/mobileapi/*` auth calls.
+[ ] 2. Restrict country code picker in Sign Up, Phone OTP Login, Forgot Password, and Settings/Profile
+       strictly to Sierra Leone (+232) and India (+91).
+[ ] 3. Pass `phoneCountryCode` alongside `phone` in ALL requests (especially `verify-otp`,
+       `phone-otp/verify-otp`, `forgot-password/reset`, and `settings`/`profile` updates).
+[ ] 4. Allow users to type local `0`-prefixed numbers (e.g. `076886661` / `08420863609`) in the UI —
+       do NOT block leading zeros on mobile client input!
+[ ] 5. Add clean handling for HTTP `429` (`retryAfter` countdown) and HTTP `401` ("Please update your app").
+[ ] 6. For Sellers (Product/Service/Hotel/Restaurant) & Rider password login, handle `requiresOtp: true`
+       -> navigate to 2FA screen -> submit to `/auth/verify-2fa` with `preAuthToken` + 6-digit `otp`.
+[ ] 7. Display `response.message` from forgot-password/resend-otp so email-only fallback messages
+       render accurately when SMS is suppressed on exhausted quota or legacy numbers.
+================================================================================

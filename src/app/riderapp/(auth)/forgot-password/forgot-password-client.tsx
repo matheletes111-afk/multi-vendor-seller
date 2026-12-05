@@ -9,15 +9,21 @@ import { Bike, Mail, ArrowRight, AlertCircle, RefreshCw, ArrowLeft } from "lucid
 import { Input } from "@/ui/input"
 import { Button } from "@/ui/button"
 import { Label } from "@/ui/label"
+import { CountryCodeSelect } from "@/ui/country-code-select"
+import { formatInputPhoneToE164 } from "@/lib/phone-validation"
 
 export function RiderForgotPasswordClient() {
   const router = useRouter()
   const [identifier, setIdentifier] = useState("")
+  const [phoneCountryCode, setPhoneCountryCode] = useState("+232")
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [successMsg, setSuccessMsg] = useState<string | null>(null)
   const [turnstileToken, setTurnstileToken] = useState("")
   const [turnstileResetKey, setTurnstileResetKey] = useState(0)
+
+  const trimmedIdentifier = identifier.trim()
+  const showCountryCode = Boolean(trimmedIdentifier && !trimmedIdentifier.includes("@") && !trimmedIdentifier.startsWith("+") && /\d/.test(trimmedIdentifier) && !/[a-zA-Z]/.test(trimmedIdentifier))
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -27,6 +33,7 @@ export function RiderForgotPasswordClient() {
 
     const raw = identifier.trim()
     const isEmail = raw.includes("@")
+    const targetPhone = !isEmail ? formatInputPhoneToE164(raw, phoneCountryCode) : ""
 
     try {
       const res = await fetch("/api/riderapp/auth/forgot-password/send-otp", {
@@ -38,7 +45,7 @@ export function RiderForgotPasswordClient() {
         body: JSON.stringify(
           isEmail
             ? { email: raw.toLowerCase(), turnstileToken }
-            : { phone: raw, turnstileToken }
+            : { phone: targetPhone, phoneCountryCode, turnstileToken }
         ),
       })
 
@@ -53,7 +60,7 @@ export function RiderForgotPasswordClient() {
       setTimeout(() => {
         const queryParam = isEmail
           ? `email=${encodeURIComponent(raw.toLowerCase())}`
-          : `phone=${encodeURIComponent(raw)}`
+          : `phone=${encodeURIComponent(targetPhone)}`
         router.push(`/riderapp/reset-password?${queryParam}`)
       }, 1200)
     } catch (err: any) {
@@ -112,17 +119,29 @@ export function RiderForgotPasswordClient() {
               <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Registered Email Address or Phone Number
               </Label>
-              <div className="relative">
-                <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                <Input
-                  type="text"
-                  placeholder="rider@example.com or +23276123456"
-                  value={identifier}
-                  onChange={(e) => setIdentifier(e.target.value)}
-                  required
-                  disabled={loading}
-                  className="pl-10 h-11 rounded-xl text-xs bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700"
-                />
+              <div className={showCountryCode ? "flex gap-2" : ""}>
+                {showCountryCode && (
+                  <div className="w-[115px] shrink-0">
+                    <CountryCodeSelect
+                      value={phoneCountryCode}
+                      onChange={setPhoneCountryCode}
+                      disabled={loading}
+                      className="h-11 rounded-xl bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700 text-xs"
+                    />
+                  </div>
+                )}
+                <div className="relative flex-1">
+                  <Mail className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+                  <Input
+                    type="text"
+                    placeholder="rider@example.com or 76123456 / 9876543210"
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
+                    required
+                    disabled={loading}
+                    className="pl-10 h-11 rounded-xl text-xs bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700"
+                  />
+                </div>
               </div>
             </div>
 

@@ -1,3 +1,4 @@
+import { authorizeUserSmsDispatch } from "@/lib/phone-rate-limit"
 import { validateRequestSecurity } from "@/lib/security-guard"
 import { randomInt } from "crypto"
 import { NextResponse } from "next/server"
@@ -5,7 +6,7 @@ import { UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
 import { sendPasswordResetOtpEmail } from "@/lib/email"
 import { getAppBaseUrl, sendPasswordResetSms } from "@/lib/twilio-sms"
-import { getEquivalentPhoneVariants } from "@/lib/phone-validation"
+import { buildPhoneLookupOrFilters } from "@/lib/phone-otp-lookup"
 
 const OTP_EXPIRY_MS = 10 * 60 * 1000
 const COOLDOWN_MS = 60 * 1000
@@ -14,11 +15,13 @@ const COOLDOWN_MS = 60 * 1000
 export async function POST(request: Request) {
   try {
     const body = await request.json().catch(() => ({}))
-    // 🛡️ Security Guard: IP rate limit & Turnstile check
+    // 🛡️ Security Guard: IP rate limit & Turnstile check (defer phone quota until account eligibility is confirmed)
     const sec = await validateRequestSecurity(request, {
       action: "forgot_password",
       isMobile: false,
       phone: body.phone,
+      countryCode: body.phoneCountryCode,
+      deferPhoneLimit: true,
       turnstileToken: body.turnstileToken || body["cf-turnstile-response"],
     })
     if (!sec.allowed) {
@@ -48,9 +51,8 @@ export async function POST(request: Request) {
         },
       })
     } else if (phone) {
-      const phoneVariants = getEquivalentPhoneVariants(phone, phoneCountryCode)
       user = await prisma.user.findFirst({
-        where: { phone: { in: phoneVariants }, role: UserRole.CUSTOMER },
+        where: { role: UserRole.CUSTOMER, OR: buildPhoneLookupOrFilters(phone, phoneCountryCode) },
         select: {
           id: true,
           email: true,
@@ -80,6 +82,16 @@ export async function POST(request: Request) {
       )
     }
 
+    const smsAuth = await authorizeUserSmsDispatch({
+      phone: user.phone,
+      phoneCountryCode: user.phoneCountryCode,
+      hasEmailFallback: Boolean(user.email),
+      phoneRequestedDirectly: Boolean(phone && !email),
+    })
+    if (smsAuth.blockingResponse) {
+      return smsAuth.blockingResponse as any
+    }
+
     const otp = randomInt(100000, 999999).toString()
     await prisma.user.update({
       where: { id: user.id },
@@ -95,7 +107,7 @@ export async function POST(request: Request) {
     const resetLink = `${baseUrl}/customer/reset-password?${identifierParam}`
 
     const sendPromises: Promise<any>[] = []
-    if (user.phone) {
+    if (smsAuth.canSendSms && user.phone) {
       sendPromises.push(
         sendPasswordResetSms({
           to: user.phone,

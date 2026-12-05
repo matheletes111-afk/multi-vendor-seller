@@ -7,7 +7,7 @@ import bcrypt from "bcryptjs"
 import { UserRole } from "@prisma/client"
 import { sendVerificationOtpEmail } from "@/lib/email"
 import { activateRestaurantFreePlan } from "@/lib/subscriptions"
-import { validatePhoneAndCountryCode, getEquivalentPhoneVariants } from "@/lib/phone-validation"
+import { validateRegistrationPhoneAndCountryCode, getEquivalentPhoneVariants, isDisposableEmail } from "@/lib/phone-validation"
 import { validatePassword } from "@/lib/password-validation"
 import { sanitizeInput } from "@/lib/html-sanitization"
 import { getAppBaseUrl, sendEmailVerificationSms } from "@/lib/twilio-sms"
@@ -67,10 +67,12 @@ type ApiResponse = SuccessResponse | ErrorResponse
 
 export async function POST(request: Request): Promise<NextResponse<ApiResponse>> {
   try {
+    const parsedForGuard = await request.clone().json().catch(() => null)
     // 🛡️ Security Guard: IP rate limit (3/min), Mobile App integrity & Phone cooldown
     const sec = await validateRequestSecurity(request, {
       action: "register",
       isMobile: true,
+      registrationName: typeof parsedForGuard?.name === "string" ? parsedForGuard.name : null,
     })
     if (!sec.allowed) {
       return (sec.response || NextResponse.json({ success: false, error: "Too many requests. Please wait." }, { status: 429 })) as any
@@ -127,7 +129,7 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
     const code = typeof phoneCountryCode === "string" && phoneCountryCode.trim().length > 0
       ? phoneCountryCode.trim()
       : "+232"
-    const validation = validatePhoneAndCountryCode(phone || "", code)
+    const validation = validateRegistrationPhoneAndCountryCode(phone || "", code)
     if (!validation.isValid) {
       return NextResponse.json<ErrorResponse>(
         {
@@ -150,6 +152,15 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
           { 
             success: false,
             error: "Invalid email format" 
+          },
+          { status: 400 }
+        )
+      }
+      if (isDisposableEmail(cleanEmail)) {
+        return NextResponse.json<ErrorResponse>(
+          {
+            success: false,
+            error: "Disposable or temporary email addresses are not allowed."
           },
           { status: 400 }
         )
@@ -192,7 +203,7 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
     const sanitizedName = name ? sanitizeInput(name) : null
 
         // 🛡️ Security: Check phone cooldown & daily limit BEFORE creating user in DB
-    const phoneLimit = await checkPhoneOtpLimit(normalizedPhone)
+    const phoneLimit = await checkPhoneOtpLimit(normalizedPhone, normalizedPhoneCountryCode)
     if (!phoneLimit.allowed) {
       return (phoneLimit.response || NextResponse.json({ success: false, error: "OTP limit reached for this phone number." }, { status: 429 })) as any
     }

@@ -8,6 +8,7 @@ import { Button } from "@/ui/button"
 import { Input } from "@/ui/input"
 import { Label } from "@/ui/label"
 import { AlertCircle, Lock, ArrowRight, RefreshCw, CheckCircle2, Eye, EyeOff, KeyRound } from "lucide-react"
+import { TurnstileWidget } from "@/components/auth/turnstile-widget"
 
 function BackofficeResetPasswordForm() {
   const router = useRouter()
@@ -25,6 +26,8 @@ function BackofficeResetPasswordForm() {
   const [resending, setResending] = useState(false)
   const [resendSuccess, setResendSuccess] = useState(false)
   const [success, setSuccess] = useState(false)
+  const [turnstileToken, setTurnstileToken] = useState("")
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0)
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -80,8 +83,11 @@ function BackofficeResetPasswordForm() {
     try {
       const res = await fetch("/api/backoffice/auth/forgot-password/send-otp", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ identifier }),
+        headers: {
+          "Content-Type": "application/json",
+          ...(turnstileToken ? { "x-turnstile-token": turnstileToken } : {}),
+        },
+        body: JSON.stringify({ identifier, turnstileToken }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.error || "Failed to resend code.")
@@ -90,6 +96,8 @@ function BackofficeResetPasswordForm() {
     } catch (err: any) {
       setError(err.message || "Failed to resend code.")
     } finally {
+      setTurnstileToken("")
+      setTurnstileResetKey((k) => k + 1)
       setResending(false)
     }
   }
@@ -251,21 +259,24 @@ function BackofficeResetPasswordForm() {
                 </Button>
               </form>
 
-              <div className="flex items-center justify-between pt-2 border-t border-slate-800/80 text-xs">
-                <button
-                  type="button"
-                  onClick={handleResend}
-                  disabled={resending || loading}
-                  className="font-bold text-blue-400 hover:text-blue-300 transition-colors disabled:opacity-50"
-                >
-                  {resending ? "Sending..." : "Resend Code"}
-                </button>
-                <Link
-                  href="/backoffice/forgot-password"
-                  className="text-slate-400 hover:text-white transition-colors inline-flex items-center gap-1 font-medium"
-                >
-                  Change identifier
-                </Link>
+              <div className="space-y-3 pt-2 border-t border-slate-800/80 text-xs">
+                <TurnstileWidget onVerify={setTurnstileToken} resetKey={turnstileResetKey} />
+                <div className="flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={handleResend}
+                    disabled={resending || loading}
+                    className="font-bold text-blue-400 hover:text-blue-300 transition-colors disabled:opacity-50"
+                  >
+                    {resending ? "Sending..." : "Resend Code"}
+                  </button>
+                  <Link
+                    href="/backoffice/forgot-password"
+                    className="text-slate-400 hover:text-white transition-colors inline-flex items-center gap-1 font-medium"
+                  >
+                    Change identifier
+                  </Link>
+                </div>
               </div>
             </>
           )}

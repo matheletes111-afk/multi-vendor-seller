@@ -11,14 +11,20 @@ import { Button } from "@/ui/button"
 import { Input } from "@/ui/input"
 import { Label } from "@/ui/label"
 import { Alert, AlertDescription } from "@/ui/alert"
+import { CountryCodeSelect } from "@/ui/country-code-select"
+import { formatInputPhoneToE164 } from "@/lib/phone-validation"
 
 export default function CustomerForgotPasswordPage() {
   const router = useRouter()
   const [identifier, setIdentifier] = useState("")
+  const [phoneCountryCode, setPhoneCountryCode] = useState("+232")
   const [error, setError] = useState("")
   const [loading, setLoading] = useState(false)
   const [turnstileToken, setTurnstileToken] = useState("")
   const [turnstileResetKey, setTurnstileResetKey] = useState(0)
+
+  const trimmedIdentifier = identifier.trim()
+  const showCountryCode = Boolean(trimmedIdentifier && !trimmedIdentifier.includes("@") && !trimmedIdentifier.startsWith("+") && /\d/.test(trimmedIdentifier) && !/[a-zA-Z]/.test(trimmedIdentifier))
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -26,6 +32,7 @@ export default function CustomerForgotPasswordPage() {
     const raw = identifier.trim()
     if (!raw) return
     const isEmail = raw.includes("@")
+    const targetPhone = !isEmail ? formatInputPhoneToE164(raw, phoneCountryCode) : ""
 
     setLoading(true)
     try {
@@ -35,7 +42,11 @@ export default function CustomerForgotPasswordPage() {
           "Content-Type": "application/json",
           ...(turnstileToken ? { "x-turnstile-token": turnstileToken } : {}),
         },
-        body: JSON.stringify(isEmail ? { email: raw.toLowerCase(), turnstileToken } : { phone: raw, turnstileToken }),
+        body: JSON.stringify(
+          isEmail
+            ? { email: raw.toLowerCase(), turnstileToken }
+            : { phone: targetPhone, phoneCountryCode, turnstileToken }
+        ),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
@@ -45,7 +56,7 @@ export default function CustomerForgotPasswordPage() {
       }
       const queryParam = isEmail
         ? `email=${encodeURIComponent(raw.toLowerCase())}`
-        : `phone=${encodeURIComponent(raw)}`
+        : `phone=${encodeURIComponent(targetPhone)}`
       router.push(`/customer/reset-password?${queryParam}`)
     } catch {
       setTurnstileResetKey((k) => k + 1)
@@ -77,16 +88,23 @@ export default function CustomerForgotPasswordPage() {
           <div className="space-y-5">
             <div>
               <Label htmlFor="identifier" className="mb-1.5 block text-sm font-medium text-gray-700">Email or Mobile Number</Label>
-              <Input
-                id="identifier"
-                type="text"
-                placeholder="example@gmail.com or mobile number"
-                value={identifier}
-                onChange={(e) => setIdentifier(e.target.value)}
-                required
-                disabled={loading}
-                className="rounded-xl border-gray-200"
-              />
+              <div className={showCountryCode ? "flex gap-2" : ""}>
+                {showCountryCode && (
+                  <div className="w-[110px] shrink-0">
+                    <CountryCodeSelect value={phoneCountryCode} onChange={setPhoneCountryCode} disabled={loading} className="rounded-xl border-gray-200" />
+                  </div>
+                )}
+                <Input
+                  id="identifier"
+                  type="text"
+                  placeholder="example@gmail.com or mobile number"
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  required
+                  disabled={loading}
+                  className="rounded-xl border-gray-200 flex-1"
+                />
+              </div>
             </div>
             <TurnstileWidget onVerify={setTurnstileToken} resetKey={turnstileResetKey} />
             <div className="text-center">

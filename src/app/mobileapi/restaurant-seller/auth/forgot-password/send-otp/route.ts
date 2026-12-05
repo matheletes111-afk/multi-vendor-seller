@@ -1,3 +1,4 @@
+import { authorizeUserSmsDispatch } from "@/lib/phone-rate-limit"
 import { validateRequestSecurity } from "@/lib/security-guard"
 import { randomInt } from "crypto"
 import { NextResponse } from "next/server"
@@ -5,7 +6,7 @@ import { UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
 import { sendPasswordResetOtpEmail } from "@/lib/email"
 import { getAppBaseUrl, sendPasswordResetSms } from "@/lib/twilio-sms"
-import { getEquivalentPhoneVariants } from "@/lib/phone-validation"
+import { buildPhoneLookupOrFilters } from "@/lib/phone-otp-lookup"
 
 const OTP_EXPIRY_MS = 10 * 60 * 1000
 const RESEND_COOLDOWN_MS = 60 * 1000
@@ -18,17 +19,22 @@ type ApiResponse =
 export async function POST(request: Request): Promise<NextResponse<ApiResponse>> {
   try {
     const body = (await request.json().catch(() => ({}))) as { email?: string; phone?: string; identifier?: string; phoneCountryCode?: string }
-    // 🛡️ Security Guard: IP rate limit & Mobile App check
+    const rawIdentifier = typeof body.identifier === "string" ? body.identifier.trim() : ""
+    const guardPhone = typeof body.phone === "string" && body.phone.trim()
+      ? body.phone.trim()
+      : (rawIdentifier && !rawIdentifier.includes("@") ? rawIdentifier : "")
+    // 🛡️ Security Guard: IP rate limit & Mobile App check (defer phone quota until account eligibility is confirmed)
     const sec = await validateRequestSecurity(request, {
       action: "forgot_password",
       isMobile: true,
-      phone: body.phone,
+      phone: guardPhone,
+      countryCode: (body as { phoneCountryCode?: string }).phoneCountryCode,
+      deferPhoneLimit: true,
     })
     if (!sec.allowed) {
       return (sec.response || NextResponse.json({ success: false, error: "Too many requests." }, { status: 429 })) as any
     }
 
-    const rawIdentifier = typeof body.identifier === "string" ? body.identifier.trim() : ""
     let email = typeof body.email === "string" ? body.email.toLowerCase().trim() : ""
     let phone = typeof body.phone === "string" ? body.phone.trim() : ""
     if (!email && !phone && rawIdentifier) {
@@ -49,9 +55,8 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
         select: { id: true, name: true, email: true, phone: true, phoneCountryCode: true, isEmailVerified: true, emailOtpSentAt: true },
       })
     } else if (phone) {
-      const phoneVariants = getEquivalentPhoneVariants(phone, phoneCountryCode)
       user = await prisma.user.findFirst({
-        where: { phone: { in: phoneVariants }, role: UserRole.SELLER_RESTAURANT },
+        where: { role: UserRole.SELLER_RESTAURANT, OR: buildPhoneLookupOrFilters(phone, phoneCountryCode) },
         select: { id: true, name: true, email: true, phone: true, phoneCountryCode: true, isEmailVerified: true, emailOtpSentAt: true },
       })
     }
@@ -79,6 +84,16 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
       }
     }
 
+    const smsAuth = await authorizeUserSmsDispatch({
+      phone: user.phone,
+      phoneCountryCode: user.phoneCountryCode,
+      hasEmailFallback: Boolean(user.email),
+      phoneRequestedDirectly: Boolean(phone && !email),
+    })
+    if (smsAuth.blockingResponse) {
+      return smsAuth.blockingResponse as any
+    }
+
     const otp = randomInt(100000, 999999).toString()
     await prisma.user.update({
       where: { id: user.id },
@@ -90,7 +105,7 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
     const resetLink = `${baseUrl}/restaurant-seller/reset-password?${identifierParam}`
 
     const sendPromises: Promise<any>[] = []
-    if (user.phone) {
+    if (smsAuth.canSendSms && user.phone) {
       sendPromises.push(
         sendPasswordResetSms({
           to: user.phone,

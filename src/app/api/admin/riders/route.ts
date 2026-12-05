@@ -5,7 +5,7 @@ import { isAdmin } from "@/lib/rbac"
 import { UserRole } from "@prisma/client"
 import bcrypt from "bcryptjs"
 import crypto from "crypto"
-import { validatePhoneAndCountryCode, getEquivalentPhoneVariants } from "@/lib/phone-validation"
+import { validateRegistrationPhoneAndCountryCode, getEquivalentPhoneVariants } from "@/lib/phone-validation"
 import { sendRiderWelcomeEmail } from "@/lib/email"
 import { getPaginationFromSearchParams } from "@/lib/admin-pagination"
 import { buildDateRangeFilter } from "@/lib/admin-date-filters"
@@ -274,7 +274,7 @@ export async function POST(request: NextRequest) {
     const cleanEmail = email.trim().toLowerCase()
 
     // Validate phone & country code
-    const phoneValidation = validatePhoneAndCountryCode(phone, phoneCountryCode)
+    const phoneValidation = validateRegistrationPhoneAndCountryCode(phone, phoneCountryCode)
     if (!phoneValidation.isValid) {
       return NextResponse.json(
         { error: phoneValidation.error || "Invalid mobile number or country code." },

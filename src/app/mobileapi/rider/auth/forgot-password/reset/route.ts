@@ -2,14 +2,26 @@ import { NextResponse } from "next/server"
 import bcrypt from "bcryptjs"
 import { UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
+import { validateRequestSecurity } from "@/lib/security-guard"
 import { checkOtpRateLimit, recordOtpFailure, resetOtpRateLimit } from "@/lib/rate-limit"
-import { getCandidateCountryCodePhonePairs } from "@/lib/phone-otp-lookup"
+import { buildPhoneLookupOrFilters } from "@/lib/phone-otp-lookup"
 import { normalizePhoneNumber } from "@/lib/twilio-sms"
 
 export async function POST(request: Request) {
   try {
+    const sec = await validateRequestSecurity(request, {
+      action: "forgot_password_reset",
+      isMobile: true,
+      maxRequests: 15,
+      windowSeconds: 60,
+    })
+    if (!sec.allowed) {
+      return (sec.response || NextResponse.json({ success: false, error: "Too many requests. Please wait." }, { status: 429 })) as any
+    }
+
     const body = await request.json().catch(() => ({}))
     const rawIdentifier = typeof body.identifier === "string" ? body.identifier.trim() : ""
+    const rawCountryCode = typeof body.phoneCountryCode === "string" ? body.phoneCountryCode.trim() : ""
     let email = typeof body.email === "string" ? body.email.trim().toLowerCase() : ""
     let phoneInput = typeof body.phone === "string" ? body.phone.trim() : ""
     if (!email && !phoneInput && rawIdentifier) {
@@ -19,7 +31,7 @@ export async function POST(request: Request) {
         phoneInput = rawIdentifier
       }
     }
-    const normalizedPhone = phoneInput ? normalizePhoneNumber(phoneInput) : ""
+    const normalizedPhone = phoneInput ? normalizePhoneNumber(phoneInput, rawCountryCode || "+232") : ""
     const otp = typeof body.otp === "string" ? body.otp.trim() : ""
     const newPassword = typeof body.newPassword === "string" ? body.newPassword : ""
 
@@ -51,17 +63,8 @@ export async function POST(request: Request) {
     if (email) {
       whereOr.push({ email })
     }
-    if (normalizedPhone) {
-      const phoneDigits = normalizedPhone.replace(/^\+/, "")
-      const splitPairs = getCandidateCountryCodePhonePairs(normalizedPhone)
-      whereOr.push(
-        { phone: normalizedPhone },
-        { phone: phoneDigits },
-        ...splitPairs.map((pair) => ({
-          phoneCountryCode: pair.countryCode,
-          phone: pair.phone,
-        }))
-      )
+    if (phoneInput) {
+      whereOr.push(...buildPhoneLookupOrFilters(phoneInput, rawCountryCode))
     }
 
     const user = await prisma.user.findFirst({

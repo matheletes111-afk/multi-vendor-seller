@@ -1,9 +1,10 @@
 import { checkOtpRateLimit, recordOtpFailure, resetOtpRateLimit } from "@/lib/rate-limit"
+import { validateRequestSecurity } from "@/lib/security-guard"
 import { NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { UserRole } from "@prisma/client"
 import { generateMobileTokens } from "@/lib/mobile-jwt"
-import { getCandidateCountryCodePhonePairs } from "@/lib/phone-otp-lookup"
+import { buildPhoneLookupOrFilters } from "@/lib/phone-otp-lookup"
 import { isValidE164, normalizePhoneNumber } from "@/lib/twilio-sms"
 
 type ApiResponse =
@@ -33,36 +34,41 @@ type ApiResponse =
 /** POST /mobileapi/restaurant-seller/auth/phone-otp/verify-otp — Body: { phone, otp } */
 export async function POST(request: Request): Promise<NextResponse<ApiResponse>> {
   try {
+    const sec = await validateRequestSecurity(request, {
+      action: "phone_otp_verify",
+      isMobile: true,
+      maxRequests: 15,
+      windowSeconds: 60,
+    })
+    if (!sec.allowed) {
+      return (sec.response || NextResponse.json({ success: false, error: "Too many attempts. Please wait." }, { status: 429 })) as any
+    }
+
     const body = await request.json().catch(() => ({}))
     const phoneInput = typeof body.phone === "string" ? body.phone : ""
+    const countryCodeInput =
+      typeof body.phoneCountryCode === "string" && body.phoneCountryCode.trim()
+        ? body.phoneCountryCode.trim()
+        : "+232"
     const otp = typeof body.otp === "string" ? body.otp.trim() : ""
-    const normalizedPhone = normalizePhoneNumber(phoneInput)
+    const normalizedPhone = normalizePhoneNumber(phoneInput, countryCodeInput)
 
     if (!isValidE164(normalizedPhone) || !otp) {
       return NextResponse.json({ success: false, error: "Phone number and OTP are required." }, { status: 400 })
     }
     if (!/^\d{6}$/.test(otp)) return NextResponse.json({ success: false, error: "OTP must be 6 digits" }, { status: 400 })
 
-        const rateLimitKey = `${normalizedPhone}:verify-otp`
+    const rateLimitKey = `${normalizedPhone}:verify-otp`
     const rateCheck = await checkOtpRateLimit(rateLimitKey)
     if (!rateCheck.allowed) {
       const minutesLeft = Math.ceil(rateCheck.blockTimeLeftMs / 60000)
       return NextResponse.json({ success: false, error: `Too many failed attempts. Try again in ${minutesLeft} minute(s).` }, { status: 429 })
     }
 
-    const phoneDigits = normalizedPhone.replace(/^\+/, "")
-    const splitPairs = getCandidateCountryCodePhonePairs(normalizedPhone)
     const user = await prisma.user.findFirst({
       where: {
         role: UserRole.SELLER_RESTAURANT,
-        OR: [
-          { phone: normalizedPhone },
-          { phone: phoneDigits },
-          ...splitPairs.map((pair) => ({
-            phoneCountryCode: pair.countryCode,
-            phone: pair.phone,
-          })),
-        ],
+        OR: buildPhoneLookupOrFilters(phoneInput, countryCodeInput),
       },
       select: {
         password: true,
@@ -82,6 +88,7 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
     })
 
     if (!user) {
+      await recordOtpFailure(rateLimitKey)
       return NextResponse.json({ success: false, error: "Invalid phone number or OTP." }, { status: 400 })
     }
     if (!user.restaurantSeller) {
@@ -106,6 +113,7 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
       return NextResponse.json({ success: false, error: "Invalid OTP." }, { status: 400 })
     }
     if (!user.emailVerificationExpires || user.emailVerificationExpires < new Date()) {
+      await recordOtpFailure(rateLimitKey)
       return NextResponse.json({ success: false, error: "OTP has expired. Please request a new one.", expired: true }, { status: 400 })
     }
 

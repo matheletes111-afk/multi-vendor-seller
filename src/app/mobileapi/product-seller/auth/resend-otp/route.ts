@@ -1,3 +1,4 @@
+import { authorizeUserSmsDispatch } from "@/lib/phone-rate-limit"
 import { validateRequestSecurity } from "@/lib/security-guard"
 import { randomInt } from "crypto"
 import { NextResponse } from "next/server"
@@ -5,7 +6,7 @@ import { prisma } from "@/lib/prisma"
 import { UserRole } from "@prisma/client"
 import { sendVerificationOtpEmail } from "@/lib/email"
 import { getAppBaseUrl, sendEmailVerificationSms } from "@/lib/twilio-sms"
-import { getEquivalentPhoneVariants } from "@/lib/phone-validation"
+import { buildPhoneLookupOrFilters } from "@/lib/phone-otp-lookup"
 
 // Constants
 const OTP_EXPIRY_MS = 10 * 60 * 1000 // 10 minutes
@@ -111,11 +112,10 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
         }
       }) as UserWithOtpInfo | null
     } else if (phone) {
-      const phoneVariants = getEquivalentPhoneVariants(phone, phoneCountryCode)
       user = await prisma.user.findFirst({
         where: { 
-          phone: { in: phoneVariants },
-          role: UserRole.SELLER_PRODUCT 
+          role: UserRole.SELLER_PRODUCT,
+          OR: buildPhoneLookupOrFilters(phone, phoneCountryCode) as any,
         },
         select: {
           id: true,
@@ -167,6 +167,16 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
       }
     }
 
+    const smsAuth = await authorizeUserSmsDispatch({
+      phone: user.phone,
+      phoneCountryCode: user.phoneCountryCode,
+      hasEmailFallback: Boolean(user.email),
+      phoneRequestedDirectly: Boolean(phone && !email),
+    })
+    if (smsAuth.blockingResponse) {
+      return smsAuth.blockingResponse as any
+    }
+
     // Generate new OTP
     const newOtp = randomInt(100000, 999999).toString()
     const newExpiry = new Date(Date.now() + OTP_EXPIRY_MS)
@@ -187,7 +197,7 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
     const verificationLink = `${baseUrl}/api/verify-email?token=${newOtp}`
 
     const sendPromises: Promise<any>[] = []
-    if (user.phone) {
+    if (smsAuth.canSendSms && user.phone) {
       sendPromises.push(
         sendEmailVerificationSms({
           to: user.phone,
@@ -215,13 +225,16 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
       console.error("Failed to send OTP email/SMS:", sendError)
     }
 
+    const sentSms = Boolean(smsAuth.canSendSms && user.phone)
     // Return success response
     return NextResponse.json<SuccessResponse>(
       { 
         success: true,
-        message: user.email
+        message: sentSms && user.email
           ? "New OTP sent to your email and mobile number"
-          : "New OTP sent to your mobile number via SMS",
+          : sentSms
+            ? "New OTP sent to your mobile number via SMS"
+            : "New OTP sent to your email address",
         data: {
           email: user.email,
           phone: user.phone,

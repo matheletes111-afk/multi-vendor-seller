@@ -9,6 +9,7 @@ import { Input } from "@/ui/input"
 import { Button } from "@/ui/button"
 import { Label } from "@/ui/label"
 import { CountryCodeSelect } from "@/ui/country-code-select"
+import { validateRegistrationPhoneAndCountryCode } from "@/lib/phone-validation"
 
 export function RiderRegistrationClient() {
   const [name, setName] = useState("")
@@ -41,6 +42,12 @@ export function RiderRegistrationClient() {
       return
     }
 
+    const phoneValidation = validateRegistrationPhoneAndCountryCode(phone, phoneCountryCode)
+    if (!phoneValidation.isValid) {
+      setError(phoneValidation.error || "Invalid phone number or country code.")
+      return
+    }
+
     if (!agreed) {
       setError("Please agree to the Rider Terms and Guidelines.")
       return
@@ -58,8 +65,8 @@ export function RiderRegistrationClient() {
         body: JSON.stringify({
           name: name.trim(),
           email: email.trim().toLowerCase() || undefined,
-          phone: phone.trim(),
-          phoneCountryCode: phoneCountryCode.trim(),
+          phone: phoneValidation.cleanedPhone,
+          phoneCountryCode: phoneValidation.cleanedCountryCode,
           password,
           turnstileToken,
         }),

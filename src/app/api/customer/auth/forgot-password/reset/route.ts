@@ -2,12 +2,18 @@ import { NextResponse } from "next/server"
 import bcrypt from "bcryptjs"
 import { UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
+import { checkIpRateLimit } from "@/lib/ip-rate-limit"
 import { checkOtpRateLimit, recordOtpFailure, resetOtpRateLimit } from "@/lib/rate-limit"
-import { getEquivalentPhoneVariants } from "@/lib/phone-validation"
+import { buildPhoneLookupOrFilters, normalizeOtpRateLimitIdentifier } from "@/lib/phone-otp-lookup"
 
 /** POST /api/customer/auth/forgot-password/reset — Body: { email, phone, phoneCountryCode, otp, newPassword } */
 export async function POST(request: Request) {
   try {
+    const ipCheck = await checkIpRateLimit(request, { action: "forgot_password_reset", maxRequests: 15, windowSeconds: 60 })
+    if (!ipCheck.allowed) {
+      return (ipCheck.response || NextResponse.json({ error: "Too many requests. Please wait." }, { status: 429 })) as any
+    }
+
     const body = await request.json().catch(() => ({}))
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : ""
     const phone = typeof body.phone === "string" ? body.phone.trim() : ""
@@ -22,7 +28,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Password must be at least 6 characters." }, { status: 400 })
     }
 
-    const identifier = email || phone
+    const identifier = normalizeOtpRateLimitIdentifier({ email, phone, phoneCountryCode })
     const rateLimitKey = `${identifier}:forgot-password-reset`
     const rateCheck = await checkOtpRateLimit(rateLimitKey)
     if (!rateCheck.allowed) {
@@ -42,9 +48,8 @@ export async function POST(request: Request) {
         },
       })
     } else if (phone) {
-      const phoneVariants = getEquivalentPhoneVariants(phone, phoneCountryCode)
       user = await prisma.user.findFirst({
-        where: { phone: { in: phoneVariants }, role: UserRole.CUSTOMER },
+        where: { role: UserRole.CUSTOMER, OR: buildPhoneLookupOrFilters(phone, phoneCountryCode) as any },
         select: {
           id: true,
           isEmailVerified: true,

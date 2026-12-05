@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { getMobileRiderAuth } from "@/app/mobileapi/_helpers/rider-auth"
 import { prisma } from "@/lib/prisma"
+import { validateAndCheckUniqueSettingsPhone } from "@/lib/phone-otp-lookup"
 import { validateAndFormatPaymentDetails } from "@/lib/payment-details-helper"
 import {
   authorizePartnerPaymentUpdate,
@@ -122,8 +123,35 @@ export async function PATCH(request: NextRequest) {
     }
 
     if (name !== undefined) userUpdates.name = String(name).trim()
-    if (phone !== undefined) userUpdates.phone = phone ? String(phone).trim() : null
-    if (phoneCountryCode !== undefined) userUpdates.phoneCountryCode = phoneCountryCode ? String(phoneCountryCode).trim() : null
+    const hasPhoneInput = phone !== undefined && String(phone || "").trim().length > 0
+    const hasCcInput = phoneCountryCode !== undefined && String(phoneCountryCode || "").trim().length > 0
+    if (hasPhoneInput || (phone === undefined && hasCcInput)) {
+      const phoneRes = await validateAndCheckUniqueSettingsPhone({
+        phoneInput: phone !== undefined ? String(phone || "") : undefined,
+        countryCodeInput: phoneCountryCode !== undefined ? String(phoneCountryCode || "") : undefined,
+        currentPhone: authResult.user.phone,
+        currentCountryCode: authResult.user.phoneCountryCode,
+        excludeUserId: userId,
+      })
+      if (!phoneRes.ok) {
+        return NextResponse.json({ success: false, error: phoneRes.error }, { status: phoneRes.status })
+      }
+      userUpdates.phone = phoneRes.phone
+      userUpdates.phoneCountryCode = phoneRes.phoneCountryCode
+    } else if (phone !== undefined) {
+      userUpdates.phone = null
+      if (phoneCountryCode !== undefined) {
+        userUpdates.phoneCountryCode = null
+      }
+    }
+    const finalEmail = userUpdates.email !== undefined ? userUpdates.email : authResult.user.email
+    const finalPhone = userUpdates.phone !== undefined ? userUpdates.phone : authResult.user.phone
+    if (!finalEmail && !finalPhone) {
+      return NextResponse.json(
+        { success: false, error: "You must keep either an email address or a phone number on your account." },
+        { status: 400 }
+      )
+    }
     if (profileImage !== undefined) userUpdates.image = profileImage || null
 
     const hasPaymentField =

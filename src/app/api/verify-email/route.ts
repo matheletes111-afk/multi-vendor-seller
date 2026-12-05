@@ -1,9 +1,19 @@
 import { NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
+import { checkIpRateLimit } from "@/lib/ip-rate-limit"
 import { UserRole } from "@prisma/client"
 
 /** GET /api/verify-email?token=xxx — Verify email from link, then redirect to panel login. */
 export async function GET(request: Request) {
+  const ipCheck = await checkIpRateLimit(request, {
+    action: "verify_email_link",
+    maxRequests: 15,
+    windowSeconds: 60,
+  })
+  if (!ipCheck.allowed) {
+    return (ipCheck.response || NextResponse.json({ error: "Too many verification attempts. Please wait." }, { status: 429 })) as any
+  }
+
   const { searchParams } = new URL(request.url)
   const token = searchParams.get("token")
   const origin = new URL(request.url).origin

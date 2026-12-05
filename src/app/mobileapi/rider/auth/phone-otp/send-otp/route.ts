@@ -1,10 +1,11 @@
+import { checkPhoneOtpLimit } from "@/lib/phone-rate-limit"
 import { validateRequestSecurity } from "@/lib/security-guard"
 import { randomInt } from "crypto"
 import { NextResponse } from "next/server"
 import { UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
-import { getCandidateCountryCodePhonePairs } from "@/lib/phone-otp-lookup"
-import { isValidE164, normalizePhoneNumber, sendSmsViaTwilio } from "@/lib/twilio-sms"
+import { buildPhoneLookupOrFilters } from "@/lib/phone-otp-lookup"
+import { isAllowedSmsDestination, isValidE164, normalizePhoneNumber, sendSmsViaTwilio } from "@/lib/twilio-sms"
 
 const OTP_EXPIRY_MS = 10 * 60 * 1000
 const COOLDOWN_MS = 60 * 1000
@@ -14,17 +15,22 @@ export async function POST(request: Request) {
   try {
     const body = await request.json().catch(() => ({}))
     const phoneInput = typeof body.phone === "string" ? body.phone : ""
-    const normalizedPhone = normalizePhoneNumber(phoneInput)
-    // 🛡️ Security Guard: IP rate limit, Mobile App check & Phone cooldown
+    const countryCodeInput =
+      typeof body.phoneCountryCode === "string" && body.phoneCountryCode.trim()
+        ? body.phoneCountryCode.trim()
+        : "+232"
+    const normalizedPhone = normalizePhoneNumber(phoneInput, countryCodeInput)
+    // 🛡️ Security Guard: IP rate limit & Mobile App check (defer phone quota until account eligibility is confirmed)
     const sec = await validateRequestSecurity(request, {
       action: "phone_otp",
       isMobile: true,
       phone: normalizedPhone,
+      countryCode: countryCodeInput,
+      deferPhoneLimit: true,
     })
     if (!sec.allowed) {
       return (sec.response || NextResponse.json({ success: false, error: "Too many requests." }, { status: 429 })) as any
     }
-
 
     if (!isValidE164(normalizedPhone)) {
       return NextResponse.json(
@@ -35,20 +41,17 @@ export async function POST(request: Request) {
         { status: 400 }
       )
     }
+    if (!isAllowedSmsDestination(normalizedPhone)) {
+      return NextResponse.json(
+        { success: false, error: "SMS verification is currently only supported for Sierra Leone (+232) and India (+91) numbers." },
+        { status: 400 }
+      )
+    }
 
-    const phoneDigits = normalizedPhone.replace(/^\+/, "")
-    const splitPairs = getCandidateCountryCodePhonePairs(normalizedPhone)
     const user = await prisma.user.findFirst({
       where: {
         role: UserRole.RIDER,
-        OR: [
-          { phone: normalizedPhone },
-          { phone: phoneDigits },
-          ...splitPairs.map((pair) => ({
-            phoneCountryCode: pair.countryCode,
-            phone: pair.phone,
-          })),
-        ],
+        OR: buildPhoneLookupOrFilters(phoneInput, countryCodeInput),
       },
       select: {
         id: true,
@@ -97,6 +100,11 @@ export async function POST(request: Request) {
         },
         { status: 429 }
       )
+    }
+
+    const phoneLimit = await checkPhoneOtpLimit(normalizedPhone)
+    if (!phoneLimit.allowed) {
+      return (phoneLimit.response || NextResponse.json({ success: false, error: "OTP limit reached for this phone number." }, { status: 429 })) as any
     }
 
     const otp = randomInt(100000, 999999).toString()

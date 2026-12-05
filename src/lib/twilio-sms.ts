@@ -14,6 +14,12 @@ const TWILIO_PHONE_NUMBER = process.env.TWILIO_PHONE_NUMBER?.trim() ?? ""
  */
 const TWILIO_MESSAGING_SERVICE_SID = process.env.MSG_SERVICESID?.trim() ?? ""
 
+function getMinNationalDigitsForCode(ccDigits: string): number {
+  if (ccDigits === "91" || ccDigits === "1") return 10
+  if (ccDigits === "232") return 7
+  return 8
+}
+
 export function normalizePhoneNumber(input: string, defaultCountryCode: string = "+232"): string {
   const trimmed = input.trim()
   if (!trimmed) return ""
@@ -25,47 +31,73 @@ export function normalizePhoneNumber(input: string, defaultCountryCode: string =
   const defaultCc = defaultCountryCode.replace(/\D/g, "") || "232"
 
   // Common countries where callers mistakenly write +<CC>0... (trunk zero)
-  // Sierra Leone (+232 0...), UK (+44 0...), Nigeria (+234 0...), Ghana (+233 0...), Kenya (+254 0...)
-  const trunkZeroCodes = ["232", "44", "234", "233", "254"]
+  const trunkZeroCodes = ["232", "91", "44", "234", "233", "254"]
   if (defaultCc && !trunkZeroCodes.includes(defaultCc)) {
     trunkZeroCodes.unshift(defaultCc)
   }
 
   // Helper to strip trunk zero for known country codes
   function stripTrunkZero(cc: string, nationalDigits: string): string {
-    if (trunkZeroCodes.includes(cc) && nationalDigits.startsWith("0") && nationalDigits.length >= 7) {
+    if (trunkZeroCodes.includes(cc) && nationalDigits.startsWith("0")) {
       return `+${cc}${nationalDigits.replace(/^0+/, "")}`
     }
     return `+${cc}${nationalDigits}`
   }
 
-  // 1. If entered with '+' (e.g. +919064898395, +14085551234, +23288994462, +232088994462)
+  // 1. If entered with '+' (e.g. +919064898395, +9109163123456, +23288994462, +232088994462)
   if (hasPlus) {
     for (const cc of trunkZeroCodes) {
-      if (digits.startsWith(cc) && digits.length >= cc.length + 6) {
-        return stripTrunkZero(cc, digits.slice(cc.length))
+      if (digits.startsWith(cc)) {
+        const afterCc = digits.slice(cc.length).replace(/^0+/, "")
+        if (afterCc.length >= getMinNationalDigitsForCode(cc)) {
+          return `+${cc}${afterCc}`
+        }
       }
     }
     return `+${digits}`
   }
 
-  // 2. If entered as a local number with leading zero (e.g. 088994462 / 076123456)
+  // 2. If entered as a local number with leading zero (e.g. 088994462 / 076886661 in SL or 08420863609 in India)
   if (digits.startsWith("0")) {
     const withoutZero = digits.replace(/^0+/, "")
+    if (withoutZero.startsWith("232")) {
+      const slRest = withoutZero.slice(3).replace(/^0+/, "")
+      if (slRest.length >= 7 && slRest.length <= 9) {
+        return `+232${slRest}`
+      }
+    }
+    if (withoutZero.startsWith("91")) {
+      const inRest = withoutZero.slice(2).replace(/^0+/, "")
+      if (inRest.length === 10) {
+        return `+91${inRest}`
+      }
+    }
+    if (withoutZero.length === 10 && (defaultCc === "91" || /^[6-9]\d{9}$/.test(withoutZero))) {
+      return `+91${withoutZero}`
+    }
     return `+${defaultCc}${withoutZero}`
   }
 
   // 3. If entered with country code but no + (e.g. 232088994462, 23288994462, 919064898395, 14085551234)
+  // Avoid stripping leading digits of a local 10-digit Indian number like 9163123456.
   const commonCodes = ["232", "91", "1", "44", "233", "234", "254", "256", "250", defaultCc]
   commonCodes.sort((a, b) => b.length - a.length)
 
   for (const cc of commonCodes) {
-    if (digits.startsWith(cc) && digits.length >= cc.length + 6) {
-      return stripTrunkZero(cc, digits.slice(cc.length))
+    if (digits.startsWith(cc)) {
+      const afterCc = digits.slice(cc.length).replace(/^0+/, "")
+      if (afterCc.length >= getMinNationalDigitsForCode(cc)) {
+        return stripTrunkZero(cc, digits.slice(cc.length))
+      }
     }
   }
 
-  // 4. If entered as 8 or 9 digit local number without leading zero (e.g. 88994462 in SL)
+  // 4. Standalone 10-digit Indian mobile number without +91 prefix (e.g. 8420863609, 9163123456)
+  if (digits.length === 10 && (defaultCc === "91" || /^[6-9]\d{9}$/.test(digits))) {
+    return `+91${digits}`
+  }
+
+  // 5. Local 7-9 digit number without leading zero (e.g. 88994462 in SL)
   if (digits.length <= 9) {
     return `+${defaultCc}${digits}`
   }
@@ -73,11 +105,32 @@ export function normalizePhoneNumber(input: string, defaultCountryCode: string =
   return `+${digits}`
 }
 
+export const ALLOWED_SMS_COUNTRY_CODES = ["+232", "+91"] as const
+
 export function isValidE164(phone: string): boolean {
   return /^\+[1-9]\d{6,14}$/.test(phone)
 }
 
+/**
+ * Hard SMS country-code firewall:
+ * Only permits Sierra Leone (+232, 7-9 national digits) and India (+91, 10 national digits).
+ */
+export function isAllowedSmsDestination(e164Phone: string): boolean {
+  if (!isValidE164(e164Phone)) return false
+  if (e164Phone.startsWith("+232")) {
+    return /^\+232\d{7,9}$/.test(e164Phone)
+  }
+  if (e164Phone.startsWith("+91")) {
+    return /^\+91\d{10}$/.test(e164Phone)
+  }
+  return false
+}
+
 export async function sendSmsViaTwilio({ to, body }: SendSmsInput): Promise<void> {
+  if (!isAllowedSmsDestination(to)) {
+    console.warn(`[SMS Blocked] Destination "${to}" is not an allowed +232 or +91 number.`)
+    throw new Error("SMS delivery is restricted to Sierra Leone (+232) and India (+91) phone numbers only.")
+  }
   if (!TWILIO_ACCOUNT_SID || !TWILIO_AUTH_TOKEN) {
     throw new Error("Twilio ACC_SID_TWILIO and AUTH_TOKEN_TWILIO are required.")
   }
@@ -152,14 +205,30 @@ export function formatFullPhoneNumber(phone?: string | null, countryCode?: strin
     }
     cleanCode = `+${codeDigits}`
 
-    // If phone already starts with code digits (e.g. 232088994462 or 23288994462)
-    if (cleanDigits.startsWith(codeDigits) && cleanDigits.length >= codeDigits.length + 6) {
+    // If phone already starts with code digits (e.g. 232088994462 or 919876543210)
+    // Require full national digits after prefix so India 10-digit numbers like 9163123456 stay intact
+    const minNational = getMinNationalDigitsForCode(codeDigits)
+    if (cleanDigits.startsWith(codeDigits)) {
       const rest = cleanDigits.slice(codeDigits.length).replace(/^0+/, "")
-      return `${cleanCode}${rest}`
+      if (rest.length >= minNational) {
+        return `${cleanCode}${rest}`
+      }
     }
 
-    // Remove leading zeros from phone if any
     const phoneNoLeadingZero = cleanDigits.replace(/^0+/, "")
+    // Handle legacy DB rows or callers where an Indian 10-digit [6-9] number was saved under default +232
+    if (codeDigits === "232") {
+      if (phoneNoLeadingZero.length === 10 && /^[6-9]\d{9}$/.test(phoneNoLeadingZero)) {
+        return `+91${phoneNoLeadingZero}`
+      }
+      if (
+        phoneNoLeadingZero.startsWith("91") &&
+        phoneNoLeadingZero.slice(2).replace(/^0+/, "").length === 10
+      ) {
+        return `+91${phoneNoLeadingZero.slice(2).replace(/^0+/, "")}`
+      }
+    }
+
     return `${cleanCode}${phoneNoLeadingZero}`
   }
 

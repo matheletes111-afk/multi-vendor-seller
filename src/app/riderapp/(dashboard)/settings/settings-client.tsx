@@ -29,7 +29,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/ui/tabs"
 import { DocUploadPreview } from "@/app/riderapp/components/doc-upload-preview"
 import { VehicleTypeSelector } from "@/app/riderapp/components/vehicle-type-selector"
 import { ZoneLocationPicker } from "@/app/riderapp/components/zone-location-picker"
-import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
+import { validateRegistrationPhoneAndCountryCode } from "@/lib/phone-validation"
 import { CountryCodeSelect } from "@/ui/country-code-select"
 import { ALLOWED_IMAGE_ONLY_ACCEPT, ALLOWED_DOC_ACCEPT } from "@/lib/onboarding-file-validation"
 import { PaymentLockBanner, type PartnerPaymentLockInfo } from "@/components/settings/payment-lock-banner"
@@ -184,7 +184,7 @@ export function RiderSettingsClient({ user: initialUser }: { user: any }) {
     }
 
     if (phone.trim() || phoneCountryCode.trim()) {
-      const pVal = validatePhoneAndCountryCode(phone, phoneCountryCode)
+      const pVal = validateRegistrationPhoneAndCountryCode(phone, phoneCountryCode)
       if (!pVal.isValid) {
         setError(pVal.error || "Please enter a valid mobile number and country code.")
         return

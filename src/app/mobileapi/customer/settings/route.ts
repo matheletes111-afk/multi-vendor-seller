@@ -8,7 +8,7 @@ import { validatePassword } from "@/lib/password-validation"
 import { sanitizeInput } from "@/lib/html-sanitization"
 import { checkDisallowedName } from "@/lib/name-validation"
 import { getRequestPublicOrigin, toPublicMediaUrl } from "@/lib/media-url"
-import { getEquivalentPhoneVariants, validatePhoneAndCountryCode } from "@/lib/phone-validation"
+import { getEquivalentPhoneVariants, validateRegistrationPhoneAndCountryCode } from "@/lib/phone-validation"
 import { COUNTRIES } from "@/lib/countries"
 
 export const dynamic = "force-dynamic"
@@ -215,7 +215,7 @@ export async function PUT(request: NextRequest) {
         inferCountryCodeFromE164(trimmedPhone) ||
         currentAccount.phoneCountryCode ||
         "+232"
-      const phoneVal = validatePhoneAndCountryCode(trimmedPhone, effectiveCc)
+      const phoneVal = validateRegistrationPhoneAndCountryCode(trimmedPhone, effectiveCc)
       if (!phoneVal.isValid) {
         return NextResponse.json(
           { success: false, error: phoneVal.error || "Invalid phone number or country code." },
@@ -235,7 +235,7 @@ export async function PUT(request: NextRequest) {
     const trimmedCc = typeof phoneCountryCodeRaw === "string" ? phoneCountryCodeRaw.trim() : ""
     if (trimmedCc) {
       if (currentAccount.phone) {
-        const phoneVal = validatePhoneAndCountryCode(currentAccount.phone, trimmedCc)
+        const phoneVal = validateRegistrationPhoneAndCountryCode(currentAccount.phone, trimmedCc)
         if (!phoneVal.isValid) {
           return NextResponse.json(
             { success: false, error: phoneVal.error || "Invalid phone country code." },

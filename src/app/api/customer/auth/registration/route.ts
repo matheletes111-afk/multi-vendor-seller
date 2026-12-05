@@ -6,7 +6,7 @@ import { prisma } from "@/lib/prisma"
 import bcrypt from "bcryptjs"
 import { UserRole } from "@prisma/client"
 import { sendVerificationOtpEmail } from "@/lib/email"
-import { validatePhoneAndCountryCode, getEquivalentPhoneVariants } from "@/lib/phone-validation"
+import { validateRegistrationPhoneAndCountryCode, getEquivalentPhoneVariants, isDisposableEmail } from "@/lib/phone-validation"
 import { validatePassword } from "@/lib/password-validation"
 import { sanitizeInput } from "@/lib/html-sanitization"
 import { getAppBaseUrl, sendEmailVerificationSms } from "@/lib/twilio-sms"
@@ -26,6 +26,7 @@ export async function POST(request: Request) {
     const sec = await validateRequestSecurity(request, {
       action: "register",
       isMobile: false,
+      registrationName: typeof name === "string" ? name : null,
       turnstileToken: turnstileToken || body["cf-turnstile-response"],
     })
     if (!sec.allowed) {
@@ -46,7 +47,7 @@ export async function POST(request: Request) {
     const code = typeof phoneCountryCode === "string" && phoneCountryCode.trim().length > 0
       ? phoneCountryCode.trim()
       : "+232"
-    const validation = validatePhoneAndCountryCode(phone.trim(), code)
+    const validation = validateRegistrationPhoneAndCountryCode(phone.trim(), code)
     if (!validation.isValid) {
       return NextResponse.json({ error: validation.error || "Invalid mobile number or country code" }, { status: 400 })
     }
@@ -59,6 +60,9 @@ export async function POST(request: Request) {
       const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
       if (!emailRegex.test(cleanEmail)) {
         return NextResponse.json({ error: "Invalid email format" }, { status: 400 })
+      }
+      if (isDisposableEmail(cleanEmail)) {
+        return NextResponse.json({ error: "Disposable or temporary email addresses are not allowed." }, { status: 400 })
       }
     }
 
@@ -91,7 +95,7 @@ export async function POST(request: Request) {
     const now = new Date()
 
         // 🛡️ Security: Check phone cooldown & daily limit BEFORE creating user in DB
-    const phoneLimit = await checkPhoneOtpLimit(normalizedPhone)
+    const phoneLimit = await checkPhoneOtpLimit(normalizedPhone, normalizedPhoneCountryCode)
     if (!phoneLimit.allowed) {
       return (phoneLimit.response || NextResponse.json({ error: "OTP limit reached for this phone number." }, { status: 429 })) as any
     }

@@ -9,6 +9,7 @@ import { Button } from "@/ui/button"
 import { Input } from "@/ui/input"
 import { Label } from "@/ui/label"
 import { Alert, AlertDescription } from "@/ui/alert"
+import { TurnstileWidget } from "@/components/auth/turnstile-widget"
 
 function RestaurantSellerResetPasswordForm() {
   const router = useRouter()
@@ -20,9 +21,12 @@ function RestaurantSellerResetPasswordForm() {
   const [newPassword, setNewPassword] = useState("")
   const [confirmPassword, setConfirmPassword] = useState("")
   const [error, setError] = useState("")
+  const [resendSuccess, setResendSuccess] = useState("")
   const [loading, setLoading] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
+  const [turnstileToken, setTurnstileToken] = useState("")
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0)
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -57,18 +61,28 @@ function RestaurantSellerResetPasswordForm() {
   const resendOtp = async () => {
     if (!identifier || loading) return
     setError("")
+    setResendSuccess("")
     setLoading(true)
     try {
       const res = await fetch("/api/restaurant-seller/auth/forgot-password/send-otp", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(email ? { email } : { phone }),
+        headers: {
+          "Content-Type": "application/json",
+          ...(turnstileToken ? { "x-turnstile-token": turnstileToken } : {}),
+        },
+        body: JSON.stringify(email ? { email, turnstileToken } : { phone, turnstileToken }),
       })
       const data = await res.json().catch(() => ({}))
-      if (!res.ok) setError(data.error || "Failed to send OTP.")
+      if (!res.ok) {
+        setError(data.error || "Failed to send OTP.")
+      } else {
+        setResendSuccess("A new OTP has been sent.")
+      }
     } catch {
       setError("Something went wrong. Please try again.")
     } finally {
+      setTurnstileToken("")
+      setTurnstileResetKey((k) => k + 1)
       setLoading(false)
     }
   }
@@ -82,11 +96,13 @@ function RestaurantSellerResetPasswordForm() {
         <div className="mb-6 sm:mb-8"><h1 className="text-left text-xl font-semibold text-gray-900 sm:text-2xl">Restaurant Seller reset password</h1><p className="mt-1 text-left text-sm text-gray-500">Enter OTP sent to {identifier} and set your new password.</p></div>
         <form onSubmit={handleSubmit}>
           {error && <Alert variant="destructive" className="mb-5"><AlertCircle className="h-4 w-4" /><AlertDescription>{error}</AlertDescription></Alert>}
+          {resendSuccess && <Alert className="mb-5 border-emerald-200 bg-emerald-50 text-emerald-800"><AlertDescription>{resendSuccess}</AlertDescription></Alert>}
           <div className="space-y-5">
             <div><Label htmlFor="otp" className="mb-1.5 block text-sm font-medium text-gray-700">OTP</Label><Input id="otp" type="text" inputMode="numeric" maxLength={6} placeholder="000000" value={otp} onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 6))} required disabled={loading} className="rounded-xl border-gray-200 text-center tracking-[0.4em]" /></div>
             <div><Label htmlFor="newPassword" className="mb-1.5 block text-sm font-medium text-gray-700">New password</Label><div className="relative"><Input id="newPassword" type={showPassword ? "text" : "password"} placeholder="**********" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} required disabled={loading} className="rounded-xl border-gray-200 pr-10" /><button type="button" tabIndex={-1} onClick={() => setShowPassword((p) => !p)} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400" aria-label={showPassword ? "Hide password" : "Show password"}>{showPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button></div></div>
             <div><Label htmlFor="confirmPassword" className="mb-1.5 block text-sm font-medium text-gray-700">Confirm new password</Label><div className="relative"><Input id="confirmPassword" type={showConfirmPassword ? "text" : "password"} placeholder="**********" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} required disabled={loading} className="rounded-xl border-gray-200 pr-10" /><button type="button" tabIndex={-1} onClick={() => setShowConfirmPassword((p) => !p)} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400" aria-label={showConfirmPassword ? "Hide password" : "Show password"}>{showConfirmPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button></div></div>
             <div className="text-center"><Button type="submit" disabled={loading} className="mx-auto w-full rounded-full sm:max-w-[220px]">{loading ? "Resetting..." : "Reset Password"}</Button></div>
+            <TurnstileWidget onVerify={setTurnstileToken} resetKey={turnstileResetKey} />
             <div className="text-center"><Button type="button" variant="outline" disabled={loading} onClick={resendOtp} className="rounded-full">Resend OTP</Button></div>
           </div>
           <p className="mt-6 text-center text-sm text-gray-600"><Link href="/restaurant-seller/login" className="font-medium text-blue-600 hover:underline">Back to login</Link></p>

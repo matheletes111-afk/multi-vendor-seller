@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { isAdmin } from "@/lib/rbac"
-import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
+import { validateRegistrationPhoneAndCountryCode } from "@/lib/phone-validation"
 import { sendRiderSuspensionEmail } from "@/lib/email"
 import { resolveEffectiveZones } from "@/lib/location-zones"
 import { validateAndFormatPaymentDetails } from "@/lib/payment-details-helper"
@@ -172,7 +172,7 @@ export async function PATCH(
     }
     if (phone !== undefined && phoneCountryCode !== undefined) {
       if (phone && phoneCountryCode) {
-        const phoneValidation = validatePhoneAndCountryCode(phone, phoneCountryCode)
+        const phoneValidation = validateRegistrationPhoneAndCountryCode(phone, phoneCountryCode)
         if (!phoneValidation.isValid) {
           return NextResponse.json(
             { error: phoneValidation.error || "Invalid mobile number or country code." },

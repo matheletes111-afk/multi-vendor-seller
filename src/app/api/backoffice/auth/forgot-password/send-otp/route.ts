@@ -1,12 +1,12 @@
+import { authorizeUserSmsDispatch } from "@/lib/phone-rate-limit"
 import { validateRequestSecurity } from "@/lib/security-guard"
 import { randomInt } from "crypto"
 import { NextResponse } from "next/server"
 import { UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
 import { sendPasswordResetOtpEmail } from "@/lib/email"
-import { getAppBaseUrl, sendPasswordResetSms, normalizePhoneNumber } from "@/lib/twilio-sms"
-import { getCandidateCountryCodePhonePairs } from "@/lib/phone-otp-lookup"
-import { getEquivalentPhoneVariants } from "@/lib/phone-validation"
+import { getAppBaseUrl, sendPasswordResetSms } from "@/lib/twilio-sms"
+import { buildPhoneLookupOrFilters } from "@/lib/phone-otp-lookup"
 
 const OTP_EXPIRY_MS = 15 * 60 * 1000
 const COOLDOWN_MS = 60 * 1000
@@ -15,18 +15,23 @@ const COOLDOWN_MS = 60 * 1000
 export async function POST(request: Request) {
   try {
     const body = await request.json().catch(() => ({}))
-    // 🛡️ Security Guard: IP rate limit & Turnstile check
+    const rawIdentifier = (typeof body.identifier === "string" ? body.identifier : typeof body.email === "string" ? body.email : "").trim()
+    const rawCountryCode = typeof body.phoneCountryCode === "string" ? body.phoneCountryCode.trim() : ""
+    const rawGuardPhone = typeof body.phone === "string" && body.phone.trim()
+      ? body.phone.trim()
+      : (rawIdentifier && !rawIdentifier.includes("@") ? rawIdentifier : "")
+    // 🛡️ Security Guard: IP rate limit & Turnstile check (defer phone quota until account eligibility is confirmed)
     const sec = await validateRequestSecurity(request, {
       action: "forgot_password",
       isMobile: false,
-      phone: body.phone,
+      phone: rawGuardPhone,
+      countryCode: rawCountryCode || undefined,
+      deferPhoneLimit: true,
       turnstileToken: body.turnstileToken || body["cf-turnstile-response"],
     })
     if (!sec.allowed) {
       return (sec.response || NextResponse.json({ error: "Too many requests." }, { status: 429 })) as any
     }
-
-    const rawIdentifier = (typeof body.identifier === "string" ? body.identifier : typeof body.email === "string" ? body.email : "").trim()
 
     if (!rawIdentifier) {
       return NextResponse.json({ error: "Email address or phone number is required." }, { status: 400 })
@@ -54,11 +59,6 @@ export async function POST(request: Request) {
         },
       })
     } else {
-      const normalizedPhone = normalizePhoneNumber(rawIdentifier)
-      const phoneDigits = normalizedPhone.replace(/^\+/, "")
-      const splitPairs = getCandidateCountryCodePhonePairs(normalizedPhone)
-      const variants = getEquivalentPhoneVariants(rawIdentifier)
-
       user = await prisma.user.findFirst({
         where: {
           OR: [
@@ -67,16 +67,7 @@ export async function POST(request: Request) {
           ],
           AND: [
             {
-              OR: [
-                { phone: { in: variants } },
-                { phone: rawIdentifier },
-                { phone: normalizedPhone },
-                { phone: phoneDigits },
-                ...splitPairs.map((pair) => ({
-                  phoneCountryCode: pair.countryCode,
-                  phone: pair.phone,
-                })),
-              ],
+              OR: buildPhoneLookupOrFilters(rawIdentifier, rawCountryCode),
             },
           ],
         },
@@ -108,6 +99,16 @@ export async function POST(request: Request) {
       )
     }
 
+    const smsAuth = await authorizeUserSmsDispatch({
+      phone: user.phone,
+      phoneCountryCode: user.phoneCountryCode,
+      hasEmailFallback: Boolean(user.email),
+      phoneRequestedDirectly: !isEmail,
+    })
+    if (smsAuth.blockingResponse) {
+      return smsAuth.blockingResponse as any
+    }
+
     const otp = randomInt(100000, 999999).toString()
     await prisma.user.update({
       where: { id: user.id },
@@ -133,7 +134,7 @@ export async function POST(request: Request) {
         })
       )
     }
-    if (user.phone) {
+    if (smsAuth.canSendSms && user.phone) {
       promises.push(
         sendPasswordResetSms({
           to: user.phone,

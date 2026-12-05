@@ -8,7 +8,7 @@ import { uploadPublicFile } from "@/lib/upload-public-file"
 import { validatePassword } from "@/lib/password-validation"
 import { sanitizeInput } from "@/lib/html-sanitization"
 import { checkDisallowedName } from "@/lib/name-validation"
-import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
+import { validateAndCheckUniqueSettingsPhone } from "@/lib/phone-otp-lookup"
 import { validateAndFormatPaymentDetails } from "@/lib/payment-details-helper"
 import {
   extractSectionBankPreflightInput,
@@ -204,21 +204,18 @@ export async function PUT(request: NextRequest) {
       }
     }
     if (phone || phoneCountryCode) {
-      const currentPhone = seller.user?.phone || ""
-      const currentCountryCode = seller.user?.phoneCountryCode || "+232"
-      const phoneToValidate = phone || currentPhone
-      const codeToValidate = phoneCountryCode || currentCountryCode
-      const validation = validatePhoneAndCountryCode(phoneToValidate, codeToValidate)
-      if (!validation.isValid) {
-        return NextResponse.json({ error: validation.error || "Invalid phone number or country code." }, { status: 400 })
-      }
-      userData.phone = validation.cleanedPhone
-      userData.phoneCountryCode = validation.cleanedCountryCode
-
-      const existing = await prisma.user.findFirst({
-        where: { phone: userData.phone, NOT: { id: session.user.id } }
+      const phoneRes = await validateAndCheckUniqueSettingsPhone({
+        phoneInput: phone,
+        countryCodeInput: phoneCountryCode,
+        currentPhone: seller.user?.phone,
+        currentCountryCode: seller.user?.phoneCountryCode,
+        excludeUserId: session.user.id,
       })
-      if (existing) return NextResponse.json({ error: "Phone number already in use" }, { status: 400 })
+      if (!phoneRes.ok) {
+        return NextResponse.json({ error: phoneRes.error }, { status: phoneRes.status })
+      }
+      userData.phone = phoneRes.phone
+      userData.phoneCountryCode = phoneRes.phoneCountryCode
     }
     if (password) {
       const passwordValidation = validatePassword(password)

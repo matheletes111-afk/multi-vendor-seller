@@ -1,3 +1,4 @@
+import { authorizeUserSmsDispatch } from "@/lib/phone-rate-limit"
 import { validateRequestSecurity } from "@/lib/security-guard"
 import { randomInt } from "crypto"
 import { NextResponse } from "next/server"
@@ -45,6 +46,15 @@ export async function POST(request: Request) {
         { status: 429 }
       )
     }
+    const smsAuth = await authorizeUserSmsDispatch({
+      phone: user.phone,
+      phoneCountryCode: user.phoneCountryCode,
+      hasEmailFallback: true,
+      phoneRequestedDirectly: false,
+    })
+    if (smsAuth.blockingResponse) {
+      return smsAuth.blockingResponse as any
+    }
     const otp = randomInt(100000, 999999).toString()
     const emailVerificationExpires = new Date(Date.now() + OTP_EXPIRY_MS)
     await prisma.user.update({
@@ -55,18 +65,26 @@ export async function POST(request: Request) {
     const baseUrl = getAppBaseUrl(request)
     const verificationLink = `${baseUrl}/api/verify-email?token=${otp}`
 
-    await Promise.allSettled([
+    const sendPromises: Promise<any>[] = [
       sendVerificationOtpEmail({ to: email, otp, name: user.name, verificationLink }),
-      sendEmailVerificationSms({
-        to: user.phone,
-        countryCode: user.phoneCountryCode,
-        verificationLink,
-        otp,
-        name: user.name,
-      }),
-    ])
+    ]
+    if (smsAuth.canSendSms && user.phone) {
+      sendPromises.push(
+        sendEmailVerificationSms({
+          to: user.phone,
+          countryCode: user.phoneCountryCode,
+          verificationLink,
+          otp,
+          name: user.name,
+        })
+      )
+    }
+    await Promise.allSettled(sendPromises)
 
-    return NextResponse.json({ message: "OTP sent to your email and mobile number." }, { status: 200 })
+    const sentSms = Boolean(smsAuth.canSendSms && user.phone)
+    return NextResponse.json({
+      message: sentSms ? "OTP sent to your email and mobile number." : "OTP sent to your email address.",
+    }, { status: 200 })
   } catch (error) {
     console.error("Admin send-otp error:", error)
     return NextResponse.json({ error: "Internal server error" }, { status: 500 })

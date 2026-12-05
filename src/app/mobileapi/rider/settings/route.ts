@@ -6,6 +6,7 @@ import bcrypt from "bcryptjs"
 import { uploadPublicFile } from "@/lib/upload-public-file"
 import { generateMobileTokens } from "@/lib/mobile-jwt"
 import { validateAndFormatPaymentDetails } from "@/lib/payment-details-helper"
+import { validateAndCheckUniqueSettingsPhone } from "@/lib/phone-otp-lookup"
 import { validateOnboardingFile } from "@/lib/onboarding-file-validation"
 import {
   authorizePartnerPaymentUpdate,
@@ -444,8 +445,28 @@ export async function POST(request: NextRequest) {
 
     if (name?.trim()) userUpdates.name = name.trim()
     if (profileImageUrl) userUpdates.image = profileImageUrl
-    if (phone?.trim()) userUpdates.phone = phone.trim()
-    if (phoneCountryCode?.trim()) userUpdates.phoneCountryCode = phoneCountryCode.trim()
+    if (phone?.trim() || phoneCountryCode?.trim()) {
+      const phoneRes = await validateAndCheckUniqueSettingsPhone({
+        phoneInput: phone,
+        countryCodeInput: phoneCountryCode,
+        currentPhone: user.phone,
+        currentCountryCode: user.phoneCountryCode,
+        excludeUserId: userId,
+      })
+      if (!phoneRes.ok) {
+        return NextResponse.json({ success: false, error: phoneRes.error }, { status: phoneRes.status })
+      }
+      userUpdates.phone = phoneRes.phone
+      userUpdates.phoneCountryCode = phoneRes.phoneCountryCode
+    }
+    const finalEmail = userUpdates.email !== undefined ? userUpdates.email : user.email
+    const finalPhone = userUpdates.phone !== undefined ? userUpdates.phone : user.phone
+    if (!finalEmail && !finalPhone) {
+      return NextResponse.json(
+        { success: false, error: "You must keep either an email address or a phone number on your account." },
+        { status: 400 }
+      )
+    }
     if (newPassword && newPassword.trim().length >= 6) {
       userUpdates.password = await bcrypt.hash(newPassword.trim(), 10)
     }

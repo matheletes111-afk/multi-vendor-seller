@@ -1,17 +1,16 @@
 import { NextResponse } from "next/server"
+import bcrypt from "bcryptjs"
 import { UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
-import bcrypt from "bcryptjs"
-import { normalizePhoneNumber } from "@/lib/twilio-sms"
-import { getCandidateCountryCodePhonePairs } from "@/lib/phone-otp-lookup"
+import { buildPhoneLookupOrFilters } from "@/lib/phone-otp-lookup"
 import { checkOtpRateLimit, recordOtpFailure, resetOtpRateLimit } from "@/lib/rate-limit"
-import { getEquivalentPhoneVariants } from "@/lib/phone-validation"
 
-/** POST /api/backoffice/auth/forgot-password/reset — Body: { identifier, otp, newPassword } */
+/** POST /api/backoffice/auth/forgot-password/reset — Body: { identifier, phoneCountryCode?, otp, newPassword } */
 export async function POST(request: Request) {
   try {
     const body = await request.json().catch(() => ({}))
     const rawIdentifier = (typeof body.identifier === "string" ? body.identifier : typeof body.email === "string" ? body.email : "").trim()
+    const rawCountryCode = typeof body.phoneCountryCode === "string" ? body.phoneCountryCode.trim() : ""
     const otp = typeof body.otp === "string" ? body.otp.trim() : ""
     const newPassword = typeof body.newPassword === "string" ? body.newPassword : ""
 
@@ -53,11 +52,6 @@ export async function POST(request: Request) {
         },
       })
     } else {
-      const normalizedPhone = normalizePhoneNumber(rawIdentifier)
-      const phoneDigits = normalizedPhone.replace(/^\+/, "")
-      const splitPairs = getCandidateCountryCodePhonePairs(normalizedPhone)
-      const variants = getEquivalentPhoneVariants(rawIdentifier)
-
       user = await prisma.user.findFirst({
         where: {
           OR: [
@@ -66,16 +60,7 @@ export async function POST(request: Request) {
           ],
           AND: [
             {
-              OR: [
-                { phone: { in: variants } },
-                { phone: rawIdentifier },
-                { phone: normalizedPhone },
-                { phone: phoneDigits },
-                ...splitPairs.map((pair) => ({
-                  phoneCountryCode: pair.countryCode,
-                  phone: pair.phone,
-                })),
-              ],
+              OR: buildPhoneLookupOrFilters(rawIdentifier, rawCountryCode),
             },
           ],
         },
