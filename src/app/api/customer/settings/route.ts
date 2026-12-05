@@ -9,7 +9,7 @@ import { validatePassword } from "@/lib/password-validation"
 import { sanitizeInput } from "@/lib/html-sanitization"
 
 import { checkDisallowedName } from "@/lib/name-validation"
-import { getEquivalentPhoneVariants, validatePhoneAndCountryCode } from "@/lib/phone-validation"
+import { getEquivalentPhoneVariants, validateRegistrationPhoneAndCountryCode } from "@/lib/phone-validation"
 
 function getImageExtFromContentType(contentType?: string | null) {
   const ct = (contentType || "").toLowerCase()
@@ -46,7 +46,7 @@ export async function PUT(request: NextRequest) {
     if (!phone?.trim() || !countryCode?.trim()) {
       return { error: "Phone and country code are required." }
     }
-    const validation = validatePhoneAndCountryCode(phone, countryCode)
+    const validation = validateRegistrationPhoneAndCountryCode(phone, countryCode)
     if (!validation.isValid) {
       return { error: validation.error || "Invalid phone number or country code." }
     }

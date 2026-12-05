@@ -11,6 +11,8 @@ import {
   getFlagImageUrl,
 } from "@/lib/countries"
 
+const DEFAULT_ALLOWED_DIAL_CODES = ["+232", "+91"] as const
+
 export interface CountryCodeSelectProps {
   id?: string
   name?: string
@@ -23,6 +25,7 @@ export interface CountryCodeSelectProps {
   dropdownClassName?: string
   variant?: "default" | "compact" | "full"
   ariaLabel?: string
+  allowedDialCodes?: readonly string[]
 }
 
 /**
@@ -91,6 +94,7 @@ export function CountryCodeSelect({
   dropdownClassName,
   variant = "default",
   ariaLabel = "Select country calling code",
+  allowedDialCodes = DEFAULT_ALLOWED_DIAL_CODES,
 }: CountryCodeSelectProps) {
   const isControlled = controlledValue !== undefined
   const [internalValue, setInternalValue] = useState<string>(() => {
@@ -172,19 +176,25 @@ export function CountryCodeSelect({
     setIsOpen(false)
   }
 
+  const availableCountries = useMemo(() => {
+    if (!allowedDialCodes || allowedDialCodes.length === 0) return COUNTRIES
+    const allowedSet = new Set(allowedDialCodes)
+    return COUNTRIES.filter((c) => allowedSet.has(c.dialCode))
+  }, [allowedDialCodes])
+
   // Filter countries by query (name, dialCode, or ISO code)
   const filteredCountries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
-    if (!q) return COUNTRIES
+    if (!q) return availableCountries
 
     const digitsOnly = q.replace(/\D/g, "")
-    return COUNTRIES.filter((c) => {
+    return availableCountries.filter((c) => {
       const nameMatch = c.name.toLowerCase().includes(q)
       const codeMatch = c.code.toLowerCase().includes(q)
       const dialMatch = c.dialCode.includes(q) || (digitsOnly && c.dialCode.replace(/\D/g, "").includes(digitsOnly))
       return nameMatch || codeMatch || dialMatch
     })
-  }, [searchQuery])
+  }, [availableCountries, searchQuery])
 
   return (
     <div ref={containerRef} className="relative inline-block w-full text-left font-sans">

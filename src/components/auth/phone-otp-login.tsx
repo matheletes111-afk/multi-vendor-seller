@@ -13,6 +13,7 @@ import { Input } from "@/ui/input"
 import { Label } from "@/ui/label"
 import { Alert, AlertDescription } from "@/ui/alert"
 import { CountryCodeSelect } from "@/ui/country-code-select"
+import { formatInputPhoneToE164 } from "@/lib/phone-validation"
 import { getCartFromStorage, setCartInStorage } from "@/app/cart/cart-types"
 
 type PhoneOtpLoginConfig = {
@@ -47,17 +48,7 @@ export function PhoneOtpLoginRequestForm({ config }: { config: PhoneOtpLoginConf
       return
     }
 
-    let fullPhoneNumber = rawPhone
-    if (!rawPhone.startsWith("+")) {
-      const digits = rawPhone.replace(/\D/g, "")
-      const noLeadingZero = digits.replace(/^0+/, "")
-      const ccDigits = countryCode.replace(/\D/g, "")
-      if (noLeadingZero.startsWith(ccDigits)) {
-        fullPhoneNumber = `+${noLeadingZero}`
-      } else {
-        fullPhoneNumber = `${countryCode}${noLeadingZero}`
-      }
-    }
+    const fullPhoneNumber = formatInputPhoneToE164(rawPhone, countryCode)
 
     setLoading(true)
     try {
@@ -67,7 +58,7 @@ export function PhoneOtpLoginRequestForm({ config }: { config: PhoneOtpLoginConf
           "Content-Type": "application/json",
           ...(turnstileToken ? { "x-turnstile-token": turnstileToken } : {}),
         },
-        body: JSON.stringify({ phone: fullPhoneNumber, turnstileToken }),
+        body: JSON.stringify({ phone: fullPhoneNumber, phoneCountryCode: countryCode, turnstileToken }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
@@ -165,8 +156,11 @@ export function PhoneOtpLoginVerifyForm({ config }: { config: PhoneOtpLoginConfi
   const callbackUrl = searchParams.get("callbackUrl") || config.defaultCallbackUrl
   const [otp, setOtp] = useState("")
   const [error, setError] = useState("")
+  const [resendSuccess, setResendSuccess] = useState("")
   const [loading, setLoading] = useState(false)
   const [csrfToken, setCsrfToken] = useState<string | null>(null)
+  const [turnstileToken, setTurnstileToken] = useState("")
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0)
 
   useEffect(() => {
     getCsrfToken().then(setCsrfToken)
@@ -242,18 +236,28 @@ export function PhoneOtpLoginVerifyForm({ config }: { config: PhoneOtpLoginConfi
   const resendOtp = async () => {
     if (!phone || loading) return
     setError("")
+    setResendSuccess("")
     setLoading(true)
     try {
       const res = await fetch(config.sendOtpApi, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone }),
+        headers: {
+          "Content-Type": "application/json",
+          ...(turnstileToken ? { "x-turnstile-token": turnstileToken } : {}),
+        },
+        body: JSON.stringify({ phone, turnstileToken }),
       })
       const data = await res.json().catch(() => ({}))
-      if (!res.ok) setError(data.error || "Failed to send OTP.")
+      if (!res.ok) {
+        setError(data.error || "Failed to send OTP.")
+      } else {
+        setResendSuccess("A fresh verification OTP has been sent via SMS.")
+      }
     } catch {
       setError("Something went wrong. Please try again.")
     } finally {
+      setTurnstileToken("")
+      setTurnstileResetKey((k) => k + 1)
       setLoading(false)
     }
   }
@@ -288,6 +292,11 @@ export function PhoneOtpLoginVerifyForm({ config }: { config: PhoneOtpLoginConfi
               <AlertDescription>{error}</AlertDescription>
             </Alert>
           )}
+          {resendSuccess && (
+            <Alert className="mb-5 border-emerald-200 bg-emerald-50 text-emerald-800">
+              <AlertDescription>{resendSuccess}</AlertDescription>
+            </Alert>
+          )}
           <div className="space-y-5">
             <div>
               <Label htmlFor="otp" className="mb-1.5 block text-sm font-medium text-gray-700">OTP</Label>
@@ -310,6 +319,7 @@ export function PhoneOtpLoginVerifyForm({ config }: { config: PhoneOtpLoginConfi
                 {loading ? "Verifying..." : "Verify OTP & Login"}
               </Button>
             </div>
+            <TurnstileWidget onVerify={setTurnstileToken} resetKey={turnstileResetKey} />
             <div className="text-center">
               <Button type="button" variant="outline" onClick={resendOtp} disabled={loading} className="rounded-full">
                 Resend OTP

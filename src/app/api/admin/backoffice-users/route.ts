@@ -6,7 +6,8 @@ import bcrypt from "bcryptjs"
 import { UserRole } from "@prisma/client"
 import { generateSecurePassword } from "@/lib/password-utils"
 import { sendBackofficeStaffCredentialsEmail } from "@/lib/email"
-import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
+import { findDuplicateUserByPhone } from "@/lib/phone-otp-lookup"
+import { validateRegistrationPhoneAndCountryCode } from "@/lib/phone-validation"
 
 export const dynamic = "force-dynamic"
 
@@ -92,12 +93,23 @@ export async function POST(request: NextRequest) {
 
     if (phone && typeof phone === "string" && phone.trim()) {
       const code = typeof phoneCountryCode === "string" && phoneCountryCode.trim() ? phoneCountryCode.trim() : "+232"
-      const val = validatePhoneAndCountryCode(phone.trim(), code)
+      const val = validateRegistrationPhoneAndCountryCode(phone.trim(), code)
       if (!val.isValid) {
         return NextResponse.json({ error: val.error || "Invalid phone number or country code" }, { status: 400 })
       }
       cleanPhone = val.cleanedPhone || phone.trim()
       cleanCountryCode = val.cleanedCountryCode || code
+
+      const duplicatePhoneUser = await findDuplicateUserByPhone({
+        phone: cleanPhone,
+        countryCode: cleanCountryCode,
+      })
+      if (duplicatePhoneUser) {
+        return NextResponse.json(
+          { error: "This phone number is already registered to another account." },
+          { status: 409 }
+        )
+      }
     }
 
     // Check if role exists and is active

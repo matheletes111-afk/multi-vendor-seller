@@ -1,12 +1,18 @@
 import { NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { UserRole } from "@prisma/client"
+import { checkIpRateLimit } from "@/lib/ip-rate-limit"
 import { checkOtpRateLimit, recordOtpFailure, resetOtpRateLimit } from "@/lib/rate-limit"
-import { getEquivalentPhoneVariants } from "@/lib/phone-validation"
+import { buildPhoneLookupOrFilters, normalizeOtpRateLimitIdentifier } from "@/lib/phone-otp-lookup"
 
 /** POST /api/product-seller/auth/verify-otp — Body: { email, phone, otp, phoneCountryCode } */
 export async function POST(request: Request) {
   try {
+    const ipCheck = await checkIpRateLimit(request, { action: "reg_verify_otp", maxRequests: 15, windowSeconds: 60 })
+    if (!ipCheck.allowed) {
+      return (ipCheck.response || NextResponse.json({ error: "Too many attempts. Please wait." }, { status: 429 })) as any
+    }
+
     const body = await request.json().catch(() => ({}))
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : ""
     const phone = typeof body.phone === "string" ? body.phone.trim() : ""
@@ -17,7 +23,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Email or mobile number, and OTP are required" }, { status: 400 })
     }
 
-    const rateLimitKey = `${email || phone}:reg-verify-otp`
+    const rateLimitKey = `${normalizeOtpRateLimitIdentifier({ email, phone, phoneCountryCode })}:reg-verify-otp`
     const rateCheck = await checkOtpRateLimit(rateLimitKey)
     if (!rateCheck.allowed) {
       const minutesLeft = Math.ceil(rateCheck.blockTimeLeftMs / 60000)
@@ -31,9 +37,8 @@ export async function POST(request: Request) {
         select: { id: true, verifyEmailOtp: true, emailVerificationExpires: true, isEmailVerified: true },
       })
     } else if (phone) {
-      const phoneVariants = getEquivalentPhoneVariants(phone, phoneCountryCode)
       user = await prisma.user.findFirst({
-        where: { phone: { in: phoneVariants }, role: UserRole.SELLER_PRODUCT },
+        where: { role: UserRole.SELLER_PRODUCT, OR: buildPhoneLookupOrFilters(phone, phoneCountryCode) as any },
         select: { id: true, verifyEmailOtp: true, emailVerificationExpires: true, isEmailVerified: true },
       })
     }

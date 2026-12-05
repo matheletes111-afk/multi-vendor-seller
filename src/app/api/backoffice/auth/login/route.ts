@@ -4,9 +4,7 @@ import { UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
 import { POST as nextAuthPost } from "@/app/api/nextauth/[...nextauth]/route"
 import { getFirstAllowedPath } from "@/lib/permissions"
-import { normalizePhoneNumber } from "@/lib/twilio-sms"
-import { getCandidateCountryCodePhonePairs } from "@/lib/phone-otp-lookup"
-import { getEquivalentPhoneVariants } from "@/lib/phone-validation"
+import { buildPhoneLookupOrFilters } from "@/lib/phone-otp-lookup"
 
 /**
  * POST /api/backoffice/auth/login
@@ -43,11 +41,7 @@ export async function POST(request: Request) {
         include: { backofficeRole: true },
       })
     } else {
-      const normalizedPhone = normalizePhoneNumber(rawIdentifier)
-      const phoneDigits = normalizedPhone.replace(/^\+/, "")
-      const splitPairs = getCandidateCountryCodePhonePairs(normalizedPhone)
-      const variants = getEquivalentPhoneVariants(rawIdentifier)
-
+      const rawCountryCode = typeof body.phoneCountryCode === "string" ? body.phoneCountryCode.trim() : ""
       user = await prisma.user.findFirst({
         where: {
           OR: [
@@ -56,16 +50,7 @@ export async function POST(request: Request) {
           ],
           AND: [
             {
-              OR: [
-                { phone: { in: variants } },
-                { phone: rawIdentifier },
-                { phone: normalizedPhone },
-                { phone: phoneDigits },
-                ...splitPairs.map((pair) => ({
-                  phoneCountryCode: pair.countryCode,
-                  phone: pair.phone,
-                })),
-              ],
+              OR: buildPhoneLookupOrFilters(rawIdentifier, rawCountryCode),
             },
           ],
         },

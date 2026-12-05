@@ -8,7 +8,8 @@ import { uploadPublicFile } from "@/lib/upload-public-file"
 import { validatePassword } from "@/lib/password-validation"
 import { sanitizeInput } from "@/lib/html-sanitization"
 import { checkDisallowedName } from "@/lib/name-validation"
-import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
+import { findDuplicateUserByPhone } from "@/lib/phone-otp-lookup"
+import { validateRegistrationPhoneAndCountryCode } from "@/lib/phone-validation"
 import { generateSlug } from "@/lib/utils"
 import { validateAndFormatPaymentDetails } from "@/lib/payment-details-helper"
 import {
@@ -97,7 +98,13 @@ export async function PUT(request: NextRequest) {
   if (!session?.user || !isServiceSeller(session.user)) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
   const seller = await prisma.seller.findUnique({
     where: { userId: session.user.id },
-    include: { store: true, businessInfo: true, kyc: true, bankDetails: true } as any
+    include: {
+      store: true,
+      businessInfo: true,
+      kyc: true,
+      bankDetails: true,
+      user: { select: { phone: true, phoneCountryCode: true } },
+    } as any
   }) as any
   if (!seller) return NextResponse.json({ error: "Seller not found" }, { status: 404 })
 
@@ -108,7 +115,7 @@ export async function PUT(request: NextRequest) {
     if (!finalPhone || !finalCountryCode) {
       return { error: "Phone and country code are required." }
     }
-    const validation = validatePhoneAndCountryCode(finalPhone, finalCountryCode)
+    const validation = validateRegistrationPhoneAndCountryCode(finalPhone, finalCountryCode)
     if (!validation.isValid) {
       return { error: validation.error || "Invalid phone number or country code." }
     }
@@ -257,8 +264,10 @@ export async function PUT(request: NextRequest) {
     }
 
     if (userData.phone) {
-      const existing = await prisma.user.findFirst({
-        where: { phone: userData.phone, NOT: { id: session.user.id } }
+      const existing = await findDuplicateUserByPhone({
+        phone: userData.phone,
+        countryCode: userData.phoneCountryCode,
+        excludeUserId: session.user.id,
       })
       if (existing) return NextResponse.json({ error: "Phone number already in use" }, { status: 400 })
     }
@@ -743,8 +752,10 @@ export async function PUT(request: NextRequest) {
       }
     }
     if (userData.phone) {
-      const existing = await prisma.user.findFirst({
-        where: { phone: userData.phone, NOT: { id: session.user.id } }
+      const existing = await findDuplicateUserByPhone({
+        phone: userData.phone,
+        countryCode: userData.phoneCountryCode,
+        excludeUserId: session.user.id,
       })
       if (existing) return NextResponse.json({ error: "Phone number already in use" }, { status: 400 })
     }

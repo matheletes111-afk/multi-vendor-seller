@@ -33,7 +33,7 @@ import { DocUploadPreview } from "@/app/riderapp/components/doc-upload-preview"
 import { VehicleTypeSelector } from "@/app/riderapp/components/vehicle-type-selector"
 import { ZoneLocationPicker } from "@/app/riderapp/components/zone-location-picker"
 import { cn } from "@/lib/utils"
-import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
+import { validateRegistrationPhoneAndCountryCode } from "@/lib/phone-validation"
 import { CountryCodeSelect } from "@/ui/country-code-select"
 import { ALLOWED_IMAGE_ONLY_ACCEPT } from "@/lib/onboarding-file-validation"
 
@@ -161,7 +161,7 @@ export function RiderOnboardingClient({ user: initialUser }: { user: any }) {
         if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" })
         return
       }
-      const pVal = validatePhoneAndCountryCode(phone, phoneCountryCode)
+      const pVal = validateRegistrationPhoneAndCountryCode(phone, phoneCountryCode)
       if (!pVal.isValid) {
         setError(pVal.error || "Please enter a valid mobile number and country code.")
         if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" })
@@ -195,7 +195,7 @@ export function RiderOnboardingClient({ user: initialUser }: { user: any }) {
       return
     }
 
-    const pVal = validatePhoneAndCountryCode(phone, phoneCountryCode)
+    const pVal = validateRegistrationPhoneAndCountryCode(phone, phoneCountryCode)
     if (!pVal.isValid) {
       setError(pVal.error || "Please enter a valid mobile number and country code.")
       if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" })

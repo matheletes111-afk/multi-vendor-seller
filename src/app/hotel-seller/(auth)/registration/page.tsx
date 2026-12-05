@@ -13,7 +13,7 @@ import { Label } from "@/ui/label"
 import { Alert, AlertDescription } from "@/ui/alert"
 import { AlertCircle, Eye, EyeOff } from "lucide-react"
 
-import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
+import { validateRegistrationPhoneAndCountryCode } from "@/lib/phone-validation"
 import { validatePassword } from "@/lib/password-validation"
 import { CountryCodeSelect } from "@/ui/country-code-select"
 
@@ -36,7 +36,7 @@ export default function HotelSellerRegistrationPage() {
     e.preventDefault()
     setError("")
     if (!phoneCountryCode.trim() || !phone.trim()) { setError("Country code and phone are required"); return }
-    const phoneValidation = validatePhoneAndCountryCode(phone, phoneCountryCode)
+    const phoneValidation = validateRegistrationPhoneAndCountryCode(phone, phoneCountryCode)
     if (!phoneValidation.isValid) { setError(phoneValidation.error || "Invalid phone number or country code"); return }
     if (password !== confirmPassword) { setError("Passwords do not match"); return }
     const passwordValidation = validatePassword(password)

@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { UserRole } from "@prisma/client"
-import { getEquivalentPhoneVariants } from "@/lib/phone-validation"
+import { validateRequestSecurity } from "@/lib/security-guard"
+import { checkOtpRateLimit, recordOtpFailure, resetOtpRateLimit } from "@/lib/rate-limit"
+import { buildPhoneLookupOrFilters, normalizeOtpRateLimitIdentifier } from "@/lib/phone-otp-lookup"
 
 /**
  * POST /mobileapi/rider/auth/verify-otp
@@ -9,6 +11,16 @@ import { getEquivalentPhoneVariants } from "@/lib/phone-validation"
  */
 export async function POST(request: Request) {
   try {
+    const sec = await validateRequestSecurity(request, {
+      action: "reg_verify_otp",
+      isMobile: true,
+      maxRequests: 15,
+      windowSeconds: 60,
+    })
+    if (!sec.allowed) {
+      return (sec.response || NextResponse.json({ success: false, error: "Too many requests. Please wait." }, { status: 429 })) as any
+    }
+
     const body = await request.json().catch(() => ({}))
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : ""
     const phone = typeof body.phone === "string" ? body.phone.trim() : ""
@@ -19,6 +31,22 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { success: false, error: "Mobile number or email and OTP code are required" },
         { status: 400 }
+      )
+    }
+    if (!/^\d{6}$/.test(otp)) {
+      return NextResponse.json(
+        { success: false, error: "OTP must be 6 digits" },
+        { status: 400 }
+      )
+    }
+
+    const rateLimitKey = `${normalizeOtpRateLimitIdentifier({ email, phone, phoneCountryCode })}:mobile-rider-reg-verify-otp`
+    const rateCheck = await checkOtpRateLimit(rateLimitKey)
+    if (!rateCheck.allowed) {
+      const minutesLeft = Math.ceil(rateCheck.blockTimeLeftMs / 60000)
+      return NextResponse.json(
+        { success: false, error: `Too many failed attempts. Try again in ${minutesLeft} minute(s).` },
+        { status: 429 }
       )
     }
 
@@ -37,9 +65,8 @@ export async function POST(request: Request) {
         },
       })
     } else if (phone) {
-      const phoneVariants = getEquivalentPhoneVariants(phone, phoneCountryCode)
       user = await prisma.user.findFirst({
-        where: { phone: { in: phoneVariants }, role: UserRole.RIDER },
+        where: { role: UserRole.RIDER, OR: buildPhoneLookupOrFilters(phone, phoneCountryCode) as any },
         select: {
           id: true,
           email: true,
@@ -53,6 +80,7 @@ export async function POST(request: Request) {
     }
 
     if (!user) {
+      await recordOtpFailure(rateLimitKey)
       return NextResponse.json(
         { success: false, error: "Rider account not found." },
         { status: 404 }
@@ -78,6 +106,7 @@ export async function POST(request: Request) {
       !user.emailVerificationExpires ||
       user.emailVerificationExpires < now
     ) {
+      await recordOtpFailure(rateLimitKey)
       return NextResponse.json(
         { success: false, error: "Invalid or expired OTP code." },
         { status: 400 }
@@ -93,6 +122,8 @@ export async function POST(request: Request) {
         emailVerificationExpires: null,
       },
     })
+
+    await resetOtpRateLimit(rateLimitKey)
 
     return NextResponse.json({
       success: true,

@@ -20,15 +20,17 @@ export async function verifyTurnstileToken(
 ): Promise<TurnstileVerifyResult> {
   const secretKey = process.env.TURNSTILE_SECRET_KEY?.trim()
 
-  // Graceful fallback for local development or before environment keys are configured
+  // In development without key, allow fallback for local testing; in production FAIL CLOSED
   if (!secretKey) {
-    if (process.env.NODE_ENV === "development") {
-      console.warn("⚠️ [Turnstile] TURNSTILE_SECRET_KEY is not set. Bypassing check in development.")
+    if (process.env.NODE_ENV !== "production") {
+      console.warn("⚠️ [Turnstile] TURNSTILE_SECRET_KEY is not set. Bypassing check in non-production.")
       return { success: true }
     }
-    // In production without key, allow fallback or fail-open with alert
-    console.warn("⚠️ [Turnstile] TURNSTILE_SECRET_KEY missing in production environment.")
-    return { success: true }
+    console.error("🚨 [Turnstile] TURNSTILE_SECRET_KEY missing in production! Rejecting request (fail-closed).")
+    return {
+      success: false,
+      error: "Security verification is temporarily unavailable. Please try again later.",
+    }
   }
 
   if (!token || typeof token !== "string" || token.trim() === "") {

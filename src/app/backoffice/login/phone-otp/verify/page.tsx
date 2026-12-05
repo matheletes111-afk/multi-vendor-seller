@@ -9,6 +9,7 @@ import { Button } from "@/ui/button"
 import { Input } from "@/ui/input"
 import { Label } from "@/ui/label"
 import { AlertCircle, Smartphone, ArrowRight, RefreshCw, CheckCircle2, ArrowLeft } from "lucide-react"
+import { TurnstileWidget } from "@/components/auth/turnstile-widget"
 
 function BackofficePhoneOtpVerifyForm() {
   const router = useRouter()
@@ -21,6 +22,8 @@ function BackofficePhoneOtpVerifyForm() {
   const [resending, setResending] = useState(false)
   const [resendSuccess, setResendSuccess] = useState(false)
   const [csrfToken, setCsrfToken] = useState<string | null>(null)
+  const [turnstileToken, setTurnstileToken] = useState("")
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0)
 
   useEffect(() => {
     getCsrfToken().then(setCsrfToken)
@@ -87,8 +90,11 @@ function BackofficePhoneOtpVerifyForm() {
     try {
       const res = await fetch("/api/backoffice/auth/phone-otp/send-otp", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone }),
+        headers: {
+          "Content-Type": "application/json",
+          ...(turnstileToken ? { "x-turnstile-token": turnstileToken } : {}),
+        },
+        body: JSON.stringify({ phone, turnstileToken }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.error || "Failed to resend SMS code.")
@@ -97,6 +103,8 @@ function BackofficePhoneOtpVerifyForm() {
     } catch (err: any) {
       setError(err.message || "Failed to resend SMS code.")
     } finally {
+      setTurnstileToken("")
+      setTurnstileResetKey((k) => k + 1)
       setResending(false)
     }
   }
@@ -194,22 +202,25 @@ function BackofficePhoneOtpVerifyForm() {
             </Button>
           </form>
 
-          <div className="flex items-center justify-between pt-2 border-t border-slate-800/80 text-xs">
-            <button
-              type="button"
-              onClick={handleResend}
-              disabled={resending || loading}
-              className="font-bold text-blue-400 hover:text-blue-300 transition-colors disabled:opacity-50"
-            >
-              {resending ? "Sending..." : "Resend SMS"}
-            </button>
-            <Link
-              href="/backoffice/login/phone-otp"
-              className="text-slate-400 hover:text-white transition-colors inline-flex items-center gap-1 font-medium"
-            >
-              <ArrowLeft className="h-3 w-3" />
-              Change number
-            </Link>
+          <div className="space-y-3 pt-2 border-t border-slate-800/80 text-xs">
+            <TurnstileWidget onVerify={setTurnstileToken} resetKey={turnstileResetKey} />
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={handleResend}
+                disabled={resending || loading}
+                className="font-bold text-blue-400 hover:text-blue-300 transition-colors disabled:opacity-50"
+              >
+                {resending ? "Sending..." : "Resend SMS"}
+              </button>
+              <Link
+                href="/backoffice/login/phone-otp"
+                className="text-slate-400 hover:text-white transition-colors inline-flex items-center gap-1 font-medium"
+              >
+                <ArrowLeft className="h-3 w-3" />
+                Change number
+              </Link>
+            </div>
           </div>
         </div>
       </div>

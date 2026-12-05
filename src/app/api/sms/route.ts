@@ -1,38 +1,12 @@
 import crypto from "crypto"
 import { NextResponse } from "next/server"
+import { isAllowedSmsDestination, normalizePhoneNumber } from "@/lib/twilio-sms"
 
 /**
  * Normalizes phone numbers to standard E.164 format (+[country_code][number]).
  */
 function formatToE164(phone: string, defaultCountryCode: string = "+232"): string {
-  const cleaned = phone.replace(/[\s\-().,/_]/g, "").trim()
-  if (!cleaned) return ""
-
-  if (cleaned.startsWith("+")) {
-    const digits = cleaned.replace(/\D/g, "")
-    return digits ? `+${digits}` : ""
-  }
-
-  const digits = cleaned.replace(/\D/g, "")
-  if (!digits) return ""
-
-  const commonCodes = ["232", "91", "1", "44", "234", "233", "254", "256", "250", "971", "966"]
-  for (const cc of commonCodes) {
-    if (digits.startsWith(cc) && digits.length >= cc.length + 6) {
-      return `+${digits}`
-    }
-  }
-
-  const ccDigits = defaultCountryCode.replace(/\D/g, "") || "232"
-  if (digits.startsWith("0")) {
-    return `+${ccDigits}${digits.replace(/^0+/, "")}`
-  }
-
-  if (digits.length <= 9) {
-    return `+${ccDigits}${digits}`
-  }
-
-  return `+${digits}`
+  return normalizePhoneNumber(phone, defaultCountryCode)
 }
 
 function isValidE164(phone: string): boolean {
@@ -176,6 +150,17 @@ export async function POST(request: Request) {
         {
           success: false,
           error: `Invalid phone number format: '${numberStr}'. Please provide a valid phone number with country code (e.g. +919876543210).`,
+          received: numberStr,
+        },
+        { status: 400 }
+      )
+    }
+
+    if (!isAllowedSmsDestination(formattedNumber)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Outbound SMS is restricted to Sierra Leone (+232) and India (+91) numbers only.`,
           received: numberStr,
         },
         { status: 400 }

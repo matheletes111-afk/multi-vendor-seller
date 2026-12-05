@@ -1,3 +1,4 @@
+import { authorizeUserSmsDispatch } from "@/lib/phone-rate-limit"
 import { validateRequestSecurity } from "@/lib/security-guard"
 import { randomInt } from "crypto"
 import { NextResponse } from "next/server"
@@ -5,7 +6,7 @@ import { prisma } from "@/lib/prisma"
 import { UserRole } from "@prisma/client"
 import { sendRiderVerificationEmail } from "@/lib/email"
 import { getAppBaseUrl, sendEmailVerificationSms } from "@/lib/twilio-sms"
-import { getEquivalentPhoneVariants } from "@/lib/phone-validation"
+import { buildPhoneLookupOrFilters } from "@/lib/phone-otp-lookup"
 
 const OTP_EXPIRY_MS = 24 * 60 * 60 * 1000 // 24 hours
 const COOLDOWN_MS = 60 * 1000 // 60 seconds
@@ -48,9 +49,8 @@ export async function POST(request: Request) {
         },
       })
     } else if (phone) {
-      const phoneVariants = getEquivalentPhoneVariants(phone, phoneCountryCode)
       user = await prisma.user.findFirst({
-        where: { phone: { in: phoneVariants }, role: UserRole.RIDER },
+        where: { role: UserRole.RIDER, OR: buildPhoneLookupOrFilters(phone, phoneCountryCode) as any },
         select: {
           id: true,
           name: true,
@@ -86,6 +86,15 @@ export async function POST(request: Request) {
         { status: 429 }
       )
     }
+    const smsAuth = await authorizeUserSmsDispatch({
+      phone: user.phone,
+      phoneCountryCode: user.phoneCountryCode,
+      hasEmailFallback: Boolean(user.email),
+      phoneRequestedDirectly: Boolean(phone && !email),
+    })
+    if (smsAuth.blockingResponse) {
+      return smsAuth.blockingResponse as any
+    }
 
     const verifyEmailOtp = randomInt(100000, 999999).toString()
     const emailVerificationExpires = new Date(Date.now() + OTP_EXPIRY_MS)
@@ -104,7 +113,7 @@ export async function POST(request: Request) {
 
     try {
       const sendPromises: Promise<any>[] = []
-      if (user.phone) {
+      if (smsAuth.canSendSms && user.phone) {
         sendPromises.push(
           sendEmailVerificationSms({
             to: user.phone,
@@ -131,11 +140,14 @@ export async function POST(request: Request) {
       console.error("Failed to resend rider verification email/sms:", sendError)
     }
 
+    const sentSms = Boolean(smsAuth.canSendSms && user.phone)
     return NextResponse.json({
       success: true,
-      message: user.email
+      message: sentSms && user.email
         ? "A new 6-digit verification code has been sent to your mobile number and email."
-        : "A new 6-digit verification code has been sent to your mobile number via SMS.",
+        : sentSms
+          ? "A new 6-digit verification code has been sent to your mobile number via SMS."
+          : "A new 6-digit verification code has been sent to your email address.",
       email: user.email,
       phone: user.phone,
       resendCooldown: 60,

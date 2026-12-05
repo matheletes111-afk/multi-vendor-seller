@@ -2,17 +2,24 @@ import { NextResponse } from "next/server"
 import bcrypt from "bcryptjs"
 import { UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
+import { checkIpRateLimit } from "@/lib/ip-rate-limit"
 import { checkOtpRateLimit, recordOtpFailure, resetOtpRateLimit } from "@/lib/rate-limit"
-import { getCandidateCountryCodePhonePairs } from "@/lib/phone-otp-lookup"
+import { buildPhoneLookupOrFilters } from "@/lib/phone-otp-lookup"
 import { normalizePhoneNumber } from "@/lib/twilio-sms"
 
-/** POST /api/riderapp/auth/forgot-password/reset — Body: { email?, phone?, otp, newPassword } */
+/** POST /api/riderapp/auth/forgot-password/reset — Body: { email?, phone?, phoneCountryCode?, otp, newPassword } */
 export async function POST(request: Request) {
   try {
+    const ipCheck = await checkIpRateLimit(request, { action: "forgot_password_reset", maxRequests: 15, windowSeconds: 60 })
+    if (!ipCheck.allowed) {
+      return (ipCheck.response || NextResponse.json({ error: "Too many requests. Please wait." }, { status: 429 })) as any
+    }
+
     const body = await request.json().catch(() => ({}))
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : ""
     const phoneInput = typeof body.phone === "string" ? body.phone.trim() : ""
-    const normalizedPhone = phoneInput ? normalizePhoneNumber(phoneInput) : ""
+    const rawCountryCode = typeof body.phoneCountryCode === "string" ? body.phoneCountryCode.trim() : ""
+    const normalizedPhone = phoneInput ? normalizePhoneNumber(phoneInput, rawCountryCode || "+232") : ""
     const otp = typeof body.otp === "string" ? body.otp.trim() : ""
     const newPassword = typeof body.newPassword === "string" ? body.newPassword : ""
 
@@ -37,17 +44,8 @@ export async function POST(request: Request) {
     if (email) {
       whereOr.push({ email })
     }
-    if (normalizedPhone) {
-      const phoneDigits = normalizedPhone.replace(/^\+/, "")
-      const splitPairs = getCandidateCountryCodePhonePairs(normalizedPhone)
-      whereOr.push(
-        { phone: normalizedPhone },
-        { phone: phoneDigits },
-        ...splitPairs.map((pair) => ({
-          phoneCountryCode: pair.countryCode,
-          phone: pair.phone,
-        }))
-      )
+    if (phoneInput) {
+      whereOr.push(...buildPhoneLookupOrFilters(phoneInput, rawCountryCode))
     }
 
     const user = await prisma.user.findFirst({

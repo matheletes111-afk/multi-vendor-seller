@@ -2,19 +2,28 @@ import { NextResponse } from "next/server"
 import { UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
 import { createOtpLoginToken } from "@/lib/web-otp-login"
-import { getCandidateCountryCodePhonePairs } from "@/lib/phone-otp-lookup"
+import { buildPhoneLookupOrFilters } from "@/lib/phone-otp-lookup"
 import { isValidE164, normalizePhoneNumber } from "@/lib/twilio-sms"
+import { checkIpRateLimit } from "@/lib/ip-rate-limit"
 import { checkOtpRateLimit, recordOtpFailure, resetOtpRateLimit } from "@/lib/rate-limit"
 import { getFirstAllowedPath } from "@/lib/permissions"
-import { getEquivalentPhoneVariants } from "@/lib/phone-validation"
 
-/** POST /api/backoffice/auth/phone-otp/verify-otp — Body: { phone, otp } */
+/** POST /api/backoffice/auth/phone-otp/verify-otp — Body: { phone, phoneCountryCode?, otp } */
 export async function POST(request: Request) {
   try {
+    const ipCheck = await checkIpRateLimit(request, { action: "phone_otp_verify", maxRequests: 15, windowSeconds: 60 })
+    if (!ipCheck.allowed) {
+      return (ipCheck.response || NextResponse.json({ error: "Too many attempts. Please wait." }, { status: 429 })) as any
+    }
+
     const body = await request.json().catch(() => ({}))
     const phoneInput = typeof body.phone === "string" ? body.phone : ""
+    const countryCodeInput =
+      typeof body.phoneCountryCode === "string" && body.phoneCountryCode.trim()
+        ? body.phoneCountryCode.trim()
+        : "+232"
     const otp = typeof body.otp === "string" ? body.otp.trim() : ""
-    const normalizedPhone = normalizePhoneNumber(phoneInput)
+    const normalizedPhone = normalizePhoneNumber(phoneInput, countryCodeInput)
 
     if (!isValidE164(normalizedPhone) || !otp) {
       return NextResponse.json(
@@ -33,10 +42,6 @@ export async function POST(request: Request) {
       )
     }
 
-    const phoneDigits = normalizedPhone.replace(/^\+/, "")
-    const splitPairs = getCandidateCountryCodePhonePairs(normalizedPhone)
-    const variants = getEquivalentPhoneVariants(normalizedPhone)
-
     const user = await prisma.user.findFirst({
       where: {
         OR: [
@@ -45,16 +50,7 @@ export async function POST(request: Request) {
         ],
         AND: [
           {
-            OR: [
-              { phone: { in: variants } },
-              { phone: phoneInput },
-              { phone: normalizedPhone },
-              { phone: phoneDigits },
-              ...splitPairs.map((pair) => ({
-                phoneCountryCode: pair.countryCode,
-                phone: pair.phone,
-              })),
-            ],
+            OR: buildPhoneLookupOrFilters(phoneInput, countryCodeInput),
           },
         ],
       },

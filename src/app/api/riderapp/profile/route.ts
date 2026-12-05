@@ -2,7 +2,7 @@ import { NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { UserRole } from "@prisma/client"
-import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
+import { validateRegistrationPhoneAndCountryCode } from "@/lib/phone-validation"
 
 // GET /api/riderapp/profile — Fetch current logged-in rider profile
 export async function GET() {
@@ -88,7 +88,7 @@ export async function PATCH(request: Request) {
     if (name !== undefined) userUpdates.name = String(name).trim()
     if (phone !== undefined || phoneCountryCode !== undefined) {
       if (phone && phoneCountryCode) {
-        const pVal = validatePhoneAndCountryCode(String(phone), String(phoneCountryCode))
+        const pVal = validateRegistrationPhoneAndCountryCode(String(phone), String(phoneCountryCode))
         if (!pVal.isValid) {
           return NextResponse.json({ error: pVal.error || "Invalid phone number or country code" }, { status: 400 })
         }

@@ -73,6 +73,7 @@ frontend:
         - echo "TURNSTILE_SECRET_KEY=$TURNSTILE_SECRET_KEY" >> .env
         - echo "ADMIN_SECRET_KEY=$ADMIN_SECRET_KEY" >> .env
         - echo "MOBILE_APP_SECRET=$MOBILE_APP_SECRET" >> .env
+        - echo "ENFORCE_MOBILE_APP_SECRET=$ENFORCE_MOBILE_APP_SECRET" >> .env
         - npx prisma generate
     build:
       commands:

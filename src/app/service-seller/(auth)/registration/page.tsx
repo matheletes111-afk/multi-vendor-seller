@@ -12,7 +12,7 @@ import { Label } from "@/ui/label"
 import { Alert, AlertDescription } from "@/ui/alert"
 import { AlertCircle, Eye, EyeOff } from "lucide-react"
 
-import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
+import { validateRegistrationPhoneAndCountryCode } from "@/lib/phone-validation"
 import { validatePassword } from "@/lib/password-validation"
 import { CountryCodeSelect } from "@/ui/country-code-select"
 
@@ -38,7 +38,7 @@ export default function ServiceSellerRegistrationPage() {
       setError("Country code and phone are required")
       return
     }
-    const phoneValidation = validatePhoneAndCountryCode(phone, phoneCountryCode)
+    const phoneValidation = validateRegistrationPhoneAndCountryCode(phone, phoneCountryCode)
     if (!phoneValidation.isValid) {
       setError(phoneValidation.error || "Invalid phone number or country code")
       return

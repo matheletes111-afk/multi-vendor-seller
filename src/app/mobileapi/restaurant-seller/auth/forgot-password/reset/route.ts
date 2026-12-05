@@ -2,7 +2,9 @@ import { NextResponse } from "next/server"
 import bcrypt from "bcryptjs"
 import { UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
-import { getEquivalentPhoneVariants } from "@/lib/phone-validation"
+import { validateRequestSecurity } from "@/lib/security-guard"
+import { checkOtpRateLimit, recordOtpFailure, resetOtpRateLimit } from "@/lib/rate-limit"
+import { buildPhoneLookupOrFilters, normalizeOtpRateLimitIdentifier } from "@/lib/phone-otp-lookup"
 
 interface ResetRequest {
   email?: string
@@ -19,6 +21,16 @@ type ApiResponse =
 /** POST /mobileapi/restaurant-seller/auth/forgot-password/reset */
 export async function POST(request: Request): Promise<NextResponse<ApiResponse>> {
   try {
+    const sec = await validateRequestSecurity(request, {
+      action: "forgot_password_reset",
+      isMobile: true,
+      maxRequests: 15,
+      windowSeconds: 60,
+    })
+    if (!sec.allowed) {
+      return (sec.response || NextResponse.json({ success: false, error: "Too many requests. Please wait." }, { status: 429 })) as any
+    }
+
     const body = (await request.json().catch(() => ({}))) as Partial<ResetRequest> & { identifier?: string }
     const rawIdentifier = typeof body.identifier === "string" ? body.identifier.trim() : ""
     let email = typeof body.email === "string" ? body.email.toLowerCase().trim() : ""
@@ -40,6 +52,14 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
     if (!/^\d{6}$/.test(otp)) return NextResponse.json({ success: false, error: "OTP must be 6 digits" }, { status: 400 })
     if (newPassword.length < 6) return NextResponse.json({ success: false, error: "Password must be at least 6 characters long" }, { status: 400 })
 
+    const identifier = normalizeOtpRateLimitIdentifier({ email, phone, phoneCountryCode })
+    const rateLimitKey = `${identifier}:forgot-password-reset`
+    const rateCheck = await checkOtpRateLimit(rateLimitKey)
+    if (!rateCheck.allowed) {
+      const minutesLeft = Math.ceil(rateCheck.blockTimeLeftMs / 60000)
+      return NextResponse.json({ success: false, error: `Too many failed attempts. Try again in ${minutesLeft} minute(s).` }, { status: 429 })
+    }
+
     let user: any = null
     if (email) {
       user = await prisma.user.findFirst({
@@ -47,9 +67,8 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
         select: { id: true, isEmailVerified: true, verifyEmailOtp: true, emailVerificationExpires: true },
       })
     } else if (phone) {
-      const phoneVariants = getEquivalentPhoneVariants(phone, phoneCountryCode)
       user = await prisma.user.findFirst({
-        where: { phone: { in: phoneVariants }, role: UserRole.SELLER_RESTAURANT },
+        where: { role: UserRole.SELLER_RESTAURANT, OR: buildPhoneLookupOrFilters(phone, phoneCountryCode) as any },
         select: { id: true, isEmailVerified: true, verifyEmailOtp: true, emailVerificationExpires: true },
       })
     }
@@ -60,6 +79,7 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
       !user.emailVerificationExpires ||
       user.emailVerificationExpires < new Date()
     ) {
+      await recordOtpFailure(rateLimitKey)
       return NextResponse.json({ success: false, error: "Invalid credentials or OTP" }, { status: 400 })
     }
 
@@ -74,6 +94,8 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
         emailOtpSentAt: null,
       },
     })
+
+    await resetOtpRateLimit(rateLimitKey)
 
     return NextResponse.json(
       { success: true, message: "Password reset successful.", data: { loginUrl: "/restaurant-seller/login?reset=1" } },

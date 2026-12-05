@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma"
 import { PaymentPartnerType, UserRole } from "@prisma/client"
 import bcrypt from "bcryptjs"
 import { uploadPublicFile } from "@/lib/upload-public-file"
-import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
+import { validateAndCheckUniqueSettingsPhone } from "@/lib/phone-otp-lookup"
 import { validateAndFormatPaymentDetails } from "@/lib/payment-details-helper"
 import { validateOnboardingFile } from "@/lib/onboarding-file-validation"
 import {
@@ -441,12 +441,18 @@ export async function POST(request: Request) {
     }
     if (profileImageUrl) userUpdates.image = profileImageUrl
     if (phone?.trim() || phoneCountryCode?.trim()) {
-      const pVal = validatePhoneAndCountryCode(phone || "", phoneCountryCode || "")
-      if (!pVal.isValid) {
-        return NextResponse.json({ error: pVal.error || "Invalid phone number or country code" }, { status: 400 })
+      const phoneRes = await validateAndCheckUniqueSettingsPhone({
+        phoneInput: phone,
+        countryCodeInput: phoneCountryCode,
+        currentPhone: user.phone,
+        currentCountryCode: user.phoneCountryCode,
+        excludeUserId: userId,
+      })
+      if (!phoneRes.ok) {
+        return NextResponse.json({ error: phoneRes.error }, { status: phoneRes.status })
       }
-      userUpdates.phone = pVal.cleanedPhone
-      userUpdates.phoneCountryCode = pVal.cleanedCountryCode
+      userUpdates.phone = phoneRes.phone
+      userUpdates.phoneCountryCode = phoneRes.phoneCountryCode
     }
     if (newPassword && newPassword.trim().length >= 6) {
       userUpdates.password = await bcrypt.hash(newPassword.trim(), 10)

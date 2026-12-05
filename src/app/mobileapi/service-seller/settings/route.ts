@@ -7,6 +7,7 @@ import path from "path"
 import bcrypt from "bcryptjs"
 import { validatePassword } from "@/lib/password-validation"
 import { sanitizeInput } from "@/lib/html-sanitization"
+import { validateAndCheckUniqueSettingsPhone } from "@/lib/phone-otp-lookup"
 import { generateSlug } from "@/lib/utils"
 import { validateAndFormatPaymentDetails } from "@/lib/payment-details-helper"
 import {
@@ -117,7 +118,13 @@ export async function PUT(request: NextRequest) {
   const userId = authStatus.userId
   const seller = await prisma.seller.findUnique({
     where: { userId },
-    include: { store: true, businessInfo: true, kyc: true, bankDetails: true }
+    include: {
+      store: true,
+      businessInfo: true,
+      kyc: true,
+      bankDetails: true,
+      user: { select: { email: true, phone: true, phoneCountryCode: true } },
+    },
   })
 
   if (!seller) return NextResponse.json({ success: false, error: "Seller not found" }, { status: 404 })
@@ -207,8 +214,20 @@ export async function PUT(request: NextRequest) {
           userData.email = null
         }
       }
-      if (phone !== null) userData.phone = phone.trim() || null
-      if (phoneCountryCode !== null) userData.phoneCountryCode = phoneCountryCode.trim() || null
+      if (phone?.trim() || phoneCountryCode?.trim()) {
+        const phoneRes = await validateAndCheckUniqueSettingsPhone({
+          phoneInput: phone,
+          countryCodeInput: phoneCountryCode,
+          currentPhone: seller.user?.phone,
+          currentCountryCode: seller.user?.phoneCountryCode,
+          excludeUserId: userId,
+        })
+        if (!phoneRes.ok) {
+          return NextResponse.json({ success: false, error: phoneRes.error }, { status: phoneRes.status })
+        }
+        userData.phone = phoneRes.phone
+        userData.phoneCountryCode = phoneRes.phoneCountryCode
+      }
       
       if (password) {
         const passwordValidation = validatePassword(password.trim())
@@ -680,14 +699,35 @@ export async function PUT(request: NextRequest) {
         }
       }
       if (user.image !== undefined) userData.image = user.image
-      if (user.phone !== undefined) {
-        userData.phone = user.phone || null
-        if (userData.phone) {
-          const existing = await prisma.user.findFirst({ where: { phone: userData.phone as string, NOT: { id: userId } } })
-          if (existing) return NextResponse.json({ success: false, error: "Phone number already in use" }, { status: 400 })
+      const hasJsonPhoneInput = typeof user.phone === "string" && user.phone.trim().length > 0
+      const hasJsonCcInput = typeof user.phoneCountryCode === "string" && user.phoneCountryCode.trim().length > 0
+      if (hasJsonPhoneInput || hasJsonCcInput) {
+        const phoneRes = await validateAndCheckUniqueSettingsPhone({
+          phoneInput: typeof user.phone === "string" ? user.phone : undefined,
+          countryCodeInput: typeof user.phoneCountryCode === "string" ? user.phoneCountryCode : undefined,
+          currentPhone: seller.user?.phone,
+          currentCountryCode: seller.user?.phoneCountryCode,
+          excludeUserId: userId,
+        })
+        if (!phoneRes.ok) {
+          return NextResponse.json({ success: false, error: phoneRes.error }, { status: phoneRes.status })
+        }
+        userData.phone = phoneRes.phone
+        userData.phoneCountryCode = phoneRes.phoneCountryCode
+      } else if (user.phone !== undefined) {
+        userData.phone = null
+        if (user.phoneCountryCode !== undefined) {
+          userData.phoneCountryCode = null
         }
       }
-      if (user.phoneCountryCode !== undefined) userData.phoneCountryCode = user.phoneCountryCode || null
+      const finalEmail = userData.email !== undefined ? userData.email : (seller.user?.email ?? null)
+      const finalPhone = userData.phone !== undefined ? userData.phone : (seller.user?.phone ?? null)
+      if (!finalEmail && !finalPhone) {
+        return NextResponse.json(
+          { success: false, error: "You must keep either an email address or a phone number on your account." },
+          { status: 400 }
+        )
+      }
       if (user.password !== undefined && user.password !== null) {
         const passwordValidation = validatePassword(user.password.trim())
         if (!passwordValidation.isValid) {

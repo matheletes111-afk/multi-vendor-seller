@@ -8,6 +8,7 @@ import { Button } from "@/ui/button"
 import { Input } from "@/ui/input"
 import { Label } from "@/ui/label"
 import { CountryCodeSelect } from "@/ui/country-code-select"
+import { formatInputPhoneToE164 } from "@/lib/phone-validation"
 import { AlertCircle, KeyRound, ArrowRight, RefreshCw, ArrowLeft, Mail, Phone } from "lucide-react"
 import { TurnstileWidget } from "@/components/auth/turnstile-widget"
 
@@ -39,18 +40,7 @@ function BackofficeForgotPasswordForm() {
         setError("Please enter your registered phone number.")
         return
       }
-      if (!rawPhone.startsWith("+")) {
-        const digits = rawPhone.replace(/\D/g, "")
-        const noLeadingZero = digits.replace(/^0+/, "")
-        const ccDigits = countryCode.replace(/\D/g, "")
-        if (noLeadingZero.startsWith(ccDigits)) {
-          identifier = `+${noLeadingZero}`
-        } else {
-          identifier = `${countryCode}${noLeadingZero}`
-        }
-      } else {
-        identifier = rawPhone
-      }
+      identifier = formatInputPhoneToE164(rawPhone, countryCode)
     }
 
     setLoading(true)
@@ -61,7 +51,11 @@ function BackofficeForgotPasswordForm() {
           "Content-Type": "application/json",
           ...(turnstileToken ? { "x-turnstile-token": turnstileToken } : {}),
         },
-        body: JSON.stringify({ identifier, turnstileToken }),
+        body: JSON.stringify({
+          identifier,
+          ...(method === "phone" ? { phoneCountryCode: countryCode } : {}),
+          turnstileToken,
+        }),
       })
       const data = await res.json().catch(() => ({}))
 

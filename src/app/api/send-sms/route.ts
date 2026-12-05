@@ -1,43 +1,12 @@
 import crypto from "crypto"
 import { NextResponse } from "next/server"
+import { isAllowedSmsDestination, normalizePhoneNumber } from "@/lib/twilio-sms"
 
 /**
  * Normalizes phone numbers to standard E.164 format (+[country_code][number]).
- * Handles numbers with or without '+' and with optional default country code.
  */
 function formatToE164(phone: string, defaultCountryCode: string = "+232"): string {
-  const cleaned = phone.replace(/[\s\-().,/_]/g, "").trim()
-  if (!cleaned) return ""
-
-  // If already starts with '+'
-  if (cleaned.startsWith("+")) {
-    const digits = cleaned.replace(/\D/g, "")
-    return digits ? `+${digits}` : ""
-  }
-
-  const digits = cleaned.replace(/\D/g, "")
-  if (!digits) return ""
-
-  // Common country codes that users type without '+'
-  const commonCodes = ["232", "91", "1", "44", "234", "233", "254", "256", "250", "971", "966"]
-  for (const cc of commonCodes) {
-    if (digits.startsWith(cc) && digits.length >= cc.length + 6) {
-      return `+${digits}`
-    }
-  }
-
-  // If number starts with 0 (national trunk prefix), strip 0 and prepend default country code
-  const ccDigits = defaultCountryCode.replace(/\D/g, "") || "232"
-  if (digits.startsWith("0")) {
-    return `+${ccDigits}${digits.replace(/^0+/, "")}`
-  }
-
-  // If short local number (7 to 9 digits)
-  if (digits.length <= 9) {
-    return `+${ccDigits}${digits}`
-  }
-
-  return `+${digits}`
+  return normalizePhoneNumber(phone, defaultCountryCode)
 }
 
 /**
@@ -194,6 +163,17 @@ export async function POST(request: Request) {
         {
           success: false,
           error: `Invalid phone number format: '${numberStr}'. Please provide a valid phone number with country code (e.g. +919876543210, +23288994462, or +14155552671).`,
+          received: numberStr,
+        },
+        { status: 400 }
+      )
+    }
+
+    if (!isAllowedSmsDestination(formattedNumber)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Outbound SMS is restricted to Sierra Leone (+232) and India (+91) numbers only.`,
           received: numberStr,
         },
         { status: 400 }

@@ -8,6 +8,7 @@ import { Button } from "@/ui/button"
 import { Input } from "@/ui/input"
 import { Label } from "@/ui/label"
 import { CountryCodeSelect } from "@/ui/country-code-select"
+import { formatInputPhoneToE164 } from "@/lib/phone-validation"
 import { AlertCircle, Smartphone, ArrowRight, RefreshCw, ArrowLeft } from "lucide-react"
 import { TurnstileWidget } from "@/components/auth/turnstile-widget"
 
@@ -31,17 +32,7 @@ function BackofficePhoneOtpRequestForm() {
       return
     }
 
-    let fullPhoneNumber = rawPhone
-    if (!rawPhone.startsWith("+")) {
-      const digits = rawPhone.replace(/\D/g, "")
-      const noLeadingZero = digits.replace(/^0+/, "")
-      const ccDigits = countryCode.replace(/\D/g, "")
-      if (noLeadingZero.startsWith(ccDigits)) {
-        fullPhoneNumber = `+${noLeadingZero}`
-      } else {
-        fullPhoneNumber = `${countryCode}${noLeadingZero}`
-      }
-    }
+    const fullPhoneNumber = formatInputPhoneToE164(rawPhone, countryCode)
 
     setLoading(true)
     try {
@@ -51,7 +42,7 @@ function BackofficePhoneOtpRequestForm() {
           "Content-Type": "application/json",
           ...(turnstileToken ? { "x-turnstile-token": turnstileToken } : {}),
         },
-        body: JSON.stringify({ phone: fullPhoneNumber, turnstileToken }),
+        body: JSON.stringify({ phone: fullPhoneNumber, phoneCountryCode: countryCode, turnstileToken }),
       })
       const data = await res.json().catch(() => ({}))
 

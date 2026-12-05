@@ -5,7 +5,7 @@ import { PaymentPartnerType, UserRole } from "@prisma/client"
 import bcrypt from "bcryptjs"
 import path from "path"
 import { uploadPublicFile } from "@/lib/upload-public-file"
-import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
+import { validateRegistrationPhoneAndCountryCode } from "@/lib/phone-validation"
 import { validateOnboardingFile } from "@/lib/onboarding-file-validation"
 import { validateAndFormatPaymentDetails } from "@/lib/payment-details-helper"
 import {
@@ -342,7 +342,7 @@ export async function POST(request: Request) {
     if (name?.trim()) userUpdates.name = name.trim()
     if (profileImageUrl) userUpdates.image = profileImageUrl
     if (phone?.trim() || phoneCountryCode?.trim()) {
-      const pVal = validatePhoneAndCountryCode(phone || "", phoneCountryCode || "")
+      const pVal = validateRegistrationPhoneAndCountryCode(phone || "", phoneCountryCode || "")
       if (!pVal.isValid) {
         return NextResponse.json({ error: pVal.error || "Invalid phone number or country code" }, { status: 400 })
       }

@@ -1,23 +1,12 @@
-import { auth } from "@/lib/auth"
 import { NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { normalizePhoneNumber } from "@/lib/twilio-sms"
 import { getEquivalentPhoneVariants } from "@/lib/phone-validation"
-
-const TWILIO_ERROR_DESCRIPTIONS: Record<string, string> = {
-  "30001": "Queue overflow: Twilio queue limit exceeded.",
-  "30002": "Account suspended: Twilio account suspended.",
-  "30003": "Handset unreachable: Mobile device is powered off, out of coverage, or unable to receive SMS.",
-  "30004": "Blocked by recipient: Number is blocked on recipient device or blacklist.",
-  "30005": "Unknown destination handset: Destination number is inactive, invalid, or disconnected.",
-  "30006": "Landline or unreachable carrier: Number is landline or mobile carrier does not accept SMS.",
-  "30007": "Carrier Violation: Carrier spam filter blocked the message (often due to raw URLs, marketing words, or unverified sender ID).",
-  "30008": "Unknown carrier failure: Upstream telecom partner reported delivery failure.",
-  "30009": "Missing segment: Concatenated multi-part SMS failed to reassemble.",
-  "30010": "Price exceeds max price: Twilio blocked due to route pricing.",
-  "30023": "Daily cap reached: Twilio daily messaging limit exceeded.",
-  "30453": "Twilio SMS Pumping Protection: Flagged by Twilio fraud/anti-pumping detection due to repeated requests. Bypassed with RiskCheck=disable.",
-}
+import {
+  getTwilioCredentials,
+  getTwilioErrorExplanation,
+  requireAdminApiSession,
+} from "@/lib/twilio-diagnostics"
 
 /**
  * Normalizes user input into E.164 and local digits
@@ -37,14 +26,8 @@ function resolvePhoneFormats(input: string, countryCode: string = "+232") {
 export async function GET(request: Request) {
   try {
     // 0. Security Guard: Require SuperAdmin or Admin session
-    const session = await auth();
-    const role = (session?.user as any)?.role as string | undefined
-    if (!session || (role !== "ADMIN" && role !== "SUPER_ADMIN")) {
-      return NextResponse.json(
-        { success: false, error: "Unauthorized access: Administrator session required." },
-        { status: 401 }
-      );
-    }
+    const unauthorized = await requireAdminApiSession()
+    if (unauthorized) return unauthorized
 
     const { searchParams } = new URL(request.url)
     const rawPhone =
@@ -56,22 +39,15 @@ export async function GET(request: Request) {
 
     const countryCode = searchParams.get("countryCode") || searchParams.get("cc") || "+232"
 
-    const accountSid =
-      process.env.ACC_SID_TWILIO?.trim() ||
-      process.env.TWILIO_ACCOUNT_SID?.trim() ||
-      ""
-    const authToken =
-      process.env.AUTH_TOKEN_TWILIO?.trim() ||
-      process.env.TWILIO_AUTH_TOKEN?.trim() ||
-      ""
+    const { accountSid, authToken, basicAuth } = getTwilioCredentials()
 
     if (!rawPhone.trim()) {
       // If no phone parameter provided, fetch the 10 most recent SMS sent across all numbers from Twilio
       if (accountSid && authToken) {
-        const basicAuth = Buffer.from(`${accountSid}:${authToken}`).toString("base64")
         const twilioUrl = `https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json?PageSize=10`
         const twilioRes = await fetch(twilioUrl, {
           headers: { Authorization: `Basic ${basicAuth}` },
+          cache: "no-store",
         })
         const twilioData = await twilioRes.json().catch(() => null)
         const recentMessages = (twilioData?.messages || []).map((m: any) => ({
@@ -88,6 +64,9 @@ export async function GET(request: Request) {
         return NextResponse.json({
           message: "SMS Status Diagnostic API. Provide ?phone=... to inspect a specific number.",
           usage: "GET /api/sms-status?phone=+23273322550 or /api/sms-status?phone=073322550",
+          auditUsage: "GET /api/sms-status/audit?from=2026-11-30",
+          logsUsage: "GET /api/sms-status/logs?limit=100",
+          balanceUsage: "GET /api/sms-status/balance",
           recentOutboundSms: recentMessages,
         })
       }
@@ -95,6 +74,9 @@ export async function GET(request: Request) {
       return NextResponse.json({
         message: "SMS Status Diagnostic API. Provide ?phone=... to inspect a specific number.",
         usage: "GET /api/sms-status?phone=+23273322550",
+        auditUsage: "GET /api/sms-status/audit?from=2026-11-30",
+        logsUsage: "GET /api/sms-status/logs?limit=100",
+        balanceUsage: "GET /api/sms-status/balance",
       })
     }
 
@@ -173,7 +155,6 @@ export async function GET(request: Request) {
 
     if (accountSid && authToken) {
       twilioResult.configured = true
-      const basicAuth = Buffer.from(`${accountSid}:${authToken}`).toString("base64")
 
       // Fetch messages for normalized number (+232...)
       const twilioUrl = `https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json?To=${encodeURIComponent(
@@ -182,6 +163,7 @@ export async function GET(request: Request) {
 
       const twilioRes = await fetch(twilioUrl, {
         headers: { Authorization: `Basic ${basicAuth}` },
+        cache: "no-store",
       })
 
       const twilioData = await twilioRes.json().catch(() => null)
@@ -190,16 +172,7 @@ export async function GET(request: Request) {
         twilioResult.totalFound = twilioData.messages.length
         twilioResult.latestStatus = twilioData.messages[0]?.status ?? "none"
         twilioResult.messages = twilioData.messages.map((m: any) => {
-          const errCodeStr = m.error_code ? String(m.error_code) : null
-          const explanation = errCodeStr
-            ? TWILIO_ERROR_DESCRIPTIONS[errCodeStr] || `Twilio carrier error ${errCodeStr}`
-            : m.status === "delivered"
-            ? "Delivered successfully to handset."
-            : m.status === "sent"
-            ? "Dispatched by Twilio and acknowledged by mobile carrier."
-            : m.status === "queued" || m.status === "sending"
-            ? "In transit or queued for dispatch."
-            : `Status: ${m.status}`
+          const explanation = getTwilioErrorExplanation(m.status, m.error_code)
 
           return {
             sid: m.sid,

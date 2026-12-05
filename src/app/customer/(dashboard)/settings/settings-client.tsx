@@ -11,7 +11,7 @@ import { Label } from "@/ui/label"
 import { PageLoader } from "@/components/ui/page-loader"
 import { ProfilePictureInput } from "@/components/profile-picture-input"
 import { validatePassword } from "@/lib/password-validation"
-import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
+import { validateRegistrationPhoneAndCountryCode } from "@/lib/phone-validation"
 import { LegalPolicyTabContent } from "@/components/legal/legal-policy-tab-content"
 import { DeleteAccountTabContent } from "@/components/account/delete-account-tab-content"
 import { CountryCodeSelect } from "@/ui/country-code-select"
@@ -79,7 +79,7 @@ export function CustomerSettingsClient() {
     const fd = new FormData(form)
     const phone = ((fd.get("phone") as string | null) ?? "").trim()
     const phoneCountryCode = ((fd.get("phoneCountryCode") as string | null) ?? "").trim()
-    const phoneValidation = validatePhoneAndCountryCode(phone, phoneCountryCode)
+    const phoneValidation = validateRegistrationPhoneAndCountryCode(phone, phoneCountryCode)
     if (!phoneValidation.isValid) {
       setError(phoneValidation.error || "Please enter a valid phone number and country code.")
       return

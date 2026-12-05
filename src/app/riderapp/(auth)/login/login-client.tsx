@@ -22,6 +22,7 @@ import { Input } from "@/ui/input"
 import { Button } from "@/ui/button"
 import { Label } from "@/ui/label"
 import { CountryCodeSelect } from "@/ui/country-code-select"
+import { formatInputPhoneToE164 } from "@/lib/phone-validation"
 import { cn } from "@/lib/utils"
 import { getSafeRedirectUrl } from "@/lib/safe-redirect"
 import { LoginOtpSection } from "@/components/auth/login-otp-section"
@@ -30,15 +31,17 @@ import { TurnstileWidget } from "@/components/auth/turnstile-widget"
 type LoginMethod = "password" | "sms" | "email"
 
 function formatE164Phone(rawPhone: string, countryCode: string): string {
-  const cleaned = rawPhone.trim()
-  if (!cleaned) return ""
-  if (cleaned.startsWith("+")) return cleaned.replace(/[\s\-()]/g, "")
-  const digits = cleaned.replace(/\D/g, "").replace(/^0+/, "")
-  const ccDigits = countryCode.replace(/\D/g, "")
-  if (digits.startsWith(ccDigits) && digits.length >= ccDigits.length + 6) {
-    return `+${digits}`
-  }
-  return `${countryCode}${digits}`
+  return formatInputPhoneToE164(rawPhone, countryCode)
+}
+
+function resolveEffectivePhoneAndCode(rawPhone: string, fallbackCountryCode: string) {
+  const formatted = formatE164Phone(rawPhone, fallbackCountryCode)
+  const countryCode = formatted.startsWith("+91")
+    ? "+91"
+    : formatted.startsWith("+232")
+      ? "+232"
+      : fallbackCountryCode
+  return { formatted: formatted || rawPhone, countryCode }
 }
 
 function looksLikeLocalPhone(value: string): boolean {
@@ -170,13 +173,14 @@ export function RiderLoginClient() {
     setResendSuccess(null)
     setError(null)
     try {
+      const resolved = phoneTarget ? resolveEffectivePhoneAndCode(phoneTarget, passwordCountryCode) : null
       const res = await fetch("/api/riderapp/auth/resend-otp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           email: emailTarget,
-          phone: phoneTarget,
-          phoneCountryCode: phoneTarget ? passwordCountryCode : undefined,
+          phone: resolved?.formatted,
+          phoneCountryCode: resolved?.countryCode,
         }),
       })
       const data = await res.json().catch(() => ({}))
@@ -200,13 +204,14 @@ export function RiderLoginClient() {
     try {
       const trimmed = identifier.trim()
       const isEmail = trimmed.includes("@")
+      const resolved = !isEmail ? resolveEffectivePhoneAndCode(trimmed, passwordCountryCode) : null
       const res = await fetch("/api/riderapp/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           email: isEmail ? trimmed.toLowerCase() : undefined,
-          phone: !isEmail ? trimmed : undefined,
-          phoneCountryCode: !isEmail ? passwordCountryCode : undefined,
+          phone: resolved?.formatted,
+          phoneCountryCode: resolved?.countryCode,
           password,
           callbackUrl,
           csrfToken: csrfToken ?? undefined,
@@ -276,7 +281,7 @@ export function RiderLoginClient() {
         },
         body: JSON.stringify(
           isSms
-            ? { phone: targetValue, turnstileToken }
+            ? { phone: targetValue, phoneCountryCode: smsCountryCode, turnstileToken }
             : { email: targetValue, turnstileToken }
         ),
       })

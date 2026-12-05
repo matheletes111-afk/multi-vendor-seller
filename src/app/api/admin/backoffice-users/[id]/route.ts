@@ -5,7 +5,7 @@ import { isSuperAdmin } from "@/lib/rbac"
 import bcrypt from "bcryptjs"
 import { generateSecurePassword } from "@/lib/password-utils"
 import { sendBackofficeStaffCredentialsEmail } from "@/lib/email"
-import { validatePhoneAndCountryCode } from "@/lib/phone-validation"
+import { validateAndCheckUniqueSettingsPhone } from "@/lib/phone-otp-lookup"
 
 export const dynamic = "force-dynamic"
 
@@ -48,21 +48,40 @@ export async function PATCH(
     if (name && name.trim()) updateData.name = name.trim()
     if (phone !== undefined) {
       if (phone && typeof phone === "string" && phone.trim()) {
-        const effectiveCode = typeof phoneCountryCode === "string" && phoneCountryCode.trim()
-          ? phoneCountryCode.trim()
-          : user.phoneCountryCode || "+232"
-        const val = validatePhoneAndCountryCode(phone.trim(), effectiveCode)
-        if (!val.isValid) {
-          return NextResponse.json({ error: val.error || "Invalid mobile number or country code" }, { status: 400 })
+        const phoneRes = await validateAndCheckUniqueSettingsPhone({
+          phoneInput: phone,
+          countryCodeInput: typeof phoneCountryCode === "string" ? phoneCountryCode : undefined,
+          currentPhone: user.phone,
+          currentCountryCode: user.phoneCountryCode,
+          excludeUserId: id,
+        })
+        if (!phoneRes.ok) {
+          return NextResponse.json({ error: phoneRes.error }, { status: phoneRes.status })
         }
-        updateData.phone = val.cleanedPhone || phone.trim()
-        updateData.phoneCountryCode = val.cleanedCountryCode || effectiveCode
+        updateData.phone = phoneRes.phone
+        updateData.phoneCountryCode = phoneRes.phoneCountryCode
       } else {
         updateData.phone = null
         updateData.phoneCountryCode = null
       }
     } else if (phoneCountryCode !== undefined) {
-      updateData.phoneCountryCode = phoneCountryCode ? phoneCountryCode.trim() : null
+      const trimmedCc = typeof phoneCountryCode === "string" ? phoneCountryCode.trim() : ""
+      if (trimmedCc && user.phone) {
+        const phoneRes = await validateAndCheckUniqueSettingsPhone({
+          phoneInput: undefined,
+          countryCodeInput: trimmedCc,
+          currentPhone: user.phone,
+          currentCountryCode: user.phoneCountryCode,
+          excludeUserId: id,
+        })
+        if (!phoneRes.ok) {
+          return NextResponse.json({ error: phoneRes.error }, { status: phoneRes.status })
+        }
+        updateData.phone = phoneRes.phone
+        updateData.phoneCountryCode = phoneRes.phoneCountryCode
+      } else {
+        updateData.phoneCountryCode = trimmedCc || null
+      }
     }
 
     if (roleId) {

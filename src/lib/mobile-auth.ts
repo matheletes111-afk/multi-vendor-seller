@@ -1,3 +1,5 @@
+import crypto from "crypto"
+
 /**
  * Mobile App Request Authentication & Integrity Validator
  * Prevents automated curl / Python scripts from hitting mobile API endpoints directly.
@@ -6,6 +8,11 @@
 export interface MobileAuthResult {
   allowed: boolean
   error?: string
+}
+
+function timingSafeMatches(a: string, b: string): boolean {
+  if (a.length !== b.length) return false
+  return crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b))
 }
 
 /**
@@ -17,7 +24,8 @@ export interface MobileAuthResult {
  * 2. If client sends NO token:
  *    - If ENFORCE_MOBILE_APP_SECRET="true": rejects with 401.
  *    - Otherwise: allows with fallback (protects existing live Play Store users until app update is released).
- * 3. All requests remain strictly protected by PostgreSQL IP Rate Limit (3 req/min) & Phone limits (60s cooldown, 9 SMS/day).
+ * 3. All requests remain strictly protected by PostgreSQL IP Rate Limit, Global/Name Burst Limits,
+ *    and Phone limits (+232/+91 only, 60s cooldown, 9 SMS/day).
  */
 export function verifyMobileAppRequest(request: Request): MobileAuthResult {
   const expectedSecret = process.env.MOBILE_APP_SECRET?.trim()
@@ -34,7 +42,7 @@ export function verifyMobileAppRequest(request: Request): MobileAuthResult {
 
   // If token is provided, it must be valid
   if (token) {
-    if (token !== expectedSecret) {
+    if (!timingSafeMatches(token, expectedSecret)) {
       return {
         allowed: false,
         error: "Invalid mobile client authentication token.",
