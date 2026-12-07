@@ -11,6 +11,7 @@ import {
   notifyPaymentFailed,
   notifyProductServiceOrderConfirmed,
 } from "@/lib/notifications"
+import { logPaymentEvent } from "@/lib/payment-logger"
 
 export type PaymentGatewayMethod = "AFRIMONEY" | "FLOAT"
 
@@ -24,7 +25,12 @@ export interface ReconcileGatewayPaymentInput {
   payerMsisdn?: string | null
   amount?: number | null
   sourceLabel: string
+  channel?: "WEB" | "MOBILE" | "WEBHOOK" | "CALLBACK" | "SYSTEM"
   rawMetadata?: any
+  gatewayStatusCode?: string | null
+  durationMs?: number | null
+  message?: string | null
+  errorReason?: string | null
 }
 
 export interface VerifyPaymentOptions {
@@ -189,6 +195,34 @@ export async function reconcileOrderPayment(
       }
 
       await notifyProductServiceOrderConfirmed(order.id)
+
+      await logPaymentEvent({
+        paymentSection: "ORDER",
+        entityId: order.id,
+        entityRef: order.orderNumber,
+        orderId: order.id,
+        userId: order.customerId,
+        gateway: method,
+        eventType: wasCancelled ? "LATE_RECOVERY" : "COMPLETED",
+        status: "COMPLETED",
+        previousStatus: order.paymentStatus,
+        source: sourceLabel,
+        channel: input.channel || null,
+        amount: Number(amount) || order.totalAmount,
+        payerPhone: payerMsisdn || order.afriMsisdn,
+        gatewayTxnId: txnId || order.afriTxnId,
+        gatewayFtxnId: ftxnId || order.afriFtxnId,
+        flotOrderId: flotOrderId || order.flotOrderId,
+        flotRequestId: nextFlotRequestId,
+        gatewayStatusCode: input.gatewayStatusCode || null,
+        durationMs: input.durationMs ?? null,
+        message:
+          input.message ||
+          (wasCancelled
+            ? `Late payment confirmation recovered cancelled order ${order.orderNumber}`
+            : `Order ${order.orderNumber} payment completed via ${method}`),
+        responsePayload: rawMetadata,
+      })
     } else {
       await prisma.cartItem.deleteMany({
         where: { userId: order.customerId },
@@ -282,6 +316,31 @@ export async function reconcileOrderPayment(
       entityId: order.id,
       amount: order.totalAmount,
     })
+
+    await logPaymentEvent({
+      paymentSection: "ORDER",
+      entityId: order.id,
+      entityRef: order.orderNumber,
+      orderId: order.id,
+      userId: order.customerId,
+      gateway: method,
+      eventType: "FAILED",
+      status: "FAILED",
+      previousStatus: order.paymentStatus,
+      source: sourceLabel,
+      channel: input.channel || null,
+      amount: Number(amount) || order.totalAmount,
+      payerPhone: payerMsisdn || order.afriMsisdn,
+      gatewayTxnId: txnId || order.afriTxnId,
+      gatewayFtxnId: ftxnId || order.afriFtxnId,
+      flotOrderId: flotOrderId || order.flotOrderId,
+      flotRequestId: flotRequestId ?? order.flotRequestId,
+      gatewayStatusCode: input.gatewayStatusCode || null,
+      durationMs: input.durationMs ?? null,
+      message: input.message || `Order ${order.orderNumber} payment failed via ${method}`,
+      errorReason: input.errorReason || null,
+      responsePayload: rawMetadata,
+    })
   }
 
   return {
@@ -354,6 +413,34 @@ export async function reconcileFoodOrderPayment(
         }
       }
       await notifyFoodOrderConfirmed(foodOrder.id)
+
+      await logPaymentEvent({
+        paymentSection: "FOOD_ORDER",
+        entityId: foodOrder.id,
+        entityRef: foodOrder.orderNumber,
+        foodOrderId: foodOrder.id,
+        userId: foodOrder.customerId,
+        gateway: method,
+        eventType: wasCancelled ? "LATE_RECOVERY" : "COMPLETED",
+        status: "COMPLETED",
+        previousStatus: foodOrder.paymentStatus,
+        source: input.sourceLabel,
+        channel: input.channel || null,
+        amount: Number(input.amount) || foodOrder.totalAmount,
+        payerPhone: payerMsisdn || foodOrder.afriMsisdn,
+        gatewayTxnId: txnId || foodOrder.afriTxnId,
+        gatewayFtxnId: ftxnId || foodOrder.afriFtxnId,
+        flotOrderId: flotOrderId || foodOrder.flotOrderId,
+        flotRequestId: nextFlotRequestId,
+        gatewayStatusCode: input.gatewayStatusCode || null,
+        durationMs: input.durationMs ?? null,
+        message:
+          input.message ||
+          (wasCancelled
+            ? `Late payment confirmation recovered cancelled food order ${foodOrder.orderNumber}`
+            : `Food order ${foodOrder.orderNumber} payment completed via ${method}`),
+        responsePayload: input.rawMetadata,
+      })
     }
 
     return {
@@ -395,6 +482,33 @@ export async function reconcileFoodOrderPayment(
       reference: foodOrder.orderNumber,
       entityId: foodOrder.id,
       amount: foodOrder.totalAmount,
+    })
+
+    await logPaymentEvent({
+      paymentSection: "FOOD_ORDER",
+      entityId: foodOrder.id,
+      entityRef: foodOrder.orderNumber,
+      foodOrderId: foodOrder.id,
+      userId: foodOrder.customerId,
+      gateway: method,
+      eventType: "FAILED",
+      status: "FAILED",
+      previousStatus: foodOrder.paymentStatus,
+      source: input.sourceLabel,
+      channel: input.channel || null,
+      amount: Number(input.amount) || foodOrder.totalAmount,
+      payerPhone: payerMsisdn || foodOrder.afriMsisdn,
+      gatewayTxnId: txnId || foodOrder.afriTxnId,
+      gatewayFtxnId: ftxnId || foodOrder.afriFtxnId,
+      flotOrderId: flotOrderId || foodOrder.flotOrderId,
+      flotRequestId: flotRequestId ?? foodOrder.flotRequestId,
+      gatewayStatusCode: input.gatewayStatusCode || null,
+      durationMs: input.durationMs ?? null,
+      message:
+        input.message ||
+        `Food order ${foodOrder.orderNumber} payment failed via ${method}`,
+      errorReason: input.errorReason || null,
+      responsePayload: input.rawMetadata,
     })
   }
 
@@ -480,6 +594,34 @@ export async function reconcileHotelBookingPayment(
         console.error("Error crediting hotel seller:", err)
       )
       await notifyHotelBookingConfirmed(booking.id)
+
+      await logPaymentEvent({
+        paymentSection: "HOTEL_BOOKING",
+        entityId: booking.id,
+        entityRef: booking.id,
+        hotelBookingId: booking.id,
+        userId: booking.userId,
+        gateway: method,
+        eventType: wasCancelled ? "LATE_RECOVERY" : "COMPLETED",
+        status: "COMPLETED",
+        previousStatus: booking.paymentStatus,
+        source: input.sourceLabel,
+        channel: input.channel || null,
+        amount: Number(input.amount) || booking.totalPrice,
+        payerPhone: payerMsisdn || booking.afriMsisdn,
+        gatewayTxnId: txnId || booking.afriTxnId,
+        gatewayFtxnId: ftxnId || booking.afriFtxnId,
+        flotOrderId: flotOrderId || booking.flotOrderId,
+        flotRequestId: nextFlotRequestId,
+        gatewayStatusCode: input.gatewayStatusCode || null,
+        durationMs: input.durationMs ?? null,
+        message:
+          input.message ||
+          (wasCancelled
+            ? `Late payment confirmation recovered cancelled hotel booking ${booking.id}`
+            : `Hotel booking ${booking.id} payment completed via ${method}`),
+        responsePayload: input.rawMetadata,
+      })
     }
 
     const updatedBooking =
@@ -541,6 +683,31 @@ export async function reconcileHotelBookingPayment(
       entityId: booking.id,
       amount: booking.totalPrice,
     })
+
+    await logPaymentEvent({
+      paymentSection: "HOTEL_BOOKING",
+      entityId: booking.id,
+      entityRef: booking.id,
+      hotelBookingId: booking.id,
+      userId: booking.userId,
+      gateway: method,
+      eventType: "FAILED",
+      status: "FAILED",
+      previousStatus: booking.paymentStatus,
+      source: input.sourceLabel,
+      channel: input.channel || null,
+      amount: Number(input.amount) || booking.totalPrice,
+      payerPhone: payerMsisdn || booking.afriMsisdn,
+      gatewayTxnId: txnId || booking.afriTxnId,
+      gatewayFtxnId: ftxnId || booking.afriFtxnId,
+      flotOrderId: flotOrderId || booking.flotOrderId,
+      flotRequestId: flotRequestId ?? booking.flotRequestId,
+      gatewayStatusCode: input.gatewayStatusCode || null,
+      durationMs: input.durationMs ?? null,
+      message: input.message || `Hotel booking ${booking.id} payment failed via ${method}`,
+      errorReason: input.errorReason || null,
+      responsePayload: input.rawMetadata,
+    })
   }
 
   return {
@@ -554,10 +721,12 @@ async function queryAfriMoneyOutcome(refs: {
   afriFtxnId?: string | null
   afriTxnId?: string | null
 }) {
+  const startedAt = Date.now()
   const result = await queryAfriMoneyPaymentStatus(refs)
   return {
     enqRes: result.raw,
     parsed: result.parsed,
+    durationMs: Date.now() - startedAt,
   }
 }
 
@@ -573,20 +742,25 @@ export async function verifyCustomerOrderPayment(
     where: { id: orderId, customerId },
     select: {
       id: true,
+      orderNumber: true,
       customerId: true,
+      totalAmount: true,
       status: true,
       paymentStatus: true,
       paymentMethod: true,
       paidAt: true,
       afriTxnId: true,
       afriFtxnId: true,
+      afriMsisdn: true,
       flotOrderId: true,
       flotInternalOrderId: true,
+      flotRequestId: true,
     },
   })
 
   if (!order) return null
 
+  const channel = options.isMobile ? "MOBILE" : "WEB"
   const sourceLabel = options.isMobile ? "Mobile Verify Payment Poll" : "Verify Payment Poll"
 
   if (
@@ -611,7 +785,7 @@ export async function verifyCustomerOrderPayment(
 
   if (order.afriFtxnId || order.afriTxnId) {
     try {
-      const { parsed } = await queryAfriMoneyOutcome({
+      const { enqRes, parsed, durationMs } = await queryAfriMoneyOutcome({
         afriFtxnId: order.afriFtxnId,
         afriTxnId: order.afriTxnId,
       })
@@ -624,6 +798,10 @@ export async function verifyCustomerOrderPayment(
           payerMsisdn: parsed.payerMsisdn,
           amount: parsed.amount,
           sourceLabel,
+          channel,
+          durationMs,
+          gatewayStatusCode: parsed.apiTxnStatus || parsed.rawStatus || null,
+          rawMetadata: enqRes,
         })
         if (res) return res
       } else if (parsed.outcome === "FAILED" && order.paymentStatus === "PENDING") {
@@ -634,29 +812,101 @@ export async function verifyCustomerOrderPayment(
           ftxnId: parsed.ftxnId || order.afriFtxnId,
           payerMsisdn: parsed.payerMsisdn,
           sourceLabel,
+          channel,
+          durationMs,
+          gatewayStatusCode: parsed.apiTxnStatus || parsed.rawStatus || null,
+          errorReason: parsed.apiMessage || "AfriMoney transaction reported failed",
+          rawMetadata: enqRes,
         })
         if (res) return res
+      } else {
+        await logPaymentEvent({
+          paymentSection: "ORDER",
+          entityId: order.id,
+          entityRef: order.orderNumber,
+          orderId: order.id,
+          userId: order.customerId,
+          gateway: "AFRIMONEY",
+          eventType: "POLL_CHECK",
+          status: parsed.outcome === "FAILED" ? "FAILED" : "PENDING",
+          previousStatus: order.paymentStatus,
+          source: sourceLabel,
+          channel,
+          amount: order.totalAmount,
+          payerPhone: parsed.payerMsisdn || order.afriMsisdn,
+          gatewayTxnId: parsed.txnId || order.afriTxnId,
+          gatewayFtxnId: parsed.ftxnId || order.afriFtxnId,
+          gatewayStatusCode: parsed.apiTxnStatus || parsed.rawStatus || null,
+          durationMs,
+          message: parsed.apiMessage || `AfriMoney enquiry status: ${parsed.outcome}`,
+          responsePayload: enqRes,
+        })
       }
-    } catch (queryErr) {
+    } catch (queryErr: any) {
       console.warn(`[${sourceLabel}] AfriMoney transaction query error:`, queryErr)
+      await logPaymentEvent({
+        paymentSection: "ORDER",
+        entityId: order.id,
+        entityRef: order.orderNumber,
+        orderId: order.id,
+        userId: order.customerId,
+        gateway: "AFRIMONEY",
+        eventType: "POLL_CHECK",
+        status: "ERROR",
+        previousStatus: order.paymentStatus,
+        source: sourceLabel,
+        channel,
+        amount: order.totalAmount,
+        payerPhone: order.afriMsisdn,
+        gatewayTxnId: order.afriTxnId,
+        gatewayFtxnId: order.afriFtxnId,
+        errorReason: queryErr?.message || "AfriMoney status enquiry error",
+      })
     }
   }
 
   if (order.flotOrderId && order.flotInternalOrderId) {
+    const flotStartedAt = Date.now()
     try {
       const attempt = await verifyFlotPaymentAttempt({
         externalOrderId: order.flotOrderId,
         internalOrderId: order.flotInternalOrderId,
       })
+      const durationMs = Date.now() - flotStartedAt
 
       if (attempt?.status === "completed") {
         const res = await reconcileOrderPayment(order.id, {
           outcome: "COMPLETED",
           method: "FLOAT",
           sourceLabel,
+          channel,
+          durationMs,
+          gatewayStatusCode: attempt.status,
+          rawMetadata: attempt,
         })
         if (res) return res
       } else if (attempt?.status === "failed") {
+        await logPaymentEvent({
+          paymentSection: "ORDER",
+          entityId: order.id,
+          entityRef: order.orderNumber,
+          orderId: order.id,
+          userId: order.customerId,
+          gateway: "FLOAT",
+          eventType: "GATEWAY_REJECTED",
+          status: "FAILED",
+          previousStatus: order.paymentStatus,
+          source: sourceLabel,
+          channel,
+          amount: order.totalAmount,
+          flotOrderId: order.flotOrderId,
+          flotInternalOrderId: order.flotInternalOrderId,
+          flotRequestId: attempt.externalId || order.flotRequestId,
+          gatewayStatusCode: attempt.status,
+          durationMs,
+          errorReason: "Float card payment attempt failed",
+          responsePayload: attempt,
+        })
         return {
           success: false,
           paymentStatus: "FAILED",
@@ -664,9 +914,49 @@ export async function verifyCustomerOrderPayment(
           message:
             "Float card payment attempt was unsuccessful. You may retry or choose another payment method.",
         }
+      } else {
+        await logPaymentEvent({
+          paymentSection: "ORDER",
+          entityId: order.id,
+          entityRef: order.orderNumber,
+          orderId: order.id,
+          userId: order.customerId,
+          gateway: "FLOAT",
+          eventType: "POLL_CHECK",
+          status: "PENDING",
+          previousStatus: order.paymentStatus,
+          source: sourceLabel,
+          channel,
+          amount: order.totalAmount,
+          flotOrderId: order.flotOrderId,
+          flotInternalOrderId: order.flotInternalOrderId,
+          flotRequestId: attempt?.externalId || order.flotRequestId,
+          gatewayStatusCode: attempt?.status || "pending",
+          durationMs,
+          message: `Float verification returned ${attempt?.status || "no attempt status"}`,
+          responsePayload: attempt,
+        })
       }
-    } catch (flotQueryErr) {
+    } catch (flotQueryErr: any) {
       console.warn(`[${sourceLabel}] Float attempt query error:`, flotQueryErr)
+      await logPaymentEvent({
+        paymentSection: "ORDER",
+        entityId: order.id,
+        entityRef: order.orderNumber,
+        orderId: order.id,
+        userId: order.customerId,
+        gateway: "FLOAT",
+        eventType: "POLL_CHECK",
+        status: "ERROR",
+        previousStatus: order.paymentStatus,
+        source: sourceLabel,
+        channel,
+        amount: order.totalAmount,
+        flotOrderId: order.flotOrderId,
+        flotInternalOrderId: order.flotInternalOrderId,
+        durationMs: Date.now() - flotStartedAt,
+        errorReason: flotQueryErr?.message || "Float attempt query error",
+      })
     }
   }
 
@@ -690,19 +980,25 @@ export async function verifyCustomerFoodOrderPayment(
     where: { id: foodOrderId, customerId },
     select: {
       id: true,
+      orderNumber: true,
+      customerId: true,
+      totalAmount: true,
       status: true,
       paymentStatus: true,
       paymentMethod: true,
       paidAt: true,
       afriTxnId: true,
       afriFtxnId: true,
+      afriMsisdn: true,
       flotOrderId: true,
       flotInternalOrderId: true,
+      flotRequestId: true,
     },
   })
 
   if (!foodOrder) return null
 
+  const channel = options.isMobile ? "MOBILE" : "WEB"
   const sourceLabel = options.isMobile
     ? "Mobile Food Verify Payment"
     : "Food Verify Payment"
@@ -724,7 +1020,7 @@ export async function verifyCustomerFoodOrderPayment(
 
   if (foodOrder.afriFtxnId || foodOrder.afriTxnId) {
     try {
-      const { parsed } = await queryAfriMoneyOutcome({
+      const { enqRes, parsed, durationMs } = await queryAfriMoneyOutcome({
         afriFtxnId: foodOrder.afriFtxnId,
         afriTxnId: foodOrder.afriTxnId,
       })
@@ -735,7 +1031,12 @@ export async function verifyCustomerFoodOrderPayment(
           txnId: parsed.txnId,
           ftxnId: parsed.ftxnId || foodOrder.afriFtxnId,
           payerMsisdn: parsed.payerMsisdn,
+          amount: parsed.amount,
           sourceLabel,
+          channel,
+          durationMs,
+          gatewayStatusCode: parsed.apiTxnStatus || parsed.rawStatus || null,
+          rawMetadata: enqRes,
         })
         if (res) return res
       } else if (parsed.outcome === "FAILED" && foodOrder.paymentStatus === "PENDING") {
@@ -746,29 +1047,101 @@ export async function verifyCustomerFoodOrderPayment(
           ftxnId: parsed.ftxnId || foodOrder.afriFtxnId,
           payerMsisdn: parsed.payerMsisdn,
           sourceLabel,
+          channel,
+          durationMs,
+          gatewayStatusCode: parsed.apiTxnStatus || parsed.rawStatus || null,
+          errorReason: parsed.apiMessage || "AfriMoney transaction reported failed",
+          rawMetadata: enqRes,
         })
         if (res) return res
+      } else {
+        await logPaymentEvent({
+          paymentSection: "FOOD_ORDER",
+          entityId: foodOrder.id,
+          entityRef: foodOrder.orderNumber,
+          foodOrderId: foodOrder.id,
+          userId: foodOrder.customerId,
+          gateway: "AFRIMONEY",
+          eventType: "POLL_CHECK",
+          status: parsed.outcome === "FAILED" ? "FAILED" : "PENDING",
+          previousStatus: foodOrder.paymentStatus,
+          source: sourceLabel,
+          channel,
+          amount: foodOrder.totalAmount,
+          payerPhone: parsed.payerMsisdn || foodOrder.afriMsisdn,
+          gatewayTxnId: parsed.txnId || foodOrder.afriTxnId,
+          gatewayFtxnId: parsed.ftxnId || foodOrder.afriFtxnId,
+          gatewayStatusCode: parsed.apiTxnStatus || parsed.rawStatus || null,
+          durationMs,
+          message: parsed.apiMessage || `AfriMoney enquiry status: ${parsed.outcome}`,
+          responsePayload: enqRes,
+        })
       }
-    } catch (queryErr) {
+    } catch (queryErr: any) {
       console.warn(`[${sourceLabel}] AfriMoney transaction query error:`, queryErr)
+      await logPaymentEvent({
+        paymentSection: "FOOD_ORDER",
+        entityId: foodOrder.id,
+        entityRef: foodOrder.orderNumber,
+        foodOrderId: foodOrder.id,
+        userId: foodOrder.customerId,
+        gateway: "AFRIMONEY",
+        eventType: "POLL_CHECK",
+        status: "ERROR",
+        previousStatus: foodOrder.paymentStatus,
+        source: sourceLabel,
+        channel,
+        amount: foodOrder.totalAmount,
+        payerPhone: foodOrder.afriMsisdn,
+        gatewayTxnId: foodOrder.afriTxnId,
+        gatewayFtxnId: foodOrder.afriFtxnId,
+        errorReason: queryErr?.message || "AfriMoney status enquiry error",
+      })
     }
   }
 
   if (foodOrder.flotOrderId && foodOrder.flotInternalOrderId) {
+    const flotStartedAt = Date.now()
     try {
       const attempt = await verifyFlotPaymentAttempt({
         externalOrderId: foodOrder.flotOrderId,
         internalOrderId: foodOrder.flotInternalOrderId,
       })
+      const durationMs = Date.now() - flotStartedAt
 
       if (attempt?.status === "completed") {
         const res = await reconcileFoodOrderPayment(foodOrder.id, {
           outcome: "COMPLETED",
           method: "FLOAT",
           sourceLabel,
+          channel,
+          durationMs,
+          gatewayStatusCode: attempt.status,
+          rawMetadata: attempt,
         })
         if (res) return res
       } else if (attempt?.status === "failed") {
+        await logPaymentEvent({
+          paymentSection: "FOOD_ORDER",
+          entityId: foodOrder.id,
+          entityRef: foodOrder.orderNumber,
+          foodOrderId: foodOrder.id,
+          userId: foodOrder.customerId,
+          gateway: "FLOAT",
+          eventType: "GATEWAY_REJECTED",
+          status: "FAILED",
+          previousStatus: foodOrder.paymentStatus,
+          source: sourceLabel,
+          channel,
+          amount: foodOrder.totalAmount,
+          flotOrderId: foodOrder.flotOrderId,
+          flotInternalOrderId: foodOrder.flotInternalOrderId,
+          flotRequestId: attempt.externalId || foodOrder.flotRequestId,
+          gatewayStatusCode: attempt.status,
+          durationMs,
+          errorReason: "Float card payment attempt failed",
+          responsePayload: attempt,
+        })
         return {
           success: false,
           paymentStatus: "FAILED",
@@ -776,9 +1149,49 @@ export async function verifyCustomerFoodOrderPayment(
           message:
             "Float card payment attempt was unsuccessful. You may retry or choose another payment method.",
         }
+      } else {
+        await logPaymentEvent({
+          paymentSection: "FOOD_ORDER",
+          entityId: foodOrder.id,
+          entityRef: foodOrder.orderNumber,
+          foodOrderId: foodOrder.id,
+          userId: foodOrder.customerId,
+          gateway: "FLOAT",
+          eventType: "POLL_CHECK",
+          status: "PENDING",
+          previousStatus: foodOrder.paymentStatus,
+          source: sourceLabel,
+          channel,
+          amount: foodOrder.totalAmount,
+          flotOrderId: foodOrder.flotOrderId,
+          flotInternalOrderId: foodOrder.flotInternalOrderId,
+          flotRequestId: attempt?.externalId || foodOrder.flotRequestId,
+          gatewayStatusCode: attempt?.status || "pending",
+          durationMs,
+          message: `Float verification returned ${attempt?.status || "no attempt status"}`,
+          responsePayload: attempt,
+        })
       }
-    } catch (flotQueryErr) {
+    } catch (flotQueryErr: any) {
       console.warn(`[${sourceLabel}] Float attempt query error:`, flotQueryErr)
+      await logPaymentEvent({
+        paymentSection: "FOOD_ORDER",
+        entityId: foodOrder.id,
+        entityRef: foodOrder.orderNumber,
+        foodOrderId: foodOrder.id,
+        userId: foodOrder.customerId,
+        gateway: "FLOAT",
+        eventType: "POLL_CHECK",
+        status: "ERROR",
+        previousStatus: foodOrder.paymentStatus,
+        source: sourceLabel,
+        channel,
+        amount: foodOrder.totalAmount,
+        flotOrderId: foodOrder.flotOrderId,
+        flotInternalOrderId: foodOrder.flotInternalOrderId,
+        durationMs: Date.now() - flotStartedAt,
+        errorReason: flotQueryErr?.message || "Float attempt query error",
+      })
     }
   }
 
@@ -808,6 +1221,7 @@ export async function verifyCustomerHotelBookingPayment(
 
   if (!booking) return null
 
+  const channel = options.isMobile ? "MOBILE" : "WEB"
   const sourceLabel = options.isMobile
     ? "Mobile Hotel Verify Payment"
     : "Hotel Verify Payment"
@@ -830,7 +1244,7 @@ export async function verifyCustomerHotelBookingPayment(
 
   if (booking.afriFtxnId || booking.afriTxnId) {
     try {
-      const { parsed } = await queryAfriMoneyOutcome({
+      const { enqRes, parsed, durationMs } = await queryAfriMoneyOutcome({
         afriFtxnId: booking.afriFtxnId,
         afriTxnId: booking.afriTxnId,
       })
@@ -841,7 +1255,12 @@ export async function verifyCustomerHotelBookingPayment(
           txnId: parsed.txnId,
           ftxnId: parsed.ftxnId || booking.afriFtxnId,
           payerMsisdn: parsed.payerMsisdn,
+          amount: parsed.amount,
           sourceLabel,
+          channel,
+          durationMs,
+          gatewayStatusCode: parsed.apiTxnStatus || parsed.rawStatus || null,
+          rawMetadata: enqRes,
         })
         if (res) return res
       } else if (parsed.outcome === "FAILED" && booking.paymentStatus === "PENDING") {
@@ -852,29 +1271,101 @@ export async function verifyCustomerHotelBookingPayment(
           ftxnId: parsed.ftxnId || booking.afriFtxnId,
           payerMsisdn: parsed.payerMsisdn,
           sourceLabel,
+          channel,
+          durationMs,
+          gatewayStatusCode: parsed.apiTxnStatus || parsed.rawStatus || null,
+          errorReason: parsed.apiMessage || "AfriMoney transaction reported failed",
+          rawMetadata: enqRes,
         })
         if (res) return res
+      } else {
+        await logPaymentEvent({
+          paymentSection: "HOTEL_BOOKING",
+          entityId: booking.id,
+          entityRef: booking.id,
+          hotelBookingId: booking.id,
+          userId: booking.userId,
+          gateway: "AFRIMONEY",
+          eventType: "POLL_CHECK",
+          status: parsed.outcome === "FAILED" ? "FAILED" : "PENDING",
+          previousStatus: booking.paymentStatus,
+          source: sourceLabel,
+          channel,
+          amount: booking.totalPrice,
+          payerPhone: parsed.payerMsisdn || booking.afriMsisdn,
+          gatewayTxnId: parsed.txnId || booking.afriTxnId,
+          gatewayFtxnId: parsed.ftxnId || booking.afriFtxnId,
+          gatewayStatusCode: parsed.apiTxnStatus || parsed.rawStatus || null,
+          durationMs,
+          message: parsed.apiMessage || `AfriMoney enquiry status: ${parsed.outcome}`,
+          responsePayload: enqRes,
+        })
       }
-    } catch (queryErr) {
+    } catch (queryErr: any) {
       console.warn(`[${sourceLabel}] AfriMoney transaction query error:`, queryErr)
+      await logPaymentEvent({
+        paymentSection: "HOTEL_BOOKING",
+        entityId: booking.id,
+        entityRef: booking.id,
+        hotelBookingId: booking.id,
+        userId: booking.userId,
+        gateway: "AFRIMONEY",
+        eventType: "POLL_CHECK",
+        status: "ERROR",
+        previousStatus: booking.paymentStatus,
+        source: sourceLabel,
+        channel,
+        amount: booking.totalPrice,
+        payerPhone: booking.afriMsisdn,
+        gatewayTxnId: booking.afriTxnId,
+        gatewayFtxnId: booking.afriFtxnId,
+        errorReason: queryErr?.message || "AfriMoney status enquiry error",
+      })
     }
   }
 
   if (booking.flotOrderId && booking.flotInternalOrderId) {
+    const flotStartedAt = Date.now()
     try {
       const attempt = await verifyFlotPaymentAttempt({
         externalOrderId: booking.flotOrderId,
         internalOrderId: booking.flotInternalOrderId,
       })
+      const durationMs = Date.now() - flotStartedAt
 
       if (attempt?.status === "completed") {
         const res = await reconcileHotelBookingPayment(booking.id, {
           outcome: "COMPLETED",
           method: "FLOAT",
           sourceLabel,
+          channel,
+          durationMs,
+          gatewayStatusCode: attempt.status,
+          rawMetadata: attempt,
         })
         if (res) return res
       } else if (attempt?.status === "failed") {
+        await logPaymentEvent({
+          paymentSection: "HOTEL_BOOKING",
+          entityId: booking.id,
+          entityRef: booking.id,
+          hotelBookingId: booking.id,
+          userId: booking.userId,
+          gateway: "FLOAT",
+          eventType: "GATEWAY_REJECTED",
+          status: "FAILED",
+          previousStatus: booking.paymentStatus,
+          source: sourceLabel,
+          channel,
+          amount: booking.totalPrice,
+          flotOrderId: booking.flotOrderId,
+          flotInternalOrderId: booking.flotInternalOrderId,
+          flotRequestId: attempt.externalId || booking.flotRequestId,
+          gatewayStatusCode: attempt.status,
+          durationMs,
+          errorReason: "Float card payment attempt failed",
+          responsePayload: attempt,
+        })
         return {
           success: false,
           paymentStatus: "FAILED",
@@ -884,9 +1375,49 @@ export async function verifyCustomerHotelBookingPayment(
           message:
             "Float card payment attempt was unsuccessful. You may retry or choose another payment method.",
         }
+      } else {
+        await logPaymentEvent({
+          paymentSection: "HOTEL_BOOKING",
+          entityId: booking.id,
+          entityRef: booking.id,
+          hotelBookingId: booking.id,
+          userId: booking.userId,
+          gateway: "FLOAT",
+          eventType: "POLL_CHECK",
+          status: "PENDING",
+          previousStatus: booking.paymentStatus,
+          source: sourceLabel,
+          channel,
+          amount: booking.totalPrice,
+          flotOrderId: booking.flotOrderId,
+          flotInternalOrderId: booking.flotInternalOrderId,
+          flotRequestId: attempt?.externalId || booking.flotRequestId,
+          gatewayStatusCode: attempt?.status || "pending",
+          durationMs,
+          message: `Float verification returned ${attempt?.status || "no attempt status"}`,
+          responsePayload: attempt,
+        })
       }
-    } catch (flotQueryErr) {
+    } catch (flotQueryErr: any) {
       console.warn(`[${sourceLabel}] Float attempt query error:`, flotQueryErr)
+      await logPaymentEvent({
+        paymentSection: "HOTEL_BOOKING",
+        entityId: booking.id,
+        entityRef: booking.id,
+        hotelBookingId: booking.id,
+        userId: booking.userId,
+        gateway: "FLOAT",
+        eventType: "POLL_CHECK",
+        status: "ERROR",
+        previousStatus: booking.paymentStatus,
+        source: sourceLabel,
+        channel,
+        amount: booking.totalPrice,
+        flotOrderId: booking.flotOrderId,
+        flotInternalOrderId: booking.flotInternalOrderId,
+        durationMs: Date.now() - flotStartedAt,
+        errorReason: flotQueryErr?.message || "Float attempt query error",
+      })
     }
   }
 

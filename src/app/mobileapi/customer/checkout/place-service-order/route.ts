@@ -8,6 +8,7 @@ import { isSellerSubscriptionActive } from "@/lib/subscriptions"
 import { notifyProductServiceOrderConfirmed } from "@/lib/notifications"
 import { validateCoupon } from "@/lib/coupons"
 import { resolveCheckoutOrderCoords } from "@/lib/order-location"
+import { logPaymentEvent } from "@/lib/payment-logger"
 
 export const dynamic = "force-dynamic"
 
@@ -233,6 +234,23 @@ export async function POST(request: NextRequest) {
       status: "PENDING",
       method: "COD",
     },
+  })
+
+  await logPaymentEvent({
+    paymentSection: "ORDER",
+    entityId: order.id,
+    entityRef: order.orderNumber,
+    orderId: order.id,
+    userId: auth.userId,
+    gateway: "COD",
+    eventType: "HOLD_PENDING",
+    status: "PENDING",
+    source: "Mobile Service Checkout",
+    channel: "MOBILE",
+    amount: totalAmount,
+    payerPhone: address.phone,
+    message: `Mobile direct service booking order ${order.orderNumber} placed with COD`,
+    request,
   })
 
   // ── Send Email, SMS & Mobile FCM Push Notifications ────────────────────────

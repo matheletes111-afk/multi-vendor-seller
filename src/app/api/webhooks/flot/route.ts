@@ -13,6 +13,7 @@ import {
   notifySellerAdEvent,
   notifySubscriptionPaymentFailed,
 } from "@/lib/notifications"
+import { logPaymentEvent } from "@/lib/payment-logger"
 
 export const dynamic = "force-dynamic"
 
@@ -27,6 +28,18 @@ export async function POST(request: NextRequest) {
 
   if (!verifyFlotWebhookBasicAuth(authHeader)) {
     console.warn("[Flot Webhook] Unauthorized webhook attempt")
+    await logPaymentEvent({
+      paymentSection: "ORDER",
+      correlationKey: "UNMATCHED:FLOAT:UNAUTHORIZED",
+      gateway: "FLOAT",
+      eventType: "WEBHOOK_RECEIVED",
+      status: "FAILED",
+      source: "Flot Webhook Auth",
+      channel: "WEBHOOK",
+      httpStatus: 401,
+      errorReason: "Invalid HTTP Basic Auth on Flot webhook",
+      request,
+    })
     return new NextResponse("Unauthorized", {
       status: 401,
       headers: { "WWW-Authenticate": 'Basic realm="Flot Webhook"' },
@@ -69,6 +82,27 @@ export async function POST(request: NextRequest) {
     })
 
     if (ad) {
+      const adAmount = ad.payableAmount != null ? Number(ad.payableAmount) : Number(ad.totalBudget)
+      await logPaymentEvent({
+        paymentSection: "SELLER_AD",
+        entityId: ad.id,
+        entityRef: ad.title || ad.id,
+        sellerAdId: ad.id,
+        gateway: "FLOAT",
+        eventType: "WEBHOOK_RECEIVED",
+        status: status === "completed" ? "COMPLETED" : status === "failed" ? "FAILED" : status.toUpperCase(),
+        previousStatus: ad.paymentStatus,
+        source: "Flot Webhook",
+        channel: "WEBHOOK",
+        amount: adAmount,
+        flotOrderId: orderId || ad.flotOrderId,
+        flotInternalOrderId: ad.flotInternalOrderId,
+        flotRequestId: flotRequestId || ad.flotRequestId,
+        gatewayStatusCode: rawStatus || null,
+        message: `Flot webhook received for SellerAd ${ad.id} (${status})`,
+        responsePayload: body,
+        request,
+      })
       if (status === "completed") {
         const transitioned = await prisma.sellerAd.updateMany({
           where: { id: ad.id, paymentStatus: { not: "COMPLETED" } },
@@ -81,6 +115,26 @@ export async function POST(request: NextRequest) {
         })
         if (transitioned.count > 0) {
           await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_COMPLETED" })
+          await logPaymentEvent({
+            paymentSection: "SELLER_AD",
+            entityId: ad.id,
+            entityRef: ad.title || ad.id,
+            sellerAdId: ad.id,
+            gateway: "FLOAT",
+            eventType: "COMPLETED",
+            status: "COMPLETED",
+            previousStatus: ad.paymentStatus,
+            source: "Flot Webhook",
+            channel: "WEBHOOK",
+            amount: adAmount,
+            flotOrderId: orderId || ad.flotOrderId,
+            flotInternalOrderId: ad.flotInternalOrderId,
+            flotRequestId: flotRequestId || ad.flotRequestId,
+            gatewayStatusCode: rawStatus || null,
+            message: `SellerAd ${ad.id} marked COMPLETED via Float webhook`,
+            responsePayload: body,
+            request,
+          })
         }
         console.log(`[Flot Webhook] SellerAd ${ad.id} marked COMPLETED`)
       } else if (status === "failed") {
@@ -94,6 +148,26 @@ export async function POST(request: NextRequest) {
           })
           if (transitionedFail.count > 0) {
             await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_FAILED" })
+            await logPaymentEvent({
+              paymentSection: "SELLER_AD",
+              entityId: ad.id,
+              entityRef: ad.title || ad.id,
+              sellerAdId: ad.id,
+              gateway: "FLOAT",
+              eventType: "FAILED",
+              status: "FAILED",
+              previousStatus: ad.paymentStatus,
+              source: "Flot Webhook",
+              channel: "WEBHOOK",
+              amount: adAmount,
+              flotOrderId: orderId || ad.flotOrderId,
+              flotInternalOrderId: ad.flotInternalOrderId,
+              flotRequestId: flotRequestId || ad.flotRequestId,
+              gatewayStatusCode: rawStatus || null,
+              errorReason: `Float webhook reported failure (${rawStatus || "failed"})`,
+              responsePayload: body,
+              request,
+            })
           }
           console.log(`[Flot Webhook] SellerAd ${ad.id} marked FAILED`)
         }
@@ -116,6 +190,26 @@ export async function POST(request: NextRequest) {
     })
 
     if (purchase) {
+      await logPaymentEvent({
+        paymentSection: "SUBSCRIPTION",
+        entityId: purchase.id,
+        entityRef: purchase.plan?.name || purchase.id,
+        subscriptionPurchaseId: purchase.id,
+        gateway: "FLOAT",
+        eventType: "WEBHOOK_RECEIVED",
+        status: status === "completed" ? "COMPLETED" : status === "failed" ? "FAILED" : status.toUpperCase(),
+        previousStatus: purchase.status,
+        source: "Flot Webhook",
+        channel: "WEBHOOK",
+        amount: purchase.paidPrice ?? purchase.price,
+        flotOrderId: orderId || purchase.flotOrderId,
+        flotInternalOrderId: purchase.flotInternalOrderId,
+        flotRequestId: flotRequestId || purchase.flotRequestId,
+        gatewayStatusCode: rawStatus || null,
+        message: `Flot webhook received for SubscriptionPurchase ${purchase.id} (${status})`,
+        responsePayload: body,
+        request,
+      })
       if (status === "completed") {
         await activateOrQueuePurchase({
           purchaseId: purchase.id,
@@ -141,6 +235,25 @@ export async function POST(request: NextRequest) {
         })
         if (transitionedFail.count > 0) {
           await notifySubscriptionPaymentFailed(purchase.id)
+          await logPaymentEvent({
+            paymentSection: "SUBSCRIPTION",
+            entityId: purchase.id,
+            entityRef: purchase.plan?.name || purchase.id,
+            subscriptionPurchaseId: purchase.id,
+            gateway: "FLOAT",
+            eventType: "FAILED",
+            status: "FAILED",
+            previousStatus: purchase.status,
+            source: "Flot Webhook",
+            channel: "WEBHOOK",
+            amount: purchase.paidPrice ?? purchase.price,
+            flotOrderId: orderId || purchase.flotOrderId,
+            flotRequestId: flotRequestId || purchase.flotRequestId,
+            gatewayStatusCode: rawStatus || null,
+            errorReason: `Float webhook reported subscription failure (${rawStatus || "failed"})`,
+            responsePayload: body,
+            request,
+          })
         }
         console.log(`[Flot Webhook] SubscriptionPurchase ${purchase.id} marked FAILED (active subscription untouched)`)
       }
@@ -154,58 +267,122 @@ export async function POST(request: NextRequest) {
       prisma.restaurantSubscription.findFirst({ where: { flotOrderId: orderId }, include: { plan: true } }),
     ])
 
-    if (sub) {
-      if (status === "completed") {
-        await activateOrQueuePurchase({
-          sellerType: PlanType.PRODUCT_SERVICE,
-          sellerId: sub.sellerId,
-          planId: sub.planId,
-          price: sub.plan.price,
-          paidPrice: sub.plan.price,
-          durationDays: sub.plan.duration || 30,
-          paymentMethod: "FLOAT",
-          flotOrderId: orderId,
-          paidAt: new Date(),
-        })
-        console.log(`[Flot Webhook] Subscription ${sub.id} activated/queued via Float`)
-      }
-      return NextResponse.json({ success: true, type: "subscription" })
-    }
+    const legacyMatches = [
+      sub && {
+        sellerType: PlanType.PRODUCT_SERVICE,
+        responseType: "subscription",
+        ownerKey: "sellerId" as const,
+        ownerId: sub.sellerId,
+        logLabel: `Subscription ${sub.id}`,
+        record: sub,
+      },
+      hotelSub && {
+        sellerType: PlanType.HOTEL,
+        responseType: "hotel_subscription",
+        ownerKey: "hotelSellerId" as const,
+        ownerId: hotelSub.hotelSellerId,
+        logLabel: `HotelSubscription ${hotelSub.id}`,
+        record: hotelSub,
+      },
+      restSub && {
+        sellerType: PlanType.RESTAURANT,
+        responseType: "restaurant_subscription",
+        ownerKey: "restaurantSellerId" as const,
+        ownerId: restSub.restaurantSellerId,
+        logLabel: `RestaurantSubscription ${restSub.id}`,
+        record: restSub,
+      },
+    ].filter(Boolean) as Array<{
+      sellerType: PlanType
+      responseType: string
+      ownerKey: "sellerId" | "hotelSellerId" | "restaurantSellerId"
+      ownerId: string
+      logLabel: string
+      record: NonNullable<typeof sub> | NonNullable<typeof hotelSub> | NonNullable<typeof restSub>
+    }>
 
-    if (hotelSub) {
-      if (status === "completed") {
-        await activateOrQueuePurchase({
-          sellerType: PlanType.HOTEL,
-          hotelSellerId: hotelSub.hotelSellerId,
-          planId: hotelSub.planId,
-          price: hotelSub.plan.price,
-          paidPrice: hotelSub.plan.price,
-          durationDays: hotelSub.plan.duration || 30,
-          paymentMethod: "FLOAT",
-          flotOrderId: orderId,
-          paidAt: new Date(),
-        })
-        console.log(`[Flot Webhook] HotelSubscription ${hotelSub.id} activated/queued via Float`)
+    if (legacyMatches.length > 0) {
+      const legacy = legacyMatches[0]
+      const { record, sellerType, ownerKey, ownerId, responseType, logLabel } = legacy
+      const legacyMeta = {
+        legacySubscriptionTable: sellerType,
+        sellerOwnerId: ownerId,
+        planId: record.planId,
       }
-      return NextResponse.json({ success: true, type: "hotel_subscription" })
-    }
 
-    if (restSub) {
+      await logPaymentEvent({
+        paymentSection: "SUBSCRIPTION",
+        entityId: record.id,
+        entityRef: record.plan.name || record.id,
+        gateway: "FLOAT",
+        eventType: "WEBHOOK_RECEIVED",
+        status: rawStatus || status || "PENDING",
+        previousStatus: record.status,
+        source: "Flot Webhook",
+        channel: "WEBHOOK",
+        amount: record.plan.price,
+        flotOrderId: orderId || record.flotOrderId,
+        flotRequestId: flotRequestId || null,
+        gatewayStatusCode: rawStatus || null,
+        requestPayload: legacyMeta,
+        responsePayload: body,
+        request,
+      })
+
       if (status === "completed") {
         await activateOrQueuePurchase({
-          sellerType: PlanType.RESTAURANT,
-          restaurantSellerId: restSub.restaurantSellerId,
-          planId: restSub.planId,
-          price: restSub.plan.price,
-          paidPrice: restSub.plan.price,
-          durationDays: restSub.plan.duration || 30,
+          sellerType,
+          [ownerKey]: ownerId,
+          planId: record.planId,
+          price: record.plan.price,
+          paidPrice: record.plan.price,
+          durationDays: record.plan.duration || 30,
           paymentMethod: "FLOAT",
           flotOrderId: orderId,
           paidAt: new Date(),
         })
-        console.log(`[Flot Webhook] RestaurantSubscription ${restSub.id} activated/queued via Float`)
+        await logPaymentEvent({
+          paymentSection: "SUBSCRIPTION",
+          entityId: record.id,
+          entityRef: record.plan.name || record.id,
+          gateway: "FLOAT",
+          eventType: "COMPLETED",
+          status: "COMPLETED",
+          previousStatus: record.status,
+          source: "Flot Webhook",
+          channel: "WEBHOOK",
+          amount: record.plan.price,
+          flotOrderId: orderId || record.flotOrderId,
+          flotRequestId: flotRequestId || null,
+          gatewayStatusCode: rawStatus || null,
+          message: `Legacy ${logLabel} activated/queued via Float`,
+          requestPayload: legacyMeta,
+          responsePayload: body,
+          request,
+        })
+        console.log(`[Flot Webhook] ${logLabel} activated/queued via Float`)
+      } else if (status === "failed") {
+        await logPaymentEvent({
+          paymentSection: "SUBSCRIPTION",
+          entityId: record.id,
+          entityRef: record.plan.name || record.id,
+          gateway: "FLOAT",
+          eventType: "FAILED",
+          status: "FAILED",
+          previousStatus: record.status,
+          source: "Flot Webhook",
+          channel: "WEBHOOK",
+          amount: record.plan.price,
+          flotOrderId: orderId || record.flotOrderId,
+          flotRequestId: flotRequestId || null,
+          gatewayStatusCode: rawStatus || null,
+          errorReason: `Float webhook reported legacy subscription failure (${rawStatus || "failed"})`,
+          requestPayload: legacyMeta,
+          responsePayload: body,
+          request,
+        })
       }
-      return NextResponse.json({ success: true, type: "restaurant_subscription" })
+      return NextResponse.json({ success: true, type: responseType })
     }
 
     // 4. Check Product / Service Order (`ORD_` or flotOrderId or id)
@@ -223,6 +400,27 @@ export async function POST(request: NextRequest) {
     })
 
     if (productOrder) {
+      await logPaymentEvent({
+        paymentSection: "ORDER",
+        entityId: productOrder.id,
+        entityRef: productOrder.orderNumber,
+        orderId: productOrder.id,
+        userId: productOrder.customerId,
+        gateway: "FLOAT",
+        eventType: "WEBHOOK_RECEIVED",
+        status: status === "completed" ? "COMPLETED" : status === "failed" ? "FAILED" : status.toUpperCase(),
+        previousStatus: productOrder.paymentStatus,
+        source: "Flot Webhook",
+        channel: "WEBHOOK",
+        amount: productOrder.totalAmount,
+        flotOrderId: orderId || productOrder.flotOrderId,
+        flotInternalOrderId: productOrder.flotInternalOrderId,
+        flotRequestId: flotRequestId || productOrder.flotRequestId,
+        gatewayStatusCode: rawStatus || null,
+        message: `Flot webhook received for Order ${productOrder.orderNumber} (${status})`,
+        responsePayload: body,
+        request,
+      })
       if (status === "completed") {
         await reconcileOrderPayment(productOrder.id, {
           outcome: "COMPLETED",
@@ -232,6 +430,8 @@ export async function POST(request: NextRequest) {
             flotRequestId ||
             (productOrder.flotRequestId?.startsWith("FAIL:") ? null : productOrder.flotRequestId),
           sourceLabel: "Flot Webhook",
+          channel: "WEBHOOK",
+          gatewayStatusCode: rawStatus || null,
           rawMetadata: body,
         })
 
@@ -256,6 +456,26 @@ export async function POST(request: NextRequest) {
               entityId: productOrder.id,
               amount: productOrder.totalAmount,
             })
+            await logPaymentEvent({
+              paymentSection: "ORDER",
+              entityId: productOrder.id,
+              entityRef: productOrder.orderNumber,
+              orderId: productOrder.id,
+              userId: productOrder.customerId,
+              gateway: "FLOAT",
+              eventType: "GATEWAY_REJECTED",
+              status: "FAILED",
+              previousStatus: productOrder.paymentStatus,
+              source: "Flot Webhook",
+              channel: "WEBHOOK",
+              amount: productOrder.totalAmount,
+              flotOrderId: orderId || productOrder.flotOrderId,
+              flotRequestId: failMarker,
+              gatewayStatusCode: rawStatus || null,
+              errorReason: "Float payment attempt failed; order left pending for customer retry",
+              responsePayload: body,
+              request,
+            })
           }
         }
       }
@@ -277,6 +497,27 @@ export async function POST(request: NextRequest) {
     })
 
     if (foodOrder) {
+      await logPaymentEvent({
+        paymentSection: "FOOD_ORDER",
+        entityId: foodOrder.id,
+        entityRef: foodOrder.orderNumber,
+        foodOrderId: foodOrder.id,
+        userId: foodOrder.customerId,
+        gateway: "FLOAT",
+        eventType: "WEBHOOK_RECEIVED",
+        status: status === "completed" ? "COMPLETED" : status === "failed" ? "FAILED" : status.toUpperCase(),
+        previousStatus: foodOrder.paymentStatus,
+        source: "Flot Webhook",
+        channel: "WEBHOOK",
+        amount: foodOrder.totalAmount,
+        flotOrderId: orderId || foodOrder.flotOrderId,
+        flotInternalOrderId: foodOrder.flotInternalOrderId,
+        flotRequestId: flotRequestId || foodOrder.flotRequestId,
+        gatewayStatusCode: rawStatus || null,
+        message: `Flot webhook received for FoodOrder ${foodOrder.orderNumber} (${status})`,
+        responsePayload: body,
+        request,
+      })
       if (status === "completed") {
         await reconcileFoodOrderPayment(foodOrder.id, {
           outcome: "COMPLETED",
@@ -286,6 +527,8 @@ export async function POST(request: NextRequest) {
             flotRequestId ||
             (foodOrder.flotRequestId?.startsWith("FAIL:") ? null : foodOrder.flotRequestId),
           sourceLabel: "Flot Webhook",
+          channel: "WEBHOOK",
+          gatewayStatusCode: rawStatus || null,
           rawMetadata: body,
         })
         console.log(`[Flot Webhook] FoodOrder ${foodOrder.id} marked COMPLETED`)
@@ -309,6 +552,26 @@ export async function POST(request: NextRequest) {
               entityId: foodOrder.id,
               amount: foodOrder.totalAmount,
             })
+            await logPaymentEvent({
+              paymentSection: "FOOD_ORDER",
+              entityId: foodOrder.id,
+              entityRef: foodOrder.orderNumber,
+              foodOrderId: foodOrder.id,
+              userId: foodOrder.customerId,
+              gateway: "FLOAT",
+              eventType: "GATEWAY_REJECTED",
+              status: "FAILED",
+              previousStatus: foodOrder.paymentStatus,
+              source: "Flot Webhook",
+              channel: "WEBHOOK",
+              amount: foodOrder.totalAmount,
+              flotOrderId: orderId || foodOrder.flotOrderId,
+              flotRequestId: failMarker,
+              gatewayStatusCode: rawStatus || null,
+              errorReason: "Float payment attempt failed; food order left pending for customer retry",
+              responsePayload: body,
+              request,
+            })
           }
         }
       }
@@ -329,6 +592,27 @@ export async function POST(request: NextRequest) {
     })
 
     if (hotelBooking) {
+      await logPaymentEvent({
+        paymentSection: "HOTEL_BOOKING",
+        entityId: hotelBooking.id,
+        entityRef: hotelBooking.id,
+        hotelBookingId: hotelBooking.id,
+        userId: hotelBooking.userId,
+        gateway: "FLOAT",
+        eventType: "WEBHOOK_RECEIVED",
+        status: status === "completed" ? "COMPLETED" : status === "failed" ? "FAILED" : status.toUpperCase(),
+        previousStatus: hotelBooking.paymentStatus,
+        source: "Flot Webhook",
+        channel: "WEBHOOK",
+        amount: hotelBooking.totalPrice,
+        flotOrderId: orderId || hotelBooking.flotOrderId,
+        flotInternalOrderId: hotelBooking.flotInternalOrderId,
+        flotRequestId: flotRequestId || hotelBooking.flotRequestId,
+        gatewayStatusCode: rawStatus || null,
+        message: `Flot webhook received for HotelBooking ${hotelBooking.id} (${status})`,
+        responsePayload: body,
+        request,
+      })
       if (status === "completed") {
         await reconcileHotelBookingPayment(hotelBooking.id, {
           outcome: "COMPLETED",
@@ -338,6 +622,8 @@ export async function POST(request: NextRequest) {
             flotRequestId ||
             (hotelBooking.flotRequestId?.startsWith("FAIL:") ? null : hotelBooking.flotRequestId),
           sourceLabel: "Flot Webhook",
+          channel: "WEBHOOK",
+          gatewayStatusCode: rawStatus || null,
           rawMetadata: body,
         })
         console.log(`[Flot Webhook] HotelBooking ${hotelBooking.id} marked COMPLETED`)
@@ -361,6 +647,26 @@ export async function POST(request: NextRequest) {
               entityId: hotelBooking.id,
               amount: hotelBooking.totalPrice,
             })
+            await logPaymentEvent({
+              paymentSection: "HOTEL_BOOKING",
+              entityId: hotelBooking.id,
+              entityRef: hotelBooking.id,
+              hotelBookingId: hotelBooking.id,
+              userId: hotelBooking.userId,
+              gateway: "FLOAT",
+              eventType: "GATEWAY_REJECTED",
+              status: "FAILED",
+              previousStatus: hotelBooking.paymentStatus,
+              source: "Flot Webhook",
+              channel: "WEBHOOK",
+              amount: hotelBooking.totalPrice,
+              flotOrderId: orderId || hotelBooking.flotOrderId,
+              flotRequestId: failMarker,
+              gatewayStatusCode: rawStatus || null,
+              errorReason: "Float payment attempt failed; hotel booking left pending for customer retry",
+              responsePayload: body,
+              request,
+            })
           }
         }
       }
@@ -368,6 +674,30 @@ export async function POST(request: NextRequest) {
     }
 
     console.warn(`[Flot Webhook] No matching entity found with flotOrderId / prefix: ${orderId}`)
+    await logPaymentEvent({
+      paymentSection: orderId.startsWith("FOOD_")
+        ? "FOOD_ORDER"
+        : orderId.startsWith("HOTEL_")
+        ? "HOTEL_BOOKING"
+        : orderId.startsWith("AD_")
+        ? "SELLER_AD"
+        : orderId.startsWith("SUB_")
+        ? "SUBSCRIPTION"
+        : "ORDER",
+      correlationKey: `UNMATCHED:FLOAT:${orderId}`,
+      entityRef: orderId,
+      gateway: "FLOAT",
+      eventType: "UNMATCHED_CALLBACK",
+      status: status === "completed" ? "COMPLETED" : status === "failed" ? "FAILED" : "UNMATCHED",
+      source: "Flot Webhook",
+      channel: "WEBHOOK",
+      flotOrderId: orderId,
+      flotRequestId,
+      gatewayStatusCode: rawStatus || null,
+      message: `No matching payment entity found for Float orderId=${orderId}`,
+      responsePayload: body,
+      request,
+    })
     return NextResponse.json({ success: true, note: "Order not found" })
   } catch (error: any) {
     console.error("[Flot Webhook] Error processing webhook:", error)

@@ -7,6 +7,7 @@ import { SubscriptionPlan, SubscriptionStatus } from "@prisma/client"
 import { validateSellerCoupon, recordSellerCouponUsage } from "@/lib/coupons"
 import { createPlanSnapshot, activateOrQueuePurchase } from "@/lib/subscriptions"
 import { PlanType } from "@prisma/client"
+import { buildPaymentCorrelationKey, logPaymentEvent } from "@/lib/payment-logger"
 
 export async function POST(request: NextRequest) {
   const session = await auth()
@@ -96,6 +97,35 @@ export async function POST(request: NextRequest) {
 
   const baseUrl = process.env.NEXTAUTH_URL || ""
   const subscriptionBase = `${baseUrl}/service-seller/subscription`
+  const startMs = Date.now()
+  const checkoutAttemptId = `stripe_${seller.id}_${startMs}`
+  const correlationKey = buildPaymentCorrelationKey("SUBSCRIPTION", checkoutAttemptId)
+  const logEntityId = seller.subscription?.id || seller.id
+  const planRef = plan.displayName || plan.name
+
+  await logPaymentEvent({
+    paymentSection: "SUBSCRIPTION",
+    correlationKey,
+    entityId: logEntityId,
+    entityRef: planRef,
+    userId: session.user.id,
+    gateway: "STRIPE",
+    eventType: "INITIATED",
+    status: "INITIATED",
+    source: "Service Seller Subscription Checkout",
+    channel: "CHECKOUT",
+    amount: finalPaidPrice,
+    payerEmail: session.user.email,
+    requestPayload: {
+      sellerId: seller.id,
+      planId: plan.id,
+      planName: plan.name,
+      couponId: appliedCoupon?.id || null,
+      couponCode: appliedCoupon?.code || null,
+    },
+    request,
+  })
+
   try {
     const checkoutSession = await createSubscriptionSession({
       priceId: `price_${plan.name.toLowerCase()}`,
@@ -104,9 +134,57 @@ export async function POST(request: NextRequest) {
       cancelUrl: `${subscriptionBase}?canceled=true`,
       metadata: { sellerId: seller.id, planId: plan.id, couponId: appliedCoupon?.id || "" },
     })
+
+    await logPaymentEvent({
+      paymentSection: "SUBSCRIPTION",
+      correlationKey,
+      entityId: logEntityId,
+      entityRef: planRef,
+      userId: session.user.id,
+      gateway: "STRIPE",
+      eventType: "HOLD_PENDING",
+      status: "PENDING",
+      previousStatus: "INITIATED",
+      source: "Service Seller Subscription Checkout",
+      channel: "CHECKOUT",
+      amount: finalPaidPrice,
+      payerEmail: session.user.email,
+      gatewayTxnId: checkoutSession.id || null,
+      httpStatus: 200,
+      durationMs: Date.now() - startMs,
+      responsePayload: {
+        sessionId: checkoutSession.id,
+        hasUrl: Boolean(checkoutSession.url),
+      },
+      request,
+    })
+
     return NextResponse.json({ url: checkoutSession.url || null })
   } catch (error) {
     console.error("Checkout session error:", error)
+    await logPaymentEvent({
+      paymentSection: "SUBSCRIPTION",
+      correlationKey,
+      entityId: logEntityId,
+      entityRef: planRef,
+      userId: session.user.id,
+      gateway: "STRIPE",
+      eventType: "GATEWAY_REJECTED",
+      status: "FAILED",
+      previousStatus: "INITIATED",
+      source: "Service Seller Subscription Checkout",
+      channel: "CHECKOUT",
+      amount: finalPaidPrice,
+      payerEmail: session.user.email,
+      httpStatus: 500,
+      durationMs: Date.now() - startMs,
+      errorReason: error instanceof Error ? error.message : "Stripe checkout session creation failed",
+      requestPayload: {
+        sellerId: seller.id,
+        planId: plan.id,
+      },
+      request,
+    })
     return NextResponse.json({ error: "Checkout failed" }, { status: 500 })
   }
 }

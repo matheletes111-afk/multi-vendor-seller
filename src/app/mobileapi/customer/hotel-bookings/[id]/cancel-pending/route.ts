@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { getMobileCustomerAuth } from "@/app/mobileapi/_helpers/customer-auth"
 import { prisma } from "@/lib/prisma"
 import { verifyCustomerHotelBookingPayment } from "@/lib/afrimoney-reconcile"
+import { logPaymentEvent } from "@/lib/payment-logger"
 
 export const dynamic = "force-dynamic"
 
@@ -73,6 +74,28 @@ export async function POST(
   await prisma.couponUsage.deleteMany({
     where: { hotelBookingId: booking.id },
   }).catch(() => null)
+
+  await logPaymentEvent({
+    paymentSection: "HOTEL_BOOKING",
+    entityId: booking.id,
+    entityRef: booking.id,
+    hotelBookingId: booking.id,
+    userId: authStatus.userId,
+    gateway: booking.paymentMethod,
+    eventType: "CANCELLED",
+    status: "CANCELLED",
+    previousStatus: booking.paymentStatus,
+    source: "Mobile Customer Cancel Pending",
+    channel: "MOBILE",
+    amount: booking.totalPrice,
+    payerPhone: booking.afriMsisdn,
+    gatewayTxnId: booking.afriTxnId,
+    gatewayFtxnId: booking.afriFtxnId,
+    flotOrderId: booking.flotOrderId,
+    flotInternalOrderId: booking.flotInternalOrderId,
+    message: "Mobile customer cancelled pending hotel booking before payment completion",
+    request,
+  })
 
   return NextResponse.json({
     success: true,

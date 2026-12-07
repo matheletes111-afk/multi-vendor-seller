@@ -128,6 +128,14 @@ export const BACKOFFICE_MODULES: PermissionModule[] = [
     basePath: "/admin/registration-logs",
     allowedPrefixes: ["/admin/registration-logs", "/api/admin/registration-logs"],
   },
+  {
+    key: "payment-logs",
+    label: "Payment Logs",
+    category: "Master",
+    description: "End-to-end payment lifecycle logs, holds, gateway calls, webhooks, callbacks, and errors across all sections",
+    basePath: "/admin/payment-logs",
+    allowedPrefixes: ["/admin/payment-logs", "/api/admin/payment-logs"],
+  },
 
 
   // ── 2. PRODUCTS & SERVICES ──

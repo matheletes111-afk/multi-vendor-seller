@@ -14,7 +14,8 @@ import {
   Leaf,
   Drumstick,
   ChevronDown,
-  RefreshCw
+  RefreshCw,
+  X
 } from "lucide-react"
 import { Input } from "@/ui/input"
 import { Button } from "@/ui/button"
@@ -406,11 +407,33 @@ function RestaurantCard({
         )}
       </div>
 
-      {/* Horizontal Food Items Strip */}
-      {resto.previewFoods.length > 0 && (
+      {/* Horizontal Food Items Strip or Empty Dish Placeholder */}
+      {resto.previewFoods.length > 0 ? (
         <div className="px-5 pb-4">
-          <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-2">Popular Dishes</p>
           <FoodScrollStrip foods={resto.previewFoods} restaurantId={resto.id} onFoodClick={onFoodClick} />
+        </div>
+      ) : (
+        <div className="px-5 pb-4 flex-1 flex flex-col">
+          <div className="flex items-center justify-between px-0.5 mb-1.5">
+            <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Popular Dishes</p>
+            <span className="text-[10px] font-bold text-slate-400">Menu Coming Soon</span>
+          </div>
+          <div className="flex-1 min-h-[144px] sm:min-h-[156px] rounded-2xl border border-dashed border-slate-200 bg-gradient-to-br from-slate-50/90 via-white to-emerald-50/40 px-4 py-4 flex flex-col items-center justify-center text-center gap-2 group-hover:border-emerald-300/80 group-hover:from-emerald-50/30 transition-colors">
+            <div className="h-10 w-10 rounded-2xl bg-white border border-slate-200/80 shadow-2xs flex items-center justify-center text-slate-400 group-hover:text-emerald-600 group-hover:border-emerald-200 transition-colors">
+              <Utensils className="h-4 w-4" />
+            </div>
+            <div className="space-y-0.5">
+              <p className="text-xs font-extrabold text-slate-700">
+                No dishes uploaded yet
+              </p>
+              <p className="text-[11px] font-medium text-slate-400 max-w-[230px] leading-snug">
+                This restaurant hasn&apos;t added menu items yet. Check back soon.
+              </p>
+            </div>
+            <span className="mt-0.5 inline-flex items-center gap-1 rounded-full bg-white border border-slate-200/80 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700 shadow-2xs group-hover:bg-emerald-600 group-hover:text-white group-hover:border-emerald-600 transition-colors">
+              View Restaurant <ChevronRight className="h-3 w-3" />
+            </span>
+          </div>
         </div>
       )}
     </div>
@@ -456,16 +479,20 @@ function RestaurantsDirectoryPageContent() {
   const sponsoredScrollRef = useRef<HTMLDivElement>(null)
 
   const [initialLoading, setInitialLoading] = useState(true)
+  const latestRequestIdRef = useRef(0)
 
-  const fetchRestaurants = async () => {
+  const fetchRestaurants = async (queryOverride?: string) => {
+    const requestId = ++latestRequestIdRef.current
+    const activeQuery = (queryOverride ?? searchQuery).trim()
     setLoading(true)
     try {
       let url = "/api/customer/restaurants?"
-      if (searchQuery) url += `q=${encodeURIComponent(searchQuery)}&`
+      if (activeQuery) url += `q=${encodeURIComponent(activeQuery)}&`
       if (selectedCuisine && selectedCuisine !== "ALL") url += `cuisine=${encodeURIComponent(selectedCuisine)}&`
 
       const res = await fetch(url)
       const data = await res.json()
+      if (requestId !== latestRequestIdRef.current) return
       if (data.success) {
         let list = data.data as Restaurant[]
         if (selectedRating !== null) {
@@ -486,10 +513,13 @@ function RestaurantsDirectoryPageContent() {
         if (data.cuisines) setCuisines(data.cuisines)
       }
     } catch (error) {
+      if (requestId !== latestRequestIdRef.current) return
       console.error("Failed to load restaurants:", error)
     } finally {
-      setLoading(false)
-      setInitialLoading(false)
+      if (requestId === latestRequestIdRef.current) {
+        setLoading(false)
+        setInitialLoading(false)
+      }
     }
   }
 
@@ -552,6 +582,12 @@ function RestaurantsDirectoryPageContent() {
     fetchRestaurants()
     setVisibleCount(50)
   }, [searchQuery, selectedCuisine, selectedRating, pureVeg, nonVeg, sortBy])
+
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault()
+    setVisibleCount(50)
+    fetchRestaurants()
+  }
 
   // Extract all preview foods for randomVeg and randomNonVeg 4-card sections + fallbacks
   const { displayVegFoods, displayNonVegFoods, displayTopRestaurants } = useMemo(() => {
@@ -1019,17 +1055,38 @@ function RestaurantsDirectoryPageContent() {
             </div>
 
             {/* Search Input Bar */}
-            <div className="flex flex-col sm:flex-row items-center gap-3">
-              <div className="relative w-full">
-                <Search className="absolute left-4 top-3.5 h-5 w-5 text-slate-400" />
+            <form
+              onSubmit={handleSearchSubmit}
+              className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3"
+            >
+              <div className="relative flex-1 w-full">
+                <Search className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-slate-400 pointer-events-none" />
                 <Input
+                  type="text"
                   placeholder="Search by restaurant name, food item, or city..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="pl-12 h-12 rounded-2xl border-slate-200 bg-slate-50 text-slate-900 placeholder:text-slate-400 text-sm focus-visible:ring-emerald-500 font-medium shadow-2xs"
+                  className="pl-12 pr-10 h-12 rounded-2xl border-slate-200 bg-slate-50 text-slate-900 placeholder:text-slate-400 text-sm focus-visible:ring-emerald-500 font-medium shadow-2xs"
                 />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    aria-label="Clear search"
+                    className="absolute right-3.5 top-1/2 -translate-y-1/2 rounded-full p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 transition-colors cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
               </div>
-            </div>
+              <Button
+                type="submit"
+                className="h-12 px-7 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md shadow-emerald-500/15 shrink-0 flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Search className="h-4 w-4" />
+                <span>Search</span>
+              </Button>
+            </form>
 
             {/* Filter Pills Bar */}
             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">

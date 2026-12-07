@@ -9,24 +9,9 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from "@/ui/label"
 import { Textarea } from "@/ui/textarea"
 import { 
-  Building2, 
   ArrowLeft, 
-  CheckCircle2, 
-  AlertCircle, 
-  Ban, 
   Mail, 
-  Phone, 
-  MapPin, 
-  Calendar,
-  CreditCard,
-  Briefcase,
-  UtensilsCrossed as RestaurantIcon,
-  ExternalLink,
-  ShieldCheck,
-  Globe,
-  Utensils,
   BarChart3,
-  Percent
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { RestaurantSellerDetailsView } from "@/components/admin/sellers/restaurant-seller-details-view"
@@ -34,7 +19,6 @@ import { CommissionModal } from "@/components/admin/sellers/commission-modal"
 import { SellerEmailModal, type SellerEmailTarget } from "@/components/admin/sellers/seller-email-modal"
 import { AdminPaymentUnlockButton } from "@/components/admin/admin-payment-unlock-button"
 import Link from "next/link"
-import { evaluateSellerDocuments } from "@/lib/seller-approval-validation"
 
 
 interface RestaurantSellerDetailClientProps {
@@ -51,7 +35,6 @@ export function RestaurantSellerDetailClient({ seller, plans = [] }: RestaurantS
   const [feedback, setFeedback] = useState("")
   const [emailModalTarget, setEmailModalTarget] = useState<SellerEmailTarget | null>(null)
   const [isCommissionDialogOpen, setIsCommissionDialogOpen] = useState(false)
-  const docEval = evaluateSellerDocuments(seller, "RESTAURANT")
 
   const handleStatusUpdate = async (id: string, action: string, feedbackText?: string) => {
     try {
@@ -107,121 +90,73 @@ export function RestaurantSellerDetailClient({ seller, plans = [] }: RestaurantS
   }
 
   return (
-    <div className="p-8 max-w-[1600px] mx-auto space-y-8">
+    <div className="p-4 sm:p-6 lg:p-8 max-w-[1600px] mx-auto space-y-6">
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
-        <div className="flex items-center gap-4">
-          <Button variant="ghost" size="icon" className="rounded-full h-12 w-12 bg-white shadow-sm border border-slate-200" onClick={handleBack} title={getBackLabel()}>
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="flex items-center gap-4 min-w-0">
+          <Button variant="ghost" size="icon" className="rounded-full h-11 w-11 bg-white shadow-sm border border-slate-200 shrink-0" onClick={handleBack} title={getBackLabel()}>
             <ArrowLeft className="h-5 w-5" />
           </Button>
-          <div>
-            <div className="flex items-center gap-3 mb-1">
-              <h1 className="text-3xl font-black tracking-tight text-slate-900">{seller.businessInfo?.businessName || "Restaurant Partner"}</h1>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5 mb-0.5">
+              <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-slate-900 truncate">{seller.businessInfo?.businessName || "Restaurant Partner"}</h1>
               <Badge className={cn(
-                "rounded-full px-4 py-1 text-[10px] font-bold uppercase tracking-widest border-none",
+                "rounded-full px-3.5 py-1 text-[10px] font-bold uppercase tracking-widest border-none shrink-0",
                 seller.isApproved ? "bg-emerald-500 text-white" : "bg-amber-500 text-white"
               )}>
                 {seller.isApproved ? "Verified Partner" : "Verification Pending"}
               </Badge>
               {seller.isSuspended && (
-                <Badge variant="destructive" className="rounded-full px-4 py-1 text-[10px] font-black uppercase tracking-widest animate-pulse">Account Suspended</Badge>
+                <Badge variant="destructive" className="rounded-full px-3.5 py-1 text-[10px] font-black uppercase tracking-widest animate-pulse shrink-0">Account Suspended</Badge>
               )}
             </div>
-            <p className="text-slate-500 font-medium flex items-center gap-2">
-              <Mail className="h-4 w-4" /> {seller.user?.email?.toLowerCase() || "No email"} • {returnUrlParam?.includes("all-sellers") ? "All Sellers Directory" : `ID: ${seller.id}`}
+            <p className="text-slate-500 text-sm font-medium flex items-center gap-2 truncate">
+              <Mail className="h-4 w-4 shrink-0" /> {seller.user?.email?.toLowerCase() || "No email"} • {returnUrlParam?.includes("all-sellers") ? "All Sellers Directory" : `ID: ${seller.id}`}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-3 flex-wrap">
+        <div className="flex items-center gap-3 flex-wrap shrink-0">
           <AdminPaymentUnlockButton
             partnerType="SELLER_RESTAURANT"
             partnerId={seller.id}
             partnerName={seller.businessInfo?.businessName || seller.user?.name}
             isAccepted={Boolean(seller.isApproved || seller.status === "APPROVED")}
-            className="rounded-full h-12 shadow-sm"
+            className="rounded-full h-10 shadow-sm"
           />
           <Link
             href={`/admin/restaurant-sellers/${seller.id}/analytics${returnUrlParam ? `?returnUrl=${encodeURIComponent(returnUrlParam)}` : ""}`}
-            className="inline-flex items-center gap-1.5 px-4 h-12 rounded-full border border-violet-200 dark:border-violet-800 bg-violet-50/80 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300 hover:bg-violet-100 dark:hover:bg-violet-900/60 text-xs font-bold transition-all shadow-sm"
+            className="inline-flex items-center gap-1.5 px-4 h-10 rounded-full border border-violet-200 dark:border-violet-800 bg-violet-50/80 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300 hover:bg-violet-100 dark:hover:bg-violet-900/60 text-xs font-bold transition-all shadow-sm"
             title="View Dedicated Analytics"
           >
             <BarChart3 className="h-4 w-4" />
             <span>Analytics</span>
           </Link>
-          {!seller.isApproved && (
-            <>
-              <Button 
-                variant="outline" 
-                className="rounded-full border-blue-200 text-blue-700 hover:bg-blue-50 font-bold px-6 h-12 uppercase tracking-widest text-[10px]"
-                onClick={() => openFeedbackDialog(seller.id, "correction")}
-                disabled={!!actionLoading}
-              >
-                Request Correction
-              </Button>
-              <Button 
-                className={cn(
-                  "rounded-full font-bold px-8 h-12 uppercase tracking-widest text-[10px] transition-all",
-                  !docEval.isComplete
-                    ? "bg-slate-200 text-slate-400 dark:bg-slate-800 dark:text-slate-500 cursor-not-allowed shadow-none"
-                    : "bg-emerald-600 hover:bg-emerald-700 text-white shadow-lg shadow-emerald-200"
-                )}
-                onClick={() => handleStatusUpdate(seller.id, "approve")}
-                disabled={!!actionLoading || !docEval.isComplete}
-                title={!docEval.isComplete ? `Cannot approve: ${docEval.missingCount} required document(s) missing (${docEval.missingDocuments.join(", ")})` : "Approve Partner"}
-              >
-                Approve Partner
-              </Button>
-            </>
-          )}
-          {seller.isApproved && (
-             seller.isSuspended ? (
-              <Button 
-                className="rounded-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-8 h-12 uppercase tracking-widest text-[10px]"
-                onClick={() => handleStatusUpdate(seller.id, "unsuspend")}
-                disabled={!!actionLoading}
-              >
-                Lift Suspension
-              </Button>
-             ) : (
-              <Button 
-                variant="destructive"
-                className="rounded-full font-bold px-8 h-12 uppercase tracking-widest text-[10px]"
-                onClick={() => handleStatusUpdate(seller.id, "suspend")}
-                disabled={!!actionLoading}
-              >
-                Suspend Partner
-              </Button>
-             )
-          )}
         </div>
       </div>
 
-      <div className="grid gap-8 lg:grid-cols-12">
-        <div className="lg:col-span-12">
-          <RestaurantSellerDetailsView 
-            seller={{ ...seller, plans }}
-            actionLoading={actionLoading}
-            onApprove={(id) => handleStatusUpdate(id, "approve")}
-            onSuspend={(id) => handleStatusUpdate(id, "suspend")}
-            onUnsuspend={(id) => handleStatusUpdate(id, "unsuspend")}
-            onOpenCorrection={(id) => openFeedbackDialog(id, "correction")}
-            onOpenReject={(id) => openFeedbackDialog(id, "reject")}
-            onOpenCommission={() => setIsCommissionDialogOpen(true)}
-            onSendEmail={(id) =>
-              setEmailModalTarget({
-                id,
-                name: seller.user?.name,
-                businessName: seller.businessInfo?.businessName,
-                email: seller.user?.email,
-                phone: seller.user?.phone || seller.businessInfo?.pocContact,
-                phoneCountryCode: seller.user?.phoneCountryCode,
-                sellerType: "RESTAURANT",
-              })
-            }
-          />
-        </div>
-      </div>
+      <RestaurantSellerDetailsView
+        seller={{ ...seller, plans }}
+        actionLoading={actionLoading}
+        hideAnalytics
+        onApprove={(id) => handleStatusUpdate(id, "approve")}
+        onSuspend={(id) => handleStatusUpdate(id, "suspend")}
+        onUnsuspend={(id) => handleStatusUpdate(id, "unsuspend")}
+        onOpenCorrection={(id) => openFeedbackDialog(id, "correction")}
+        onOpenReject={(id) => openFeedbackDialog(id, "reject")}
+        onOpenCommission={() => setIsCommissionDialogOpen(true)}
+        onSendEmail={(id) =>
+          setEmailModalTarget({
+            id,
+            name: seller.user?.name,
+            businessName: seller.businessInfo?.businessName,
+            email: seller.user?.email,
+            phone: seller.user?.phone || seller.businessInfo?.pocContact,
+            phoneCountryCode: seller.user?.phoneCountryCode,
+            sellerType: "RESTAURANT",
+          })
+        }
+      />
 
       {/* Feedback Dialog */}
       <Dialog open={rejectDialog.open} onOpenChange={val => !val && setRejectDialog({ open: false, id: "", action: "" })}>
@@ -248,12 +183,12 @@ export function RestaurantSellerDetailClient({ seller, plans = [] }: RestaurantS
             <Button 
               className={cn(
                 "rounded-full font-bold px-8 uppercase tracking-widest text-[10px]",
-                rejectDialog.action === "REJECTED" ? "bg-red-600 hover:bg-red-700" : "bg-blue-600 hover:bg-blue-700"
+                rejectDialog.action === "reject" || rejectDialog.action === "REJECTED" ? "bg-red-600 hover:bg-red-700" : "bg-blue-600 hover:bg-blue-700"
               )}
               onClick={() => handleStatusUpdate(rejectDialog.id, rejectDialog.action, feedback)}
               disabled={!feedback.trim() || !!actionLoading}
             >
-              Confirm {rejectDialog.action === "REJECTED" ? "Rejection" : "Correction Request"}
+              Confirm {rejectDialog.action === "reject" || rejectDialog.action === "REJECTED" ? "Rejection" : "Correction Request"}
             </Button>
           </DialogFooter>
         </DialogContent>

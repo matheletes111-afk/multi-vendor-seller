@@ -7,20 +7,12 @@ import { Badge } from "@/ui/badge"
 import { Button } from "@/ui/button"
 import { DocumentThumbnail } from "@/components/admin/document-viewer"
 import { SellerSubscriptionDetailsCard } from "@/components/admin/sellers/seller-subscription-details-card"
+import { SellerDetailActionsBar } from "@/components/admin/sellers/seller-detail-actions-bar"
 import {
-  User,
-  Mail,
   Phone,
-  Smartphone,
-  FileText,
   Scale,
-  MapPin,
-  Building2,
   CreditCard,
   Fingerprint,
-  Handshake,
-  Check,
-  X,
   AlertCircle,
   CheckCircle,
   ImageIcon,
@@ -30,14 +22,13 @@ import {
   ShieldCheck,
   UserCheck,
   Globe,
-  BarChart3
 } from "lucide-react"
-import Link from "next/link"
-import { evaluateSellerDocuments } from "@/lib/seller-approval-validation"
 
 interface RestaurantSellerDetailsViewProps {
   seller: any
   actionLoading?: string | null
+  hideStatusActions?: boolean
+  hideAnalytics?: boolean
   onApprove?: (id: string) => void
   onSuspend?: (id: string) => void
   onUnsuspend?: (id: string) => void
@@ -89,6 +80,8 @@ function parseJsonArray(val: any): string[] {
 export function RestaurantSellerDetailsView({
   seller,
   actionLoading,
+  hideStatusActions = false,
+  hideAnalytics = false,
   onApprove,
   onSuspend,
   onUnsuspend,
@@ -103,8 +96,25 @@ export function RestaurantSellerDetailsView({
   const services = parseJsonArray(seller.serviceTypes)
 
   return (
-    <div className="space-y-8 animate-in slide-in-from-top-4 duration-500">
-      <div className="grid gap-6 md:grid-cols-2 2xl:grid-cols-3">
+    <div className="space-y-6 animate-in slide-in-from-top-4 duration-500">
+      <SellerDetailActionsBar
+        seller={seller}
+        sellerType="RESTAURANT"
+        totalSteps={6}
+        analyticsHref={`/admin/restaurant-sellers/${seller.id}/analytics`}
+        actionLoading={actionLoading}
+        hideStatusActions={hideStatusActions}
+        hideAnalytics={hideAnalytics}
+        onApprove={onApprove}
+        onSuspend={onSuspend}
+        onUnsuspend={onUnsuspend}
+        onOpenCorrection={onOpenCorrection}
+        onOpenReject={onOpenReject}
+        onSendEmail={onSendEmail}
+        onOpenCommission={onOpenCommission}
+      />
+
+      <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-3">
 
         {/* Brand Assets */}
         <Card className="border border-muted/50 shadow-xl bg-background rounded-3xl overflow-hidden flex flex-col border-l-4 border-l-rose-500/40">
@@ -217,9 +227,9 @@ export function RestaurantSellerDetailsView({
             </div>
             
             <div className="pt-4 border-t space-y-2">
-                <div className="flex justify-between items-center"><span className="text-[10px] font-medium text-muted-foreground/60 uppercase tracking-tighter">Legal Business Name</span><span className="text-xs font-black">{seller.businessInfo?.businessName || "—"}</span></div>
-                <div className="flex justify-between items-center"><span className="text-[10px] font-medium text-muted-foreground/60 uppercase tracking-tighter">Business Type</span><span className="text-xs font-bold">{seller.businessInfo?.businessType || "—"}</span></div>
-                <div className="flex justify-between items-center"><span className="text-[10px] font-medium text-muted-foreground/60 uppercase tracking-tighter">Tax / GST ID</span><span className="text-xs font-bold">{seller.businessInfo?.taxIdNumber || "—"}</span></div>
+                <div className="flex justify-between items-center gap-3"><span className="text-[10px] font-medium text-muted-foreground/60 uppercase tracking-tighter shrink-0">Legal Business Name</span><span className="text-xs font-black text-right break-words">{seller.businessInfo?.businessName || "—"}</span></div>
+                <div className="flex justify-between items-center gap-3"><span className="text-[10px] font-medium text-muted-foreground/60 uppercase tracking-tighter shrink-0">Business Type</span><span className="text-xs font-bold text-right break-words">{seller.businessInfo?.businessType || "—"}</span></div>
+                <div className="flex justify-between items-center gap-3"><span className="text-[10px] font-medium text-muted-foreground/60 uppercase tracking-tighter shrink-0">Tax / GST ID</span><span className="text-xs font-bold text-right break-all">{seller.businessInfo?.taxIdNumber || "—"}</span></div>
             </div>
           </CardContent>
         </Card>
@@ -265,8 +275,8 @@ export function RestaurantSellerDetailsView({
                 </div>
             </div>
             <div className="pt-2 border-t space-y-2">
-                <div className="flex justify-between items-center"><span className="text-[10px] font-medium text-muted-foreground/60 uppercase tracking-tighter">ID Type</span><span className="text-xs font-bold">{seller.kyc?.idType || "—"}</span></div>
-                <div className="flex justify-between items-center"><span className="text-[10px] font-medium text-muted-foreground/60 uppercase tracking-tighter">ID Number</span><span className="text-xs font-black">{seller.kyc?.idNumber || "—"}</span></div>
+                <div className="flex justify-between items-center gap-3"><span className="text-[10px] font-medium text-muted-foreground/60 uppercase tracking-tighter shrink-0">ID Type</span><span className="text-xs font-bold text-right">{seller.kyc?.idType || "—"}</span></div>
+                <div className="flex justify-between items-center gap-3"><span className="text-[10px] font-medium text-muted-foreground/60 uppercase tracking-tighter shrink-0">ID Number</span><span className="text-xs font-black text-right break-all">{seller.kyc?.idNumber || "—"}</span></div>
             </div>
           </CardContent>
         </Card>
@@ -332,11 +342,11 @@ export function RestaurantSellerDetailsView({
                         <span className="text-base font-black text-emerald-900">{seller.bankDetails?.accountHolderName || "—"}</span>
                     </div>
                     <div className="space-y-3">
-                       <div className="flex justify-between items-center"><span className="text-[10px] font-medium text-muted-foreground/60 uppercase tracking-tighter">Bank Name</span><span className="text-sm font-bold">{seller.bankDetails?.bankName || "—"}</span></div>
-                       <div className="flex justify-between items-center"><span className="text-[10px] font-medium text-muted-foreground/60 uppercase tracking-tighter">Account Number</span><span className="text-sm font-black tracking-wider">{seller.bankDetails?.accountNumber || "—"}</span></div>
-                       <div className="flex justify-between items-center"><span className="text-[10px] font-medium text-muted-foreground/60 uppercase tracking-tighter">Branch Name</span><span className="text-sm font-bold">{seller.bankDetails?.branchName || "—"}</span></div>
-                       <div className="flex justify-between items-center"><span className="text-[10px] font-medium text-muted-foreground/60 uppercase tracking-tighter">BBAN Number</span><span className="text-sm font-black">{seller.bankDetails?.bbanNumber || "—"}</span></div>
-                       <div className="flex justify-between items-center"><span className="text-[10px] font-medium text-muted-foreground/60 uppercase tracking-tighter">Payout Channel</span><Badge className="bg-emerald-500/10 text-emerald-700 border-none rounded-full font-medium text-[9px] uppercase tracking-widest">{seller.bankDetails?.preferredPayoutMethod || "Bank Transfer"}</Badge></div>
+                       <div className="flex justify-between items-center gap-3"><span className="text-[10px] font-medium text-muted-foreground/60 uppercase tracking-tighter shrink-0">Bank Name</span><span className="text-sm font-bold text-right break-words">{seller.bankDetails?.bankName || "—"}</span></div>
+                       <div className="flex justify-between items-center gap-3"><span className="text-[10px] font-medium text-muted-foreground/60 uppercase tracking-tighter shrink-0">Account Number</span><span className="text-sm font-black tracking-wider text-right break-all">{seller.bankDetails?.accountNumber || "—"}</span></div>
+                       <div className="flex justify-between items-center gap-3"><span className="text-[10px] font-medium text-muted-foreground/60 uppercase tracking-tighter shrink-0">Branch Name</span><span className="text-sm font-bold text-right break-words">{seller.bankDetails?.branchName || "—"}</span></div>
+                       <div className="flex justify-between items-center gap-3"><span className="text-[10px] font-medium text-muted-foreground/60 uppercase tracking-tighter shrink-0">BBAN Number</span><span className="text-sm font-black text-right break-all">{seller.bankDetails?.bbanNumber || "—"}</span></div>
+                       <div className="flex justify-between items-center gap-3"><span className="text-[10px] font-medium text-muted-foreground/60 uppercase tracking-tighter shrink-0">Payout Channel</span><Badge className="bg-emerald-500/10 text-emerald-700 border-none rounded-full font-medium text-[9px] uppercase tracking-widest">{seller.bankDetails?.preferredPayoutMethod || "Bank Transfer"}</Badge></div>
                     </div>
                     <div className="pt-4 border-t grid grid-cols-2 gap-3">
                        <div>
@@ -400,146 +410,9 @@ export function RestaurantSellerDetailsView({
           plans={seller.plans || []}
           sellerType="RESTAURANT"
           sellerId={seller.id}
+          className="md:col-span-2 xl:col-span-3"
         />
       </div>
-
-      {/* Footer Actions */}
-      {(() => {
-        const docEval = evaluateSellerDocuments(seller, "RESTAURANT")
-        return (
-          <>
-            {!seller.isApproved && !docEval.isComplete && (
-              <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 flex items-start gap-3 mt-4">
-                <AlertCircle className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
-                    Approval Blocked: {docEval.missingCount} Required Document(s) Missing
-                  </p>
-                  <p className="text-[11px] text-amber-700 dark:text-amber-300">
-                    Missing: <span className="font-semibold">{docEval.missingDocuments.join(", ")}</span>. All required business, identity, Food Hygiene license, culinary media, and legal agreement documents must be completed by the restaurant partner before approval.
-                  </p>
-                </div>
-              </div>
-            )}
-
-            <div className="flex flex-col md:flex-row items-center justify-between gap-8 p-6 bg-muted/10 rounded-[2rem] border-2 border-dashed border-muted/50 mt-4">
-              <div className="flex items-center gap-6">
-                <div className="space-y-1">
-                  <div className="text-[10px] font-medium uppercase tracking-widest text-muted-foreground/60 flex items-center gap-2">
-                    Onboarding Progress {seller.onboardingCompleted && <CheckCircle className="h-3 w-3 text-emerald-500" />}
-                  </div>
-                  <div className="text-sm font-medium flex items-center gap-2">
-                    <Badge variant="outline" className="border-indigo-200 bg-indigo-50 text-indigo-700 uppercase font-black text-[9px] tracking-widest">
-                      Step {seller.onboardingStep} of 6
-                    </Badge>
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center gap-3">
-                {seller.isSuspended && (
-                  <Badge className="bg-red-100 text-red-700 border-red-200 px-4 py-2 rounded-2xl font-black uppercase tracking-widest text-[10px] animate-pulse">
-                    Account Suspended
-                  </Badge>
-                )}
-                {!seller.isApproved && (
-                  <div className="flex items-center gap-3">
-                    <Button
-                      className="rounded-full bg-blue-600 hover:bg-blue-700 font-bold px-6 uppercase tracking-widest text-[10px] h-10"
-                      disabled={!!actionLoading}
-                      onClick={() => onOpenCorrection?.(seller.id)}
-                    >
-                      Send Correction
-                    </Button>
-                    <Button
-                      className={cn(
-                        "rounded-full font-bold px-8 uppercase tracking-widest text-[10px] h-10 transition-all",
-                        !docEval.isComplete
-                          ? "bg-slate-200 text-slate-400 dark:bg-slate-800 dark:text-slate-500 cursor-not-allowed shadow-none"
-                          : "bg-green-600 hover:bg-green-700 text-white"
-                      )}
-                      disabled={!!actionLoading || !docEval.isComplete}
-                      onClick={() => onApprove?.(seller.id)}
-                      title={!docEval.isComplete ? `Cannot approve: ${docEval.missingCount} required documents missing (${docEval.missingDocuments.join(", ")})` : "Approve Partner"}
-                    >
-                      Approve Partner
-                    </Button>
-                    <Button
-                      className="rounded-full bg-red-600 hover:bg-red-700 font-bold px-6 uppercase tracking-widest text-[10px] h-10"
-                      disabled={!!actionLoading}
-                      onClick={() => onOpenReject?.(seller.id)}
-                    >
-                      Reject
-                    </Button>
-                  </div>
-                )}
-                <div className="inline-flex items-center gap-2">
-                  <Button
-                    variant="outline"
-                    className="rounded-full font-bold px-5 uppercase tracking-widest text-[10px] h-10 border-amber-200 text-amber-700 hover:bg-amber-50"
-                    onClick={() => onOpenCommission?.(seller.id, seller.commissionRate ?? "")}
-                  >
-                    Set Commission
-                  </Button>
-                  <Badge
-                    variant="secondary"
-                    className={cn(
-                      "text-[10px] font-semibold px-2.5 py-1 rounded-full border",
-                      seller.commissionRate != null
-                        ? "bg-purple-50 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300 border-purple-200/80"
-                        : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 border-slate-200"
-                    )}
-                    title={seller.commissionRate != null ? "Individual custom commission rate" : "Platform base commission rate set by admin"}
-                  >
-                    {seller.commissionRate != null
-                      ? `${seller.commissionRate}% (Custom)`
-                      : `${seller.baseCommissionRate ?? 10}% (Base)`}
-                  </Badge>
-                </div>
-                <Link
-                  href={`/admin/restaurant-sellers/${seller.id}/analytics`}
-                  className="inline-flex items-center rounded-full font-bold px-5 border border-violet-200 dark:border-violet-800 text-violet-700 dark:text-violet-300 hover:bg-violet-50 dark:hover:bg-violet-950 uppercase tracking-widest text-[10px] h-10 gap-1.5 transition-colors"
-                >
-                  <BarChart3 className="h-3.5 w-3.5" />
-                  Analytics
-                </Link>
-                {seller.user?.email ? (
-                  <Button
-                    variant="outline"
-                    className="rounded-full font-bold px-6 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950 uppercase tracking-widest text-[10px] h-10 gap-1.5"
-                    onClick={() => onSendEmail?.(seller.id)}
-                  >
-                    <Mail className="h-3.5 w-3.5" />
-                    Email Partner
-                  </Button>
-                ) : (seller.user?.phone || seller.businessInfo?.pocContact) ? (
-                  <Button
-                    variant="outline"
-                    className="rounded-full font-bold px-6 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950 uppercase tracking-widest text-[10px] h-10 gap-1.5"
-                    onClick={() => onSendEmail?.(seller.id)}
-                  >
-                    <Smartphone className="h-3.5 w-3.5" />
-                    SMS Partner
-                  </Button>
-                ) : (
-                  <Button
-                    variant="outline"
-                    disabled
-                    className="rounded-full font-bold px-6 border-slate-200 text-slate-400 uppercase tracking-widest text-[10px] h-10 gap-1.5 cursor-not-allowed opacity-50"
-                  >
-                    <Mail className="h-3.5 w-3.5" />
-                    Email Partner
-                  </Button>
-                )}
-                {seller.isSuspended ? (
-                  <Button className="rounded-full font-bold px-8 bg-emerald-600 hover:bg-emerald-700 text-white uppercase tracking-widest text-[10px] h-10 shadow-lg shadow-emerald-100" disabled={!!actionLoading} onClick={() => onUnsuspend?.(seller.id)}>Activate Partner</Button>
-                ) : (
-                  seller.isApproved && <Button variant="destructive" className="rounded-full font-bold px-8 uppercase tracking-widest text-[10px] h-10" disabled={!!actionLoading} onClick={() => onSuspend?.(seller.id)}>Suspend Partner</Button>
-                )}
-              </div>
-            </div>
-          </>
-        )
-      })()}
     </div>
   )
 }

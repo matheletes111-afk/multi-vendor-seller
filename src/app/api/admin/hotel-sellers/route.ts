@@ -6,6 +6,7 @@ import { getPaginationFromSearchParams } from "@/lib/admin-pagination"
 import type { Prisma } from "@prisma/client"
 import { evaluateSellerDocuments } from "@/lib/seller-approval-validation"
 import { buildDateRangeFilter } from "@/lib/admin-date-filters"
+import { filterSellersByItemUpload } from "@/lib/admin-seller-filters"
 import { getPresignedUrlOrOriginal } from "@/lib/s3-presigned"
 
 export async function GET(request: NextRequest) {
@@ -30,6 +31,7 @@ export async function GET(request: NextRequest) {
     const startDate = searchParams.get("startDate")?.trim()
     const endDate = searchParams.get("endDate")?.trim()
     const docStatus = (searchParams.get("docStatus") || "ALL").toUpperCase()
+    const itemUpload = (searchParams.get("itemUpload") || "ALL").toUpperCase()
     const sortBy = (searchParams.get("sortBy") || "createdAt").toLowerCase()
     const sortOrder = (searchParams.get("sortOrder") || "desc").toLowerCase() as "asc" | "desc"
 
@@ -125,7 +127,7 @@ export async function GET(request: NextRequest) {
         const hotelTotal = hotel.bookings?.reduce((bAcc: number, b: any) => bAcc + (b.totalPrice || 0), 0) || 0
         return acc + hotelTotal
       }, 0) || 0
-      const itemsCount = seller.hotels?.length ?? 0
+      const itemsCount = seller.hotels?.filter((h: any) => !h.isDeleted).length ?? 0
       return {
         ...seller,
         itemsCount,
@@ -157,6 +159,9 @@ export async function GET(request: NextRequest) {
           s.status !== "CORRECTION"
       )
     }
+
+    // Filter by item upload status
+    processedSellers = filterSellersByItemUpload(processedSellers, itemUpload)
 
     // Multi-column sorting
     const modifier = sortOrder === "asc" ? 1 : -1

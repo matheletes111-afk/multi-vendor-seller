@@ -13,6 +13,7 @@ import { AFRIMONEY_POLLING_CONFIG, buildAfriMoneyExternalRef, initiateAfriMoneyP
 import { reconcileOrderPayment } from "@/lib/afrimoney-reconcile"
 import { createFlotPaymentLink, normalizeFlotPaymentType } from "@/lib/flot"
 import { resolveCheckoutOrderCoords } from "@/lib/order-location"
+import { logPaymentEvent } from "@/lib/payment-logger"
 
 export const dynamic = "force-dynamic"
 
@@ -464,14 +465,40 @@ export async function POST(request: NextRequest) {
   let flotCode: string | null = null
   let flotOrderId: string | null = null
 
+  await logPaymentEvent({
+    paymentSection: "ORDER",
+    entityId: order.id,
+    entityRef: order.orderNumber,
+    orderId: order.id,
+    userId: auth.userId,
+    gateway: requestedPaymentMethod,
+    subMethod: requestedPaymentMethod === "FLOAT" ? flotPaymentType : null,
+    eventType: "INITIATED",
+    status: "INITIATED",
+    source: "Mobile Checkout",
+    channel: "MOBILE",
+    amount: totalAmount,
+    payerPhone: payerMsisdn || null,
+    message: `Mobile checkout initiated for order ${order.orderNumber} via ${requestedPaymentMethod}`,
+    requestPayload: {
+      paymentMethod: requestedPaymentMethod,
+      flotPaymentType: requestedPaymentMethod === "FLOAT" ? flotPaymentType : undefined,
+      itemCount: normalizedItems.length,
+      couponCode: order.couponCode || undefined,
+    },
+    request,
+  })
+
   if ((requestedPaymentMethod === "AFRIMONEY" || requestedPaymentMethod === "FLOAT") && totalAmount <= 0) {
     await reconcileOrderPayment(order.id, {
       outcome: "COMPLETED",
       method: requestedPaymentMethod,
       sourceLabel: "Mobile 100% Coupon Checkout",
+      channel: "MOBILE",
     })
   } else if (requestedPaymentMethod === "AFRIMONEY") {
     const externalRef = buildAfriMoneyExternalRef("ORD", order.id)
+    const startedAt = Date.now()
     try {
       const pushResult = await initiateAfriMoneyPushUssd({
         amount: totalAmount,
@@ -479,6 +506,7 @@ export async function POST(request: NextRequest) {
         externalReferenceId: externalRef,
         remarks: `Order ${order.orderNumber}`,
       })
+      const durationMs = Date.now() - startedAt
 
       if (pushResult.success) {
         ussdPromptSent = true
@@ -492,7 +520,53 @@ export async function POST(request: NextRequest) {
             afriMsisdn: payerMsisdn,
           },
         })
+        await logPaymentEvent({
+          paymentSection: "ORDER",
+          entityId: order.id,
+          entityRef: order.orderNumber,
+          orderId: order.id,
+          userId: auth.userId,
+          gateway: "AFRIMONEY",
+          eventType: "HOLD_PENDING",
+          status: "PENDING",
+          previousStatus: "INITIATED",
+          source: "Mobile Checkout",
+          channel: "MOBILE",
+          amount: totalAmount,
+          payerPhone: payerMsisdn,
+          gatewayTxnId: pushResult.txnId || null,
+          gatewayFtxnId: externalRef,
+          gatewayStatusCode: pushResult.status || null,
+          durationMs,
+          message: pushMessage,
+          requestPayload: { amount: totalAmount, payerMsisdn, externalReferenceId: externalRef },
+          responsePayload: pushResult.raw ?? pushResult.data ?? pushResult,
+          request,
+        })
       } else {
+        await logPaymentEvent({
+          paymentSection: "ORDER",
+          entityId: order.id,
+          entityRef: order.orderNumber,
+          orderId: order.id,
+          userId: auth.userId,
+          gateway: "AFRIMONEY",
+          eventType: "GATEWAY_REJECTED",
+          status: "FAILED",
+          previousStatus: "INITIATED",
+          source: "Mobile Checkout",
+          channel: "MOBILE",
+          amount: totalAmount,
+          payerPhone: payerMsisdn,
+          gatewayTxnId: pushResult.txnId || null,
+          gatewayFtxnId: externalRef,
+          gatewayStatusCode: pushResult.status || null,
+          durationMs,
+          errorReason: pushResult.message || "Failed to initiate AfriMoney USSD payment",
+          requestPayload: { amount: totalAmount, payerMsisdn, externalReferenceId: externalRef },
+          responsePayload: pushResult.raw ?? pushResult.data ?? pushResult,
+          request,
+        })
         for (const row of normalizedItems) {
           if (row.item.productVariantId) {
             await prisma.productVariant.update({
@@ -517,6 +591,26 @@ export async function POST(request: NextRequest) {
         )
       }
     } catch (pushErr: any) {
+      await logPaymentEvent({
+        paymentSection: "ORDER",
+        entityId: order.id,
+        entityRef: order.orderNumber,
+        orderId: order.id,
+        userId: auth.userId,
+        gateway: "AFRIMONEY",
+        eventType: "GATEWAY_REJECTED",
+        status: "FAILED",
+        previousStatus: "INITIATED",
+        source: "Mobile Checkout",
+        channel: "MOBILE",
+        amount: totalAmount,
+        payerPhone: payerMsisdn,
+        gatewayFtxnId: externalRef,
+        durationMs: Date.now() - startedAt,
+        errorReason: pushErr?.message || "AfriMoney connection error",
+        requestPayload: { amount: totalAmount, payerMsisdn, externalReferenceId: externalRef },
+        request,
+      })
       for (const row of normalizedItems) {
         if (row.item.productVariantId) {
           await prisma.productVariant.update({
@@ -542,6 +636,7 @@ export async function POST(request: NextRequest) {
     }
   } else if (requestedPaymentMethod === "FLOAT") {
     const externalRef = `ORD_${order.id}`
+    const startedAt = Date.now()
     try {
       const flotRes = await createFlotPaymentLink({
         orderId: externalRef,
@@ -549,6 +644,7 @@ export async function POST(request: NextRequest) {
         currency: "SLE",
         type: flotPaymentType,
       })
+      const durationMs = Date.now() - startedAt
 
       flotPaymentLink = flotRes.link
       flotCode = flotRes.code || null
@@ -563,7 +659,49 @@ export async function POST(request: NextRequest) {
           paymentMethod: "FLOAT",
         },
       })
+      await logPaymentEvent({
+        paymentSection: "ORDER",
+        entityId: order.id,
+        entityRef: order.orderNumber,
+        orderId: order.id,
+        userId: auth.userId,
+        gateway: "FLOAT",
+        subMethod: flotPaymentType,
+        eventType: "HOLD_PENDING",
+        status: "PENDING",
+        previousStatus: "INITIATED",
+        source: "Mobile Checkout",
+        channel: "MOBILE",
+        amount: totalAmount,
+        flotOrderId: externalRef,
+        flotInternalOrderId: flotRes.id,
+        durationMs,
+        message: "Mobile Float payment link created and awaiting customer authorization",
+        requestPayload: { orderId: externalRef, amount: totalAmount, currency: "SLE", type: flotPaymentType },
+        responsePayload: flotRes,
+        request,
+      })
     } catch (flotErr: any) {
+      await logPaymentEvent({
+        paymentSection: "ORDER",
+        entityId: order.id,
+        entityRef: order.orderNumber,
+        orderId: order.id,
+        userId: auth.userId,
+        gateway: "FLOAT",
+        subMethod: flotPaymentType,
+        eventType: "GATEWAY_REJECTED",
+        status: "FAILED",
+        previousStatus: "INITIATED",
+        source: "Mobile Checkout",
+        channel: "MOBILE",
+        amount: totalAmount,
+        flotOrderId: externalRef,
+        durationMs: Date.now() - startedAt,
+        errorReason: flotErr?.message || "Float payment initiation failed",
+        requestPayload: { orderId: externalRef, amount: totalAmount, currency: "SLE", type: flotPaymentType },
+        request,
+      })
       for (const row of normalizedItems) {
         if (row.item.productVariantId) {
           await prisma.productVariant.update({
@@ -608,6 +746,23 @@ export async function POST(request: NextRequest) {
 
   // ── Send Email, SMS & Mobile FCM Push Notifications (Only for COD here; prepaid sent on payment confirmation)
   if (requestedPaymentMethod === "COD") {
+    await logPaymentEvent({
+      paymentSection: "ORDER",
+      entityId: order.id,
+      entityRef: order.orderNumber,
+      orderId: order.id,
+      userId: auth.userId,
+      gateway: "COD",
+      eventType: "HOLD_PENDING",
+      status: "PENDING",
+      previousStatus: "INITIATED",
+      source: "Mobile Checkout",
+      channel: "MOBILE",
+      amount: totalAmount,
+      payerPhone: payerMsisdn || null,
+      message: `Mobile Cash on Delivery order ${order.orderNumber} confirmed`,
+      request,
+    })
     await notifyProductServiceOrderConfirmed(order.id)
   }
 

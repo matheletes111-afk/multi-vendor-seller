@@ -9,6 +9,7 @@ import { PlanType } from "@prisma/client"
 import { AFRIMONEY_POLLING_CONFIG, buildAfriMoneyExternalRef, initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
 import { reconcileHotelBookingPayment } from "@/lib/afrimoney-reconcile"
 import { createFlotPaymentLink, normalizeFlotPaymentType } from "@/lib/flot"
+import { logPaymentEvent } from "@/lib/payment-logger"
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -237,11 +238,36 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     let ussdPromptSent = false
     let pushMessage = ""
 
+    await logPaymentEvent({
+      paymentSection: "HOTEL_BOOKING",
+      entityId: booking.id,
+      entityRef: booking.id,
+      hotelBookingId: booking.id,
+      userId,
+      gateway: requestedPaymentMethod,
+      subMethod: requestedPaymentMethod === "FLOAT" ? flotPaymentType : null,
+      eventType: "INITIATED",
+      status: "INITIATED",
+      source: "Mobile Hotel Booking",
+      channel: "MOBILE",
+      amount: booking.totalPrice,
+      payerPhone: payerPhone || null,
+      message: `Mobile hotel booking ${booking.id} initiated via ${requestedPaymentMethod}`,
+      requestPayload: {
+        paymentMethod: requestedPaymentMethod,
+        flotPaymentType: requestedPaymentMethod === "FLOAT" ? flotPaymentType : undefined,
+        roomId: room.id,
+        roomsToBook,
+      },
+      request,
+    })
+
     if ((requestedPaymentMethod === "AFRIMONEY" || requestedPaymentMethod === "FLOAT") && booking.totalPrice <= 0) {
       const reconciled = await reconcileHotelBookingPayment(booking.id, {
         outcome: "COMPLETED",
         method: requestedPaymentMethod,
         sourceLabel: "Mobile 100% Coupon Hotel Booking",
+        channel: "MOBILE",
       })
       if (reconciled) {
         booking.status = "CONFIRMED"
@@ -251,6 +277,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       }
     } else if (requestedPaymentMethod === "AFRIMONEY") {
       const externalRef = buildAfriMoneyExternalRef("HTL", booking.id)
+      const startedAt = Date.now()
       try {
         const pushResult = await initiateAfriMoneyPushUssd({
           amount: booking.totalPrice,
@@ -258,6 +285,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           externalReferenceId: externalRef,
           remarks: `Hotel Booking ${booking.id}`,
         })
+        const durationMs = Date.now() - startedAt
 
         if (pushResult.success) {
           ussdPromptSent = true
@@ -271,7 +299,53 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
               afriMsisdn: payerPhone,
             },
           })
+          await logPaymentEvent({
+            paymentSection: "HOTEL_BOOKING",
+            entityId: booking.id,
+            entityRef: booking.id,
+            hotelBookingId: booking.id,
+            userId,
+            gateway: "AFRIMONEY",
+            eventType: "HOLD_PENDING",
+            status: "PENDING",
+            previousStatus: "INITIATED",
+            source: "Mobile Hotel Booking",
+            channel: "MOBILE",
+            amount: booking.totalPrice,
+            payerPhone,
+            gatewayTxnId: pushResult.txnId || null,
+            gatewayFtxnId: externalRef,
+            gatewayStatusCode: pushResult.status || null,
+            durationMs,
+            message: pushMessage,
+            requestPayload: { amount: booking.totalPrice, payerMsisdn: payerPhone, externalReferenceId: externalRef },
+            responsePayload: pushResult.raw ?? pushResult.data ?? pushResult,
+            request,
+          })
         } else {
+          await logPaymentEvent({
+            paymentSection: "HOTEL_BOOKING",
+            entityId: booking.id,
+            entityRef: booking.id,
+            hotelBookingId: booking.id,
+            userId,
+            gateway: "AFRIMONEY",
+            eventType: "GATEWAY_REJECTED",
+            status: "FAILED",
+            previousStatus: "INITIATED",
+            source: "Mobile Hotel Booking",
+            channel: "MOBILE",
+            amount: booking.totalPrice,
+            payerPhone,
+            gatewayTxnId: pushResult.txnId || null,
+            gatewayFtxnId: externalRef,
+            gatewayStatusCode: pushResult.status || null,
+            durationMs,
+            errorReason: pushResult.message || "Failed to initiate AfriMoney USSD payment",
+            requestPayload: { amount: booking.totalPrice, payerMsisdn: payerPhone, externalReferenceId: externalRef },
+            responsePayload: pushResult.raw ?? pushResult.data ?? pushResult,
+            request,
+          })
           for (const date of stayDates) {
             await prisma.roomAvailability.updateMany({
               where: { roomId: room.id, date },
@@ -288,6 +362,26 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           )
         }
       } catch (pushErr: any) {
+        await logPaymentEvent({
+          paymentSection: "HOTEL_BOOKING",
+          entityId: booking.id,
+          entityRef: booking.id,
+          hotelBookingId: booking.id,
+          userId,
+          gateway: "AFRIMONEY",
+          eventType: "GATEWAY_REJECTED",
+          status: "FAILED",
+          previousStatus: "INITIATED",
+          source: "Mobile Hotel Booking",
+          channel: "MOBILE",
+          amount: booking.totalPrice,
+          payerPhone,
+          gatewayFtxnId: externalRef,
+          durationMs: Date.now() - startedAt,
+          errorReason: pushErr?.message || "AfriMoney connection error",
+          requestPayload: { amount: booking.totalPrice, payerMsisdn: payerPhone, externalReferenceId: externalRef },
+          request,
+        })
         for (const date of stayDates) {
           await prisma.roomAvailability.updateMany({
             where: { roomId: room.id, date },
@@ -312,12 +406,14 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
     if (requestedPaymentMethod === "FLOAT") {
       const extOrderId = `HOTEL_${booking.id}`
+      const startedAt = Date.now()
       try {
         const flotRes = await createFlotPaymentLink({
           orderId: extOrderId,
           amount: booking.totalPrice,
           type: flotPaymentType,
         })
+        const durationMs = Date.now() - startedAt
 
         if (flotRes.link || flotRes.code) {
           flotPaymentLink = flotRes.link || null
@@ -333,10 +429,52 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
               flotPaymentLink: flotRes.link || flotRes.code || null,
             },
           })
+          await logPaymentEvent({
+            paymentSection: "HOTEL_BOOKING",
+            entityId: booking.id,
+            entityRef: booking.id,
+            hotelBookingId: booking.id,
+            userId,
+            gateway: "FLOAT",
+            subMethod: flotPaymentType,
+            eventType: "HOLD_PENDING",
+            status: "PENDING",
+            previousStatus: "INITIATED",
+            source: "Mobile Hotel Booking",
+            channel: "MOBILE",
+            amount: booking.totalPrice,
+            flotOrderId,
+            flotInternalOrderId,
+            durationMs,
+            message: "Mobile Float payment link created for hotel booking",
+            requestPayload: { orderId: extOrderId, amount: booking.totalPrice, type: flotPaymentType },
+            responsePayload: flotRes,
+            request,
+          })
         } else {
           throw new Error("No payment link or code received from Float payment gateway")
         }
       } catch (flotErr: any) {
+        await logPaymentEvent({
+          paymentSection: "HOTEL_BOOKING",
+          entityId: booking.id,
+          entityRef: booking.id,
+          hotelBookingId: booking.id,
+          userId,
+          gateway: "FLOAT",
+          subMethod: flotPaymentType,
+          eventType: "GATEWAY_REJECTED",
+          status: "FAILED",
+          previousStatus: "INITIATED",
+          source: "Mobile Hotel Booking",
+          channel: "MOBILE",
+          amount: booking.totalPrice,
+          flotOrderId: extOrderId,
+          durationMs: Date.now() - startedAt,
+          errorReason: flotErr?.message || "Float gateway error",
+          requestPayload: { orderId: extOrderId, amount: booking.totalPrice, type: flotPaymentType },
+          request,
+        })
         for (const date of stayDates) {
           await prisma.roomAvailability.updateMany({
             where: { roomId: room.id, date },
@@ -356,6 +494,23 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
     // ── Send Email, SMS & Mobile FCM Push Notifications (Only for COD here; prepaid sent on payment confirmation)
     if (requestedPaymentMethod !== "AFRIMONEY" && requestedPaymentMethod !== "FLOAT") {
+      await logPaymentEvent({
+        paymentSection: "HOTEL_BOOKING",
+        entityId: booking.id,
+        entityRef: booking.id,
+        hotelBookingId: booking.id,
+        userId,
+        gateway: "COD",
+        eventType: "HOLD_PENDING",
+        status: "PENDING",
+        previousStatus: "INITIATED",
+        source: "Mobile Hotel Booking",
+        channel: "MOBILE",
+        amount: booking.totalPrice,
+        payerPhone: payerPhone || null,
+        message: `Mobile Pay at hotel / COD booking ${booking.id} confirmed`,
+        request,
+      })
       await notifyHotelBookingConfirmed(booking.id)
     }
 

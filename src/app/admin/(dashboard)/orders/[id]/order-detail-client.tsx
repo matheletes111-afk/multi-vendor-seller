@@ -18,6 +18,7 @@ import {
 } from "@/ui/dialog"
 import { formatCurrency, formatDate, formatSlotTimeRange, cn } from "@/lib/utils"
 import { formatFloatPaymentLabel } from "@/components/payments/float-payment-options"
+import { PaymentLogsTimeline } from "@/components/admin/payments/payment-logs-timeline"
 import { getFormattedDeliveryZone } from "@/lib/ai-region-matcher"
 import type { AdminOrderDetailApi } from "@/app/api/admin/orders/types"
 import { ADMIN_ORDER_STATUSES } from "@/app/api/admin/orders/types"
@@ -1046,6 +1047,13 @@ export function AdminOrderDetailClient({ orderId }: { orderId: string }) {
               </CardContent>
             </Card>
           )}
+          <PaymentLogsTimeline
+            paymentSection="ORDER"
+            entityId={order.id}
+            searchFallback={order.orderNumber || order.id}
+            title="Payment Lifecycle Logs"
+            compact
+          />
         </aside>
       </div>
 

@@ -348,6 +348,10 @@ export async function GET(request: NextRequest) {
 
       return {
         ...s,
+        purchaseId: matchedPurchase?.id || null,
+        afriTxnId: (s as any).afriTxnId || matchedPurchase?.afriTxnId || null,
+        afriFtxnId: (s as any).afriFtxnId || matchedPurchase?.afriFtxnId || null,
+        afriMsisdn: (s as any).afriMsisdn || matchedPurchase?.afriMsisdn || null,
         catalogPrice,
         paidPrice: s.paidPrice !== null && s.paidPrice !== undefined ? s.paidPrice : catalogPrice,
         couponCode,

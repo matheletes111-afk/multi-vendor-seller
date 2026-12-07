@@ -1,6 +1,7 @@
 "use client"
 
 import React, { useState } from "react"
+import { PaymentLogsTimeline } from "@/components/admin/payments/payment-logs-timeline"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/ui/card"
 import { Badge } from "@/ui/badge"
 import { Button } from "@/ui/button"
@@ -45,6 +46,7 @@ interface SellerSubscriptionDetailsCardProps {
   sellerType?: "PRODUCT" | "SERVICE" | "HOTEL" | "RESTAURANT" | string
   sellerId?: string
   onRefresh?: () => void
+  className?: string
 }
 
 export function SellerSubscriptionDetailsCard({
@@ -54,6 +56,7 @@ export function SellerSubscriptionDetailsCard({
   sellerType = "PRODUCT",
   sellerId,
   onRefresh,
+  className,
 }: SellerSubscriptionDetailsCardProps) {
   const [isGrantDialogOpen, setIsGrantDialogOpen] = useState(false)
   const [selectedPlanId, setSelectedPlanId] = useState<string>("")
@@ -62,6 +65,7 @@ export function SellerSubscriptionDetailsCard({
   const [isGranting, setIsGranting] = useState(false)
   const [grantError, setGrantError] = useState<string | null>(null)
   const [grantSuccess, setGrantSuccess] = useState<string | null>(null)
+  const [selectedLogPurchase, setSelectedLogPurchase] = useState<any | null>(null)
 
   const activePlan = subscription?.plan
   const status = subscription?.status || "INACTIVE"
@@ -97,25 +101,25 @@ export function SellerSubscriptionDetailsCard({
     if (st?.toUpperCase() === "ACTIVE" || st?.toUpperCase() === "TRIALING") {
       if (daysLeft > 0) {
         return (
-          <Badge className="bg-emerald-100 text-emerald-800 border-emerald-300 font-bold px-2.5 py-0.5">
+          <Badge className="bg-emerald-100 text-emerald-800 border-emerald-300 font-bold px-2.5 py-0.5 whitespace-nowrap">
             🟢 Active ({daysLeft} {daysLeft === 1 ? "Day" : "Days"} Left)
           </Badge>
         )
       } else {
         return (
-          <Badge variant="destructive" className="font-bold px-2.5 py-0.5">
+          <Badge variant="destructive" className="font-bold px-2.5 py-0.5 whitespace-nowrap">
             🔴 Expired (Hidden from Marketplace)
           </Badge>
         )
       }
     }
     if (st?.toUpperCase() === "IN_GRACE_PERIOD") {
-      return <Badge className="bg-amber-100 text-amber-800 border-amber-300 font-bold">⚠️ In Grace Period</Badge>
+      return <Badge className="bg-amber-100 text-amber-800 border-amber-300 font-bold whitespace-nowrap">⚠️ In Grace Period</Badge>
     }
     if (st?.toUpperCase() === "EXPIRED" || st?.toUpperCase() === "CANCELED") {
-      return <Badge variant="destructive" className="font-bold">🔴 Expired / Inactive</Badge>
+      return <Badge variant="destructive" className="font-bold whitespace-nowrap">🔴 Expired / Inactive</Badge>
     }
-    return <Badge variant="outline" className="bg-slate-100 text-slate-700">No Active Plan</Badge>
+    return <Badge variant="outline" className="bg-slate-100 text-slate-700 whitespace-nowrap">No Active Plan</Badge>
   }
 
   // Handle Admin Grant
@@ -166,13 +170,13 @@ export function SellerSubscriptionDetailsCard({
   }
 
   return (
-    <Card className="border border-muted/50 shadow-xl bg-background rounded-3xl overflow-hidden flex flex-col border-l-4 border-l-purple-500/40">
+    <Card className={cn("border border-muted/50 shadow-xl bg-background rounded-3xl overflow-hidden flex flex-col border-l-4 border-l-purple-500/40", className)}>
       <CardHeader className="bg-muted/30 pb-4 border-b border-muted/20">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <CardTitle className="text-xs font-bold uppercase tracking-wider flex items-center gap-2 text-purple-600 dark:text-purple-400">
-            <CreditCard className="h-4 w-4" /> Subscription & Recharge Status
+            <CreditCard className="h-4 w-4 shrink-0" /> Subscription & Recharge Status
           </CardTitle>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {getStatusBadge(status)}
             {sellerId && (
               <Button
@@ -229,34 +233,34 @@ export function SellerSubscriptionDetailsCard({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 pt-3 border-t border-purple-500/10">
-            <div className="flex flex-col gap-0.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-4 pt-3 border-t border-purple-500/10">
+            <div className="flex flex-col gap-0.5 min-w-0">
               <span className="text-[10px] font-medium text-muted-foreground">Listing Limit</span>
-              <span className="text-xs font-semibold text-purple-900 dark:text-purple-200">
+              <span className="text-xs font-semibold text-purple-900 dark:text-purple-200 break-words">
                 {activePlan ? getLimitLabel(activePlan) : "Unlimited"}
               </span>
             </div>
 
-            <div className="flex flex-col gap-0.5">
+            <div className="flex flex-col gap-0.5 min-w-0">
               <span className="text-[10px] font-medium text-muted-foreground">Monthly Orders</span>
-              <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+              <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 break-words">
                 {activePlan?.maxOrders != null ? `${activePlan.maxOrders} Orders` : "Unlimited Orders"}
               </span>
             </div>
 
-            <div className="flex flex-col gap-0.5">
+            <div className="flex flex-col gap-0.5 min-w-0">
               <span className="text-[10px] font-medium text-muted-foreground">End Date</span>
-              <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+              <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 break-words">
                 {subscription?.currentPeriodEnd
                   ? new Date(subscription.currentPeriodEnd).toLocaleDateString()
                   : "—"}
               </span>
             </div>
 
-            <div className="flex flex-col gap-0.5">
+            <div className="flex flex-col gap-0.5 min-w-0">
               <span className="text-[10px] font-medium text-muted-foreground">Marketplace State</span>
               <span className={cn(
-                "text-xs font-bold",
+                "text-xs font-bold break-words",
                 isActuallyActive ? "text-emerald-600" : "text-rose-600"
               )}>
                 {isActuallyActive ? "Live & Searchable" : "Hidden (Expired)"}
@@ -314,18 +318,18 @@ export function SellerSubscriptionDetailsCard({
                         : "border-muted/60 bg-muted/20 hover:border-muted"
                     )}
                   >
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
+                    <div className="min-w-0">
+                      <div className="flex items-center justify-between gap-2 mb-1">
                         <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
                           {p.displayName || p.name}
                         </span>
                         {isSelected && (
-                          <Badge className="bg-purple-600 text-white text-[9px] px-1.5 py-0 h-4">
+                          <Badge className="bg-purple-600 text-white text-[9px] px-1.5 py-0 h-4 shrink-0">
                             Active
                           </Badge>
                         )}
                         {isQueued && !isSelected && (
-                          <Badge className="bg-blue-600 text-white text-[9px] px-1.5 py-0 h-4">
+                          <Badge className="bg-blue-600 text-white text-[9px] px-1.5 py-0 h-4 shrink-0">
                             Queued
                           </Badge>
                         )}
@@ -373,6 +377,7 @@ export function SellerSubscriptionDetailsCard({
                     <th className="p-2.5">Paid</th>
                     <th className="p-2.5">Method</th>
                     <th className="p-2.5">Status</th>
+                    <th className="p-2.5 text-right">Logs</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-muted/30">
@@ -420,6 +425,17 @@ export function SellerSubscriptionDetailsCard({
                         >
                           {pch.status}
                         </Badge>
+                      </td>
+                      <td className="p-2.5 text-right">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setSelectedLogPurchase(pch)}
+                          className="h-6 px-2 text-[10px] font-semibold"
+                        >
+                          View Logs
+                        </Button>
                       </td>
                     </tr>
                   ))}
@@ -520,6 +536,44 @@ export function SellerSubscriptionDetailsCard({
               )}
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(selectedLogPurchase)}
+        onOpenChange={(open) => {
+          if (!open) setSelectedLogPurchase(null)
+        }}
+      >
+        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>
+              Subscription Payment Logs ·{" "}
+              {selectedLogPurchase?.plan?.displayName ||
+                selectedLogPurchase?.plan?.name ||
+                selectedLogPurchase?.id}
+            </DialogTitle>
+            <DialogDescription>
+              Full lifecycle events linked to this subscription recharge or purchase.
+            </DialogDescription>
+          </DialogHeader>
+          {selectedLogPurchase && (
+            <PaymentLogsTimeline
+              paymentSection="SUBSCRIPTION"
+              entityId={selectedLogPurchase.id}
+              gatewayTxnId={selectedLogPurchase.afriTxnId || null}
+              gatewayFtxnId={selectedLogPurchase.afriFtxnId || null}
+              flotOrderId={selectedLogPurchase.flotOrderId || null}
+              searchFallback={
+                selectedLogPurchase.afriFtxnId ||
+                selectedLogPurchase.afriTxnId ||
+                selectedLogPurchase.flotOrderId ||
+                selectedLogPurchase.id
+              }
+              title="Subscription Payment Timeline"
+              compact
+            />
+          )}
         </DialogContent>
       </Dialog>
     </Card>
