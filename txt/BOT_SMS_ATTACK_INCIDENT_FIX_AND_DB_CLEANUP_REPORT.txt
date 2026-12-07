@@ -1,0 +1,207 @@
+================================================================================
+MEEEM PLATFORM — BOT / SMS PUMPING INCIDENT, FIXES, DB CLEANUP & STATUS REPORT
+================================================================================
+Report Date : 2026-12-07 (Incident & DB Cleanup: 2026-12-05 | Registration Audit UI Added: 2026-12-07)
+Environment : Production (https://www.meeemsl.com | AWS Amplify + Neon PostgreSQL + Twilio)
+Status      : Protected & Cleaned (Live Verified)
+
+================================================================================
+1. WHAT WAS THE ISSUE? (INCIDENT & ROOT CAUSES)
+================================================================================
+Between June 2026 and December 4, 2026, automated bots, SMS-pumping attackers,
+and legacy pentest scripts exploited unprotected registration and OTP endpoints.
+
+A. Three Main Attack Waves Confirmed in DB & Twilio Logs:
+   1) Nov 30, 2026 Bot Flood (71 Unverified Bots -> Customer & Rider):
+      - Bots: Bonnie Montes (15, +93), Larry Bennett (15, +232),
+        Michael Bennett (15, +232), Timothy Kim (14 +95, 1 +232),
+        Julia Flores (8, +232), Hhsh sjdjd (1 Rider, +232),
+        sdgsdg sdgsdg (1, +232), sds sg (1, +93).
+      - Twilio Result (72 SMS attempts):
+        * 12 delivered (+232 bots)            -> $9.4188 USD
+        * 29 undelivered Error 30453 (Pumping)-> $22.7621 USD (Twilio still billed)
+        * 30 failed Error 21408 (Geo-blocked) -> $0.0000 USD
+        *  1 failed Error 21211 (Invalid fmt) -> $0.0010 USD
+        * Total Nov 30 Bot Cost               -> $32.1819 USD
+
+   2) Dec 4, 2026 Mass Bot Attack (1,078 Bots + 4 Rider Login OTP Hits):
+      - Bots: 1,060 "Kala SMS" (Hotel Seller), 2 "Kala call" (Hotel Seller),
+        2 "Jcjcj"/"Jcjcjnxbxb" (+1 Product Seller), 14 Dec 4 Rider bots
+        ("fg fg", Lorem Ipsum names, sequential +2327974* & +20/+386/+95 numbers).
+      - Twilio Result (1,079 registration attempts + 4 Rider login OTPs):
+        *  8 reg SMS delivered (+91/+1/+232)  -> $3.3975 USD
+        *  4 Rider login OTP delivered (+232) -> $3.1396 USD
+        * 11 reg SMS undelivered (8x 30453, 2x 30034, 1x 30008) -> $6.3790 USD
+        * 1,025 failed Error 21408 (Geo-blocked) -> $0.0000 USD
+        * 35 failed Error 21211               -> $0.0350 USD
+        * Total Dec 4 Bot Cost                -> $12.9511 USD
+
+   3) June 1-3, 2026 Unauthorized Admins & XSS/Hacker Accounts (+1 Nov 12 Rider):
+      - 11 unauthorized ADMIN rows ("Aditya", "Hacker", "TestAdmin", "lkks",
+        "fdjkjg") created via old open admin registration.
+      - Twilio logs confirmed 6 recent real Admin Alert SMS (order alerts &
+        bank-change alerts; 4 sent, 2 undelivered 30005, $0.7488 USD) had
+        dispatched to hacker numbers (+919786546587, +919878682673).
+      - 19 zero-activity XSS/hacker Customer accounts ("<h1>bing.com</h1>",
+        "<img src=x onerror=alert(1)>", "Hacker", "attacker", "Tester2", etc.)
+        + 1 Nov 12 Burkina Faso (+226) fake rider ("jbbj hiihhh").
+
+   Twilio Overall Window (2026-11-30 to 2026-12-05):
+   - Total outbound messages : 1,231 (72 delivered, 4 sent, 45 undelivered, 1,110 failed)
+   - Total estimated cost    : $76.4470 USD (Dec 1-5: $37.9329 USD | Dec 5 only: $0.7849 USD)
+   - Remaining balance       : $22.5966 USD (Twilio production account; SID redacted)
+   - Note: Sierra Leone (+232) SMS costs $0.7849 USD per segment (~9.5x India $0.0832 USD),
+     and Twilio bills $0.7849 even when Twilio Error 30453 stops delivery.
+
+B. Root Vulnerabilities That Allowed This:
+   1. No CAPTCHA (Turnstile) or mobile app signature verification on auth/OTP routes.
+   2. Any international country code (+93, +95, +92, +20, etc.) was accepted
+      by registration and SMS helpers.
+   3. No persistent DB rate limits per IP, global burst, display name, or phone daily quota.
+   4. Unverified DB user rows could be created before SMS quota/cooldown checks,
+      and phone variants (leading 0 / country prefix) could bypass duplicate checks.
+   5. Legacy admin registration had previously allowed creating ADMIN accounts, and
+      some verify-otp endpoints lacked 5-attempt lockout limits.
+
+
+================================================================================
+2. WHAT WE FIXED IN DETAIL (CODE + SECURITY + DIAGNOSTICS + DB CLEANUP)
+================================================================================
+
+A. Multi-Layer Code & API Security Protections:
+   1) Strict Phone Country Firewall & Smart Normalization:
+      - Files: src/lib/twilio-sms.ts, src/lib/phone-validation.ts, src/lib/phone-otp-lookup.ts
+      - Only Sierra Leone (+232, 7-9 national digits) and India (+91, 10 digits)
+        are permitted for registration, profile phone updates, and outbound Twilio SMS.
+      - All other country codes (+1, +20, +92, +93, +95, +386, +972, etc.) are
+        blocked at HTTP 400 before DB creation or calling Twilio.
+      - Smart normalization handles local leading-zero SL/IN formats (e.g.
+        076886661 -> +23276886661) and variant-aware uniqueness checks across all
+        auth/settings routes.
+      - Disposable email domains (isDisposableEmail) and restricted names
+        (checkDisallowedName) are rejected at HTTP 400.
+
+   2) Web Bot Protection — Cloudflare Turnstile (Fail-Closed in Production):
+      - Files: src/lib/turnstile.ts, src/lib/security-guard.ts
+      - Enforced on web registration, phone-otp/send-otp, email-otp/send-otp,
+        and forgot-password/send-otp across Customer, Product Seller, Service Seller,
+        Hotel Seller, Restaurant Seller, Delivery Rider, and Backoffice.
+      - Rejects missing/invalid tokens with HTTP 403 when TURNSTILE_SECRET_KEY is set.
+
+   3) Persistent PostgreSQL Rate Limits & Burst Breakers:
+      - Files: src/lib/ip-rate-limit.ts, src/lib/phone-rate-limit.ts, src/lib/security-guard.ts
+      - Table: `security_rate_limits` (atomic upsert counter + in-memory fallback).
+      - Spoof-resistant IP detection (cf-connecting-ip only with cf-ray,
+        cloudfront-viewer-address, x-real-ip, x-forwarded-for).
+      - Per-IP limit       : 3 requests / 60s (5 / 60s on login).
+      - Global reg breaker : max 12 registrations/min and 40/15min across ALL IPs combined.
+      - Same-name burst    : max 4 registrations / 15min per display name.
+      - Per-phone SMS quota: 60s cooldown + max 9 SMS/day per phone number
+        (checked BEFORE creating DB users or calling Twilio).
+      - Recovery/Resend SMS: authorizeUserSmsDispatch ensures SMS only triggers for
+        eligible verified/existing accounts within +232/+91 and quota limits (keeping
+        email fallback working when phone SMS is ineligible or quota-capped).
+
+   4) Mobile App Authentication Guard (`x-meeem-app-token`):
+      - File: src/lib/mobile-auth.ts
+      - Checks `x-meeem-app-token` (or `x-app-key` / `x-api-key`) against MOBILE_APP_SECRET.
+      - Wrong/forged tokens return HTTP 401 immediately.
+      - Zero-downtime transition: missing header is temporarily permitted until
+        all 6 mobile apps ship the token and ENFORCE_MOBILE_APP_SECRET="true" is set.
+      - Full mobile developer guide written in:
+        txt/MOBILE_SECURITY_OTP_AND_PHONE_RULES_BY_PANEL.txt
+
+   5) Closed Admin/SMS Endpoints & OTP Brute-Force Hardening:
+      - POST /api/admin/auth/registration returns HTTP 403 ("Admin registration is disabled").
+      - POST /api/send-sms and /api/sms require ADMIN_SECRET_KEY (401/403 otherwise).
+      - Hardened OTP verification routes (verify-otp, forgot-password/reset,
+        phone-otp/verify-otp) with 5-attempt/15-min lockout (checkOtpRateLimit).
+
+   6) Live Twilio Diagnostic & Audit APIs Added (Admin Session Required):
+      - GET /api/sms-status         (recent 10 SMS or specific ?phone= lookup)
+      - GET /api/sms-status/balance (Twilio USD balance + today/month usage)
+      - GET /api/sms-status/logs    (filtered Twilio outbound logs & error codes)
+      - GET /api/sms-status/audit   (bulk DB vs Twilio cost & bot pattern audit)
+
+   7) Registration & Bot Activity Audit System Added (2026-12-07 — Non-Breaking):
+      - Prisma Model: `RegistrationLog` (`registration_logs` table, 42 columns, 10 indexes).
+      - Helper Library: src/lib/registration-log.ts (`withRegistrationLogging` / `recordRegistrationLog`).
+      - Wired across all 19 registration & social/OAuth endpoints (7 Web, 6 Mobile, 1 Web OAuth, 5 Mobile Social)
+        with ZERO changes to existing request/response payloads or user flows.
+      - Captures channel (`WEB`, `MOBILE_APP`, `API_SCRIPT`, `WEB_OAUTH`, `MOBILE_SOCIAL`), IP,
+        Geo location, OS/device/browser/client, mobile token / Turnstile presence, and block reason.
+      - Admin API & UI: GET/DELETE /api/admin/registration-logs + /admin/registration-logs dashboard
+        (filters, KPI/trend insights, CSV export, Super Admin prune).
+
+B. Database Backup & Bot/Hacker Cleanup (2026-12-05):
+   - Local clone verified (`meeem_hacked_sellers_2026_12_05` matched 81/85 tables
+     100%, with 4 tables gaining minor live activity afterwards).
+   - Fresh compressed pre-cleanup snapshot saved locally:
+     backups/neon_backup_PRE_BOT_CLEANUP_2026_12_05.dump (1,639,103 bytes).
+   - Transactionally deleted 1,180 confirmed fake/bot/hacker user accounts with
+     ZERO orders, products, services, hotels, food items, bookings, deliveries,
+     reviews, wallet txns, or support tickets:
+       * SELLER_HOTEL   : 1,062 (1,060 Kala SMS + 2 Kala call)
+       * CUSTOMER       :    89 (70 Nov 30 SMS bots + 19 May/June XSS/hacker rows)
+       * RIDER          :    16 (14 Dec 4 bots + 1 Hhsh sjdjd + 1 Burkina Faso +226)
+       * ADMIN          :    11 (June 1-3 unauthorized escalation accounts)
+       * SELLER_PRODUCT :     2 (Jcjcj, Jcjcjnxbxb +1 bots)
+   - Verified post-cleanup live DB state:
+       * Total users: 288 (SELLER_PRODUCT: 141, CUSTOMER: 78, SELLER_SERVICE: 35,
+         RIDER: 14, SELLER_RESTAURANT: 11, SELLER_HOTEL: 7, ADMIN: 2)
+       * Real orders (122), products (1,796), services (42), hotels (30),
+         bookings (12), food_items (707), food_orders (3), stores (76) = 100% untouched.
+       * Remaining "Kala" bots = 0. Legit Dec/Nov sellers & admins preserved.
+
+
+================================================================================
+3. WILL BOT ATTACKS HAPPEN NOW? (CURRENT RISK ASSESSMENT)
+================================================================================
+
+1) Web Panels (Customer, Product/Service/Hotel/Restaurant Seller, Rider, Backoffice, Admin):
+   -> PROTECTED AGAINST BOT SMS SPAM (0 bot SMS).
+   Live verification on https://www.meeemsl.com confirmed:
+   - Missing Turnstile -> HTTP 403 ("Bot challenge required...")
+   - Non-+232/+91 code -> HTTP 400 ("Registration is only supported for +232 and +91...")
+   - Rapid hits from IP -> HTTP 429 ("Too many requests...")
+
+2) Mobile APIs (/mobileapi/*) — During Legacy-App Transition Period:
+   -> MASS 1,000+ BOT FLOODS & FOREIGN COUNTRY TOLL FRAUD ARE BLOCKED.
+   -> HOWEVER, BEFORE `ENFORCE_MOBILE_APP_SECRET="true"` IS ENABLED:
+      An attacker rotating proxy IPs with unique names and valid +232/+91 phone
+      numbers could still push limited automated registrations up to the global
+      circuit-breaker cap (max 12/min and max 40 registrations per 15 minutes
+      across the entire server), because legacy apps without `x-meeem-app-token`
+      are still temporarily allowed.
+   -> ONCE mobile apps release with `x-meeem-app-token` and Amplify sets
+      ENFORCE_MOBILE_APP_SECRET="true", Mobile APIs will drop to 0 bot hits (HTTP 401).
+
+3) Email OTP Behavior & 1 Remaining Small Code Gap:
+   - Email OTP has NO country restriction (sends via SendGrid to any non-disposable
+     valid email at $0 Twilio cost).
+   - Email OTP `send-otp` is protected on ALL panels (Web + Mobile) by:
+     IP rate limit (3/min), Turnstile on Web, verified-account requirement
+     (isEmailVerified = true), and 60s per-user cooldown.
+   - IMPORTANT MINOR GAP FOUND ON CODE AUDIT:
+     Five mobile `email-otp/verify-otp` routes:
+       * src/app/mobileapi/customer/auth/email-otp/verify-otp/route.ts
+       * src/app/mobileapi/product-seller/auth/email-otp/verify-otp/route.ts
+       * src/app/mobileapi/service-seller/auth/email-otp/verify-otp/route.ts
+       * src/app/mobileapi/hotel-seller/auth/email-otp/verify-otp/route.ts
+       * src/app/mobileapi/restaurant-seller/auth/email-otp/verify-otp/route.ts
+     currently validate OTP format/expiry but do NOT yet apply `checkOtpRateLimit`
+     (5-attempt/15-min brute-force lock) or `checkIpRateLimit` (unlike Web
+     `api/*/auth/email-otp/verify-otp` and Rider Web/Mobile, which already have it).
+
+================================================================================
+4. RECOMMENDED NEXT CHECKLIST FOR ZERO GAPS
+================================================================================
+[ ] Patch the 5 `mobileapi/*/auth/email-otp/verify-otp/route.ts` files with
+    `checkIpRateLimit` + `checkOtpRateLimit` (5-attempt lockout).
+[ ] Have Mobile Team deploy `x-meeem-app-token` across all 6 apps, then enable
+    `ENFORCE_MOBILE_APP_SECRET="true"` in AWS Amplify environment variables.
+[ ] In Twilio Console -> Messaging -> Settings -> Geo Permissions: keep only
+    Sierra Leone (+232) and India (+91) enabled and disable unused countries.
+[ ] Keep Seller 2FA test mode ("123456" in src/lib/login-2fa.ts) tracked for
+    removal when testing concludes (currently triggers Twilio SMS per seller login).
+================================================================================

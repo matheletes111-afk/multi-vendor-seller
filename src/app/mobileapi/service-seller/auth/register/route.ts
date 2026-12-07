@@ -68,11 +68,12 @@ interface ErrorResponse {
 }
 
 import { checkDisallowedName } from "@/lib/name-validation"
+import { withRegistrationLogging } from "@/lib/registration-log"
 
 // Union type for all possible responses
 type ApiResponse = SuccessResponse | ErrorResponse
 
-export async function POST(request: Request): Promise<NextResponse<ApiResponse>> {
+async function handlePost(request: Request): Promise<NextResponse<ApiResponse>> {
   try {
     const parsedForGuard = await request.clone().json().catch(() => null)
     // 🛡️ Security Guard: IP rate limit (3/min), Mobile App integrity & Phone cooldown
@@ -347,4 +348,12 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
       { status: 500 }
     )
   }
+}
+
+export async function POST(request: Request): Promise<NextResponse<ApiResponse>> {
+  return withRegistrationLogging(
+    request,
+    { endpoint: "/mobileapi/service-seller/auth/register", panelRole: UserRole.SELLER_SERVICE, channelHint: "MOBILE" },
+    handlePost
+  )
 }

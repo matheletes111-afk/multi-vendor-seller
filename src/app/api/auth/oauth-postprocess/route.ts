@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma"
 import { auth } from "@/lib/auth"
 import { encode, getToken } from "next-auth/jwt"
 import { activateFreePlan, activateHotelFreePlan, activateRestaurantFreePlan } from "@/lib/subscriptions"
+import { recordRegistrationLog } from "@/lib/registration-log"
 
 // Ensure this runs in Node runtime (Prisma + Auth.js server helpers).
 export const runtime = "nodejs"
@@ -70,6 +71,11 @@ export async function GET(request: NextRequest) {
     select: {
       id: true,
       role: true,
+      name: true,
+      email: true,
+      phone: true,
+      phoneCountryCode: true,
+      createdAt: true,
       password: true,
       isEmailVerified: true,
       seller: { select: { type: true } },
@@ -162,6 +168,30 @@ export async function GET(request: NextRequest) {
       update: {},
     })
     await activateRestaurantFreePlan(restaurantSeller.id)
+  }
+
+  // Record Web OAuth registration log if this user was newly created
+  if (Date.now() - existingUser.createdAt.getTime() < 10 * 60 * 1000) {
+    const alreadyLogged = await prisma.registrationLog.findFirst({
+      where: { userId },
+      select: { id: true },
+    })
+    if (!alreadyLogged) {
+      await recordRegistrationLog({
+        request,
+        endpoint: "/api/auth/oauth-postprocess",
+        panelRole: intendedRole,
+        explicitChannel: "WEB_OAUTH",
+        status: "SUCCESS",
+        statusCode: 200,
+        userId,
+        attemptedName: existingUser.name,
+        attemptedEmail: existingUser.email,
+        attemptedPhone: existingUser.phone,
+        phoneCountryCode: existingUser.phoneCountryCode,
+        provider: "oauth",
+      })
+    }
   }
 
   // Update NextAuth JWT cookie immediately so edge middleware sees the new role.
