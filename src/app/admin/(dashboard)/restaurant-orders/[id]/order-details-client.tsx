@@ -13,6 +13,7 @@ import {
   MapPin, Phone, Mail, Clock, Calendar, CheckSquare, Utensils, Banknote, Wallet
 } from "lucide-react"
 import { AdminDisburseModal } from "@/components/admin/admin-disburse-modal"
+import { PaymentLogsTimeline } from "@/components/admin/payments/payment-logs-timeline"
 
 type OrderItem = {
   id: string
@@ -408,6 +409,14 @@ export function AdminRestaurantOrderDetailsClient({ orderId }: { orderId: string
               )}
             </CardContent>
           </Card>
+
+          <PaymentLogsTimeline
+            paymentSection="FOOD_ORDER"
+            entityId={order.id}
+            searchFallback={order.orderNumber || order.id}
+            title="Payment Lifecycle Logs"
+            compact
+          />
         </div>
       </div>
 

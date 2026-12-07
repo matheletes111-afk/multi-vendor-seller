@@ -9,6 +9,14 @@ import { PageLoader } from "@/components/ui/page-loader"
 import { formatCurrency, formatDate } from "@/lib/utils"
 import { AdminDisburseModal } from "@/components/admin/admin-disburse-modal"
 import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from "@/ui/dialog"
+import { PaymentLogsTimeline } from "@/components/admin/payments/payment-logs-timeline"
+import {
   Banknote,
   Clock,
   CheckCircle2,
@@ -100,6 +108,7 @@ export function AdminPayoutsClient() {
     defaultPayoutMethod?: string
     defaultAccountSnapshot?: string
   } | null>(null)
+  const [logPayoutItem, setLogPayoutItem] = useState<PayoutRequestItem | null>(null)
 
   const fetchData = useCallback(async () => {
     try {
@@ -398,24 +407,34 @@ export function AdminPayoutsClient() {
                           {formatDate(req.requestedAt)}
                         </td>
                         <td className="py-3.5 px-5 text-right">
-                          <Button
-                            size="sm"
-                            onClick={() =>
-                              setDisburseModal({
-                                isOpen: true,
-                                sellerSector: req.sellerSector,
-                                sellerId: req.sellerId,
-                                sellerName: req.sellerStoreName,
-                                suggestedAmount: req.requestedAmount,
-                                payoutRequestId: req.id,
-                                defaultPayoutMethod: req.payoutMethod || "AfriMoney",
-                                defaultAccountSnapshot: req.payoutAccountSnapshot || undefined,
-                              })
-                            }
-                            className="rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm gap-1"
-                          >
-                            <Banknote className="w-3.5 h-3.5" /> Disburse Funds
-                          </Button>
+                          <div className="inline-flex items-center gap-1.5">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setLogPayoutItem(req)}
+                              className="rounded-xl text-xs font-semibold"
+                            >
+                              Logs
+                            </Button>
+                            <Button
+                              size="sm"
+                              onClick={() =>
+                                setDisburseModal({
+                                  isOpen: true,
+                                  sellerSector: req.sellerSector,
+                                  sellerId: req.sellerId,
+                                  sellerName: req.sellerStoreName,
+                                  suggestedAmount: req.requestedAmount,
+                                  payoutRequestId: req.id,
+                                  defaultPayoutMethod: req.payoutMethod || "AfriMoney",
+                                  defaultAccountSnapshot: req.payoutAccountSnapshot || undefined,
+                                })
+                              }
+                              className="rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm gap-1"
+                            >
+                              <Banknote className="w-3.5 h-3.5" /> Disburse Funds
+                            </Button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -554,6 +573,7 @@ export function AdminPayoutsClient() {
                       <th className="py-3 px-4">Payout Method & Account</th>
                       <th className="py-3 px-4">Admin Note</th>
                       <th className="py-3 px-5 text-right">Disbursed Date</th>
+                      <th className="py-3 px-4 text-right">Logs</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-muted/30 font-semibold text-slate-700 dark:text-slate-200">
@@ -591,6 +611,16 @@ export function AdminPayoutsClient() {
                         <td className="py-3.5 px-5 text-right text-muted-foreground text-[11px]">
                           {item.disbursedAt ? formatDate(item.disbursedAt) : "—"}
                         </td>
+                        <td className="py-3.5 px-4 text-right">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setLogPayoutItem(item)}
+                            className="h-7 px-2.5 rounded-lg text-xs font-semibold"
+                          >
+                            Logs
+                          </Button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -619,6 +649,34 @@ export function AdminPayoutsClient() {
           defaultAccountSnapshot={disburseModal.defaultAccountSnapshot}
         />
       )}
+
+      {/* Payout Payment Logs Modal */}
+      <Dialog
+        open={Boolean(logPayoutItem)}
+        onOpenChange={(open) => {
+          if (!open) setLogPayoutItem(null)
+        }}
+      >
+        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>
+              Payout Lifecycle Logs · {logPayoutItem?.sellerStoreName || logPayoutItem?.id}
+            </DialogTitle>
+            <DialogDescription>
+              Request initiation and admin disbursement events for this payout record.
+            </DialogDescription>
+          </DialogHeader>
+          {logPayoutItem && (
+            <PaymentLogsTimeline
+              paymentSection="PAYOUT"
+              entityId={logPayoutItem.id}
+              searchFallback={logPayoutItem.payoutReference || logPayoutItem.id}
+              title="Payout Audit Timeline"
+              compact
+            />
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

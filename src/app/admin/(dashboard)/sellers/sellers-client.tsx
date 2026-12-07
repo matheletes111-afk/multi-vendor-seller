@@ -72,6 +72,7 @@ import {
   FileSpreadsheet,
   Download,
   RefreshCw,
+  ArrowUpDown,
 } from "lucide-react"
 import { BulkCustomEmailModal } from "@/components/admin/sellers/bulk-custom-email-modal"
 import { exportProductServiceSellersToExcel } from "@/lib/admin-seller-export"
@@ -100,6 +101,7 @@ export function SellersClient() {
   const startParam = searchParams.get("startDate") ?? ""
   const endParam = searchParams.get("endDate") ?? ""
   const docStatusParam = (searchParams.get("docStatus") || "ALL").toUpperCase()
+  const itemUploadParam = (searchParams.get("itemUpload") || "ALL").toUpperCase()
   const sortByParam = searchParams.get("sortBy") ?? "createdAt"
   const sortOrderParam = (searchParams.get("sortOrder") ?? "desc") as "asc" | "desc"
 
@@ -112,6 +114,7 @@ export function SellersClient() {
   const [startDate, setStartDate] = useState(startParam)
   const [endDate, setEndDate] = useState(endParam)
   const [localDocStatus, setLocalDocStatus] = useState(docStatusParam)
+  const [localItemUpload, setLocalItemUpload] = useState(itemUploadParam)
   const [localSortBy, setLocalSortBy] = useState(sortByParam)
   const [localSortOrder, setLocalSortOrder] = useState<"asc" | "desc">(sortOrderParam)
 
@@ -174,6 +177,7 @@ export function SellersClient() {
       if (localTimeframe === "custom" && startDate) params.set("startDate", startDate)
       if (localTimeframe === "custom" && endDate) params.set("endDate", endDate)
       if (localDocStatus && localDocStatus !== "ALL") params.set("docStatus", localDocStatus)
+      if (localItemUpload && localItemUpload !== "ALL") params.set("itemUpload", localItemUpload)
       if (localSortBy) params.set("sortBy", localSortBy)
       if (localSortOrder) params.set("sortOrder", localSortOrder)
       params.set("export", "true")
@@ -237,6 +241,7 @@ export function SellersClient() {
       if (startParam) params.set("startDate", startParam)
       if (endParam) params.set("endDate", endParam)
       if (docStatusParam !== "ALL") params.set("docStatus", docStatusParam)
+      if (itemUploadParam !== "ALL") params.set("itemUpload", itemUploadParam)
       if (sortByParam) params.set("sortBy", sortByParam)
       if (sortOrderParam) params.set("sortOrder", sortOrderParam)
 
@@ -255,7 +260,7 @@ export function SellersClient() {
           if (showLoading) setLoading(false)
         })
     },
-    [page, perPage, searchQ, typeFilter, statusParam, timeframeParam, specificDateParam, startParam, endParam, docStatusParam, sortByParam, sortOrderParam]
+    [page, perPage, searchQ, typeFilter, statusParam, timeframeParam, specificDateParam, startParam, endParam, docStatusParam, itemUploadParam, sortByParam, sortOrderParam]
   )
 
   useEffect(() => {
@@ -272,12 +277,14 @@ export function SellersClient() {
     setLocalTimeframe(timeframeParam)
     setLocalSpecificDate(specificDateParam)
     setLocalDocStatus(docStatusParam)
+    setLocalItemUpload(itemUploadParam)
     setLocalSortBy(sortByParam)
     setLocalSortOrder(sortOrderParam)
-  }, [searchQ, startParam, endParam, typeFilter, statusParam, timeframeParam, specificDateParam, docStatusParam, sortByParam, sortOrderParam])
+  }, [searchQ, startParam, endParam, typeFilter, statusParam, timeframeParam, specificDateParam, docStatusParam, itemUploadParam, sortByParam, sortOrderParam])
 
   const handleSort = (field: string) => {
-    const newOrder = localSortBy === field && localSortOrder === "asc" ? "desc" : "asc"
+    const defaultOrder = field === "itemsCount" || field === "totalSales" ? "desc" : "asc"
+    const newOrder = localSortBy === field ? (localSortOrder === "asc" ? "desc" : "asc") : defaultOrder
     setLocalSortBy(field)
     setLocalSortOrder(newOrder)
     updateUrlParams({
@@ -299,6 +306,7 @@ export function SellersClient() {
       startDate: startDate || undefined,
       endDate: endDate || undefined,
       docStatus: localDocStatus,
+      itemUpload: localItemUpload,
       sortBy: localSortBy,
       sortOrder: localSortOrder,
     })
@@ -313,6 +321,7 @@ export function SellersClient() {
     setLocalTimeframe("all")
     setLocalSpecificDate("")
     setLocalDocStatus("ALL")
+    setLocalItemUpload("ALL")
     setLocalSortBy("createdAt")
     setLocalSortOrder("desc")
     router.push("/admin/sellers")
@@ -545,6 +554,11 @@ export function SellersClient() {
           setLocalStatus(st)
           updateUrlParams({ page: "1", status: st })
         }}
+        itemUpload={localItemUpload}
+        onItemUploadChange={(iu) => {
+          setLocalItemUpload(iu)
+          updateUrlParams({ page: "1", itemUpload: iu })
+        }}
         sellerType={localType}
         onSellerTypeChange={(t) => {
           setLocalType(t)
@@ -601,7 +615,16 @@ export function SellersClient() {
                       <TableHead className="py-4 pl-6 min-w-[220px]">Seller / Business</TableHead>
                       <TableHead className="min-w-[190px]">Contact & Location</TableHead>
                       <TableHead className="min-w-[90px]">Plan</TableHead>
-                      <TableHead className="min-w-[120px]">Items Uploaded</TableHead>
+                      <TableHead
+                        className="min-w-[120px] cursor-pointer hover:text-blue-600 transition-colors select-none"
+                        onClick={() => handleSort("itemsCount")}
+                        title="Sort by Items Uploaded"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span>Items Uploaded</span>
+                          <ArrowUpDown className={cn("h-3.5 w-3.5", (localSortBy === "itemsCount" || localSortBy === "items") ? "text-blue-600" : "opacity-40")} />
+                        </div>
+                      </TableHead>
                       <TableHead className="min-w-[120px]">Total Sales</TableHead>
                       <TableHead className="min-w-[150px]">Status & Documents</TableHead>
                       <TableHead className="text-right pr-6 min-w-[130px]">Actions</TableHead>

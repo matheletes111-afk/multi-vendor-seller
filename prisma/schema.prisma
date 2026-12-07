@@ -165,6 +165,7 @@ model User {
   paymentChangeRequests    PaymentChangeRequest[]
   inAppNotifications       InAppNotification[]
   registrationLogs         RegistrationLog[]
+  paymentLogs              PaymentLog[]
 
   @@index([phone])
   @@index([backofficeRoleId])
@@ -590,6 +591,7 @@ model HotelBooking {
   room           Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
   hotel          Hotel    @relation(fields: [hotelId], references: [id], onDelete: Cascade)
   balanceTransactions HotelBalanceTransaction[]
+  paymentLogs         PaymentLog[]
 
   @@index([flotOrderId])
   @@map("hotel_bookings")
@@ -987,6 +989,7 @@ model SellerAd {
   restaurantSeller RestaurantSeller? @relation(fields: [restaurantSellerId], references: [id], onDelete: Cascade)
   foodItem    FoodItem?    @relation(fields: [foodItemId], references: [id], onDelete: SetNull)
   adClicks    AdClick[]
+  paymentLogs PaymentLog[]
 
   @@index([sellerId])
   @@index([hotelSellerId])
@@ -1152,6 +1155,7 @@ model SubscriptionPurchase {
   hotelSeller          HotelSeller?             @relation(fields: [hotelSellerId], references: [id], onDelete: Cascade)
   restaurantSeller     RestaurantSeller?        @relation(fields: [restaurantSellerId], references: [id], onDelete: Cascade)
   reminderLogs         SubscriptionReminderLog[]
+  paymentLogs          PaymentLog[]
 
   @@index([sellerId, status])
   @@index([hotelSellerId, status])
@@ -1533,6 +1537,7 @@ model Order {
   payments   Payment[]
   commissions Commission[]
   deliveryAssignments RiderDeliveryAssignment[]
+  paymentLogs PaymentLog[]
 
   @@index([customerId])
   @@index([sellerId])
@@ -1885,6 +1890,7 @@ model FoodOrder {
   restaurantSeller    RestaurantSeller @relation(fields: [restaurantSellerId], references: [id])
   items               FoodOrderItem[]
   balanceTransactions RestaurantBalanceTransaction[]
+  paymentLogs         PaymentLog[]
 
   @@index([flotOrderId])
   @@map("food_orders")
@@ -2316,6 +2322,7 @@ model SellerPayoutRequest {
   requestedAt            DateTime  @default(now())
   disbursedAt            DateTime?
   disbursedByAdminId     String?
+  paymentLogs            PaymentLog[]
 
   @@index([sellerSector, sellerId])
   @@index([status])
@@ -2444,4 +2451,118 @@ model RegistrationLog {
   @@index([attemptedPhone])
   @@index([attemptedEmail])
   @@map("registration_logs")
+}
+
+// ==========================================
+// PAYMENT LOGS & GATEWAY AUDIT TRAIL
+// ==========================================
+
+enum PaymentSection {
+  ORDER
+  FOOD_ORDER
+  HOTEL_BOOKING
+  SELLER_AD
+  SUBSCRIPTION
+  PAYOUT
+}
+
+enum PaymentGateway {
+  AFRIMONEY
+  FLOAT
+  COD
+  STRIPE
+  APPLE_IAP
+  COUPON
+  WALLET
+  ADMIN_GRANT
+  BANK_PAYOUT
+}
+
+enum PaymentLogEventType {
+  INITIATED
+  GATEWAY_REQUESTED
+  GATEWAY_REJECTED
+  HOLD_PENDING
+  POLL_CHECK
+  CALLBACK_RECEIVED
+  WEBHOOK_RECEIVED
+  COMPLETED
+  LATE_RECOVERY
+  CANCELLED
+  FAILED
+  UNMATCHED_CALLBACK
+  DISBURSED
+}
+
+model PaymentLog {
+  id                     String              @id @default(cuid())
+  paymentSection         PaymentSection
+  correlationKey         String
+  entityId               String?
+  entityRef              String?
+
+  orderId                String?
+  foodOrderId            String?
+  hotelBookingId         String?
+  sellerAdId             String?
+  subscriptionPurchaseId String?
+  payoutRequestId        String?
+  userId                 String?
+
+  gateway                PaymentGateway
+  subMethod              String?
+  eventType              PaymentLogEventType
+  status                 String
+  previousStatus         String?
+  source                 String
+  channel                String?
+
+  amount                 Float?
+  currency               String?             @default("SLE")
+  payerPhone             String?
+  payerEmail             String?
+
+  gatewayTxnId           String?
+  gatewayFtxnId          String?
+  flotOrderId            String?
+  flotInternalOrderId    String?
+  flotRequestId          String?
+
+  httpStatus             Int?
+  gatewayStatusCode      String?
+  durationMs             Int?
+  message                String?             @db.Text
+  errorReason            String?             @db.Text
+  requestPayload         Json?
+  responsePayload        Json?
+  ipAddress              String?
+  userAgent              String?             @db.Text
+  createdAt              DateTime            @default(now())
+
+  user                   User?                 @relation(fields: [userId], references: [id], onDelete: SetNull)
+  order                  Order?                @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  foodOrder              FoodOrder?            @relation(fields: [foodOrderId], references: [id], onDelete: SetNull)
+  hotelBooking           HotelBooking?         @relation(fields: [hotelBookingId], references: [id], onDelete: SetNull)
+  sellerAd               SellerAd?             @relation(fields: [sellerAdId], references: [id], onDelete: SetNull)
+  subscriptionPurchase   SubscriptionPurchase? @relation(fields: [subscriptionPurchaseId], references: [id], onDelete: SetNull)
+  payoutRequest          SellerPayoutRequest?  @relation(fields: [payoutRequestId], references: [id], onDelete: SetNull)
+
+  @@index([correlationKey, createdAt])
+  @@index([paymentSection, createdAt])
+  @@index([gateway, status, createdAt])
+  @@index([eventType, createdAt])
+  @@index([entityId, createdAt])
+  @@index([gatewayTxnId])
+  @@index([gatewayFtxnId])
+  @@index([flotOrderId])
+  @@index([payerPhone])
+  @@index([orderId, createdAt])
+  @@index([foodOrderId, createdAt])
+  @@index([hotelBookingId, createdAt])
+  @@index([sellerAdId, createdAt])
+  @@index([subscriptionPurchaseId, createdAt])
+  @@index([payoutRequestId, createdAt])
+  @@index([userId, createdAt])
+  @@index([createdAt])
+  @@map("payment_logs")
 }

@@ -4,12 +4,25 @@ import { prisma } from "@/lib/prisma"
 import { headers } from "next/headers"
 import { createPlanSnapshot } from "@/lib/subscriptions"
 import { recordSellerCouponUsage } from "@/lib/coupons"
+import { logPaymentEvent } from "@/lib/payment-logger"
 
 export async function POST(request: NextRequest) {
   const body = await request.text()
   const signature = (await headers()).get("stripe-signature")
 
   if (!signature) {
+    await logPaymentEvent({
+      paymentSection: "ORDER",
+      correlationKey: "UNMATCHED:STRIPE:NO_SIGNATURE",
+      gateway: "STRIPE",
+      eventType: "WEBHOOK_RECEIVED",
+      status: "FAILED",
+      source: "Stripe Webhook",
+      channel: "WEBHOOK",
+      httpStatus: 400,
+      errorReason: "Missing stripe-signature header",
+      request,
+    })
     return NextResponse.json({ error: "No signature" }, { status: 400 })
   }
 
@@ -23,6 +36,18 @@ export async function POST(request: NextRequest) {
     event = stripe.webhooks.constructEvent(body, signature, webhookSecret)
   } catch (err: any) {
     console.error("Webhook signature verification failed:", err.message)
+    await logPaymentEvent({
+      paymentSection: "ORDER",
+      correlationKey: "UNMATCHED:STRIPE:BAD_SIGNATURE",
+      gateway: "STRIPE",
+      eventType: "WEBHOOK_RECEIVED",
+      status: "FAILED",
+      source: "Stripe Webhook",
+      channel: "WEBHOOK",
+      httpStatus: 400,
+      errorReason: err?.message || "Invalid Stripe signature",
+      request,
+    })
     return NextResponse.json({ error: "Invalid signature" }, { status: 400 })
   }
 
@@ -89,6 +114,23 @@ export async function POST(request: NextRequest) {
               })
             }
           }
+
+          await logPaymentEvent({
+            paymentSection: "SUBSCRIPTION",
+            entityId: sub.id,
+            entityRef: sub.stripeSubscriptionId || sub.id,
+            gateway: "STRIPE",
+            eventType: "COMPLETED",
+            status: "COMPLETED",
+            source: "Stripe Webhook",
+            channel: "WEBHOOK",
+            amount: paidPrice,
+            gatewayTxnId: subscription.id,
+            gatewayStatusCode: subscription.status,
+            message: `Stripe checkout session completed for seller subscription ${sub.id}`,
+            responsePayload: { eventId: event.id, eventType: event.type, subscriptionId: subscription.id, sellerId: metadata.sellerId, planId: metadata.planId },
+            request,
+          })
         }
         break
       }
@@ -106,6 +148,21 @@ export async function POST(request: NextRequest) {
             cancelAtPeriodEnd: subscription.cancel_at_period_end,
           },
         })
+        await logPaymentEvent({
+          paymentSection: "SUBSCRIPTION",
+          correlationKey: `SUBSCRIPTION:STRIPE:${subscription.id}`,
+          entityRef: subscription.id,
+          gateway: "STRIPE",
+          eventType: event.type === "customer.subscription.deleted" ? "CANCELLED" : "WEBHOOK_RECEIVED",
+          status: subscription.status === "active" ? "ACTIVE" : "CANCELLED",
+          source: "Stripe Webhook",
+          channel: "WEBHOOK",
+          gatewayTxnId: subscription.id,
+          gatewayStatusCode: subscription.status,
+          message: `Stripe event ${event.type} (${subscription.status})`,
+          responsePayload: { eventId: event.id, eventType: event.type, subscriptionId: subscription.id, status: subscription.status },
+          request,
+        })
         break
       }
 
@@ -121,11 +178,30 @@ export async function POST(request: NextRequest) {
             },
           })
 
-          await prisma.order.update({
+          const updatedOrder = await prisma.order.update({
             where: { id: orderId },
             data: {
               status: "CONFIRMED",
             },
+          })
+          await logPaymentEvent({
+            paymentSection: "ORDER",
+            entityId: updatedOrder.id,
+            entityRef: updatedOrder.orderNumber,
+            orderId: updatedOrder.id,
+            userId: updatedOrder.customerId,
+            gateway: "STRIPE",
+            eventType: "COMPLETED",
+            status: "COMPLETED",
+            source: "Stripe Webhook",
+            channel: "WEBHOOK",
+            amount: typeof paymentIntent.amount_received === "number" ? paymentIntent.amount_received / 100 : updatedOrder.totalAmount,
+            currency: typeof paymentIntent.currency === "string" ? paymentIntent.currency.toUpperCase() : "SLE",
+            gatewayTxnId: paymentIntent.id,
+            gatewayStatusCode: paymentIntent.status,
+            message: `Stripe PaymentIntent ${paymentIntent.id} succeeded for order ${updatedOrder.orderNumber}`,
+            responsePayload: { eventId: event.id, eventType: event.type, paymentIntentId: paymentIntent.id },
+            request,
           })
         }
         break

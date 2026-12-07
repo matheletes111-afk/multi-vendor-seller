@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma"
 import { isAdmin } from "@/lib/rbac"
 import { Prisma } from "@prisma/client"
 import { notifyPayoutDisbursed } from "@/lib/notifications"
+import { logPaymentEvent } from "@/lib/payment-logger"
 
 export async function POST(request: NextRequest) {
   try {
@@ -422,6 +423,46 @@ export async function POST(request: NextRequest) {
       amount: disburseAmount,
       payoutMethod: trimmedMethod,
       payoutReference: trimmedReference,
+    })
+
+    await logPaymentEvent({
+      paymentSection: "PAYOUT",
+      entityId: result.payoutRequest.id,
+      entityRef: trimmedReference,
+      payoutRequestId: result.payoutRequest.id,
+      orderId: typeof orderId === "string" ? orderId : null,
+      foodOrderId: typeof foodOrderId === "string" ? foodOrderId : null,
+      hotelBookingId: typeof bookingId === "string" ? bookingId : null,
+      userId: session.user.id,
+      gateway: "PAYOUT_DISBURSEMENT",
+      subMethod: trimmedMethod,
+      eventType: "DISBURSED",
+      status: "DISBURSED",
+      previousStatus: payoutRequestId ? "PENDING" : null,
+      source: "Admin Payout Disbursement",
+      channel: "ADMIN",
+      amount: disburseAmount,
+      gatewayTxnId: trimmedReference,
+      message: `Admin disbursed SLE ${disburseAmount.toFixed(2)} to ${sellerSector} (${sellerId}) via ${trimmedMethod}`,
+      requestPayload: {
+        payoutRequestId: result.payoutRequest.id,
+        sellerSector,
+        sellerId,
+        payoutMethod: trimmedMethod,
+        payoutAccountSnapshot: trimmedSnapshot,
+        payoutReference: trimmedReference,
+        adminNote: trimmedNote,
+        orderItemId: orderItemId || null,
+        orderId: orderId || null,
+        bookingId: bookingId || null,
+        foodOrderId: foodOrderId || null,
+      },
+      responsePayload: {
+        remainingBalance: result.remainingBalance,
+        payoutRequestId: result.payoutRequest.id,
+        disbursedAt: result.payoutRequest.disbursedAt,
+      },
+      request,
     })
 
     return NextResponse.json({

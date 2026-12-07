@@ -8,12 +8,11 @@ import { Badge } from "@/ui/badge"
 import { Button } from "@/ui/button"
 import { DocumentThumbnail } from "@/components/admin/document-viewer"
 import { SellerSubscriptionDetailsCard } from "@/components/admin/sellers/seller-subscription-details-card"
-import Link from "next/link"
+import { SellerDetailActionsBar } from "@/components/admin/sellers/seller-detail-actions-bar"
 import {
   User,
   Mail,
   Phone,
-  Smartphone,
   FileText,
   Scale,
   MapPin,
@@ -26,15 +25,14 @@ import {
   Check,
   X,
   AlertCircle,
-  CheckCircle,
   Globe,
-  BarChart3,
 } from "lucide-react"
-import { evaluateSellerDocuments } from "@/lib/seller-approval-validation"
 
 interface SellerDetailsViewProps {
   seller: any
   actionLoading?: string | null
+  hideStatusActions?: boolean
+  hideAnalytics?: boolean
   onApprove?: (id: string) => void
   onSuspend?: (id: string) => void
   onUnsuspend?: (id: string) => void
@@ -47,6 +45,8 @@ interface SellerDetailsViewProps {
 export function SellerDetailsView({
   seller,
   actionLoading,
+  hideStatusActions = false,
+  hideAnalytics = false,
   onApprove,
   onSuspend,
   onUnsuspend,
@@ -73,9 +73,28 @@ export function SellerDetailsView({
 
   if (!seller) return null
 
+  const normalizedSellerType = seller?.type === "SERVICE" ? "SERVICE" : "PRODUCT"
+
   return (
-    <div className="space-y-8 animate-in slide-in-from-top-4 duration-500">
-      <div className="grid gap-6 md:grid-cols-2 2xl:grid-cols-3">
+    <div className="space-y-6 animate-in slide-in-from-top-4 duration-500">
+      <SellerDetailActionsBar
+        seller={seller}
+        sellerType={normalizedSellerType}
+        totalSteps={5}
+        analyticsHref={`/admin/sellers/${seller.id}/analytics?sellerType=${normalizedSellerType}`}
+        actionLoading={actionLoading}
+        hideStatusActions={hideStatusActions}
+        hideAnalytics={hideAnalytics}
+        onApprove={onApprove}
+        onSuspend={onSuspend}
+        onUnsuspend={onUnsuspend}
+        onOpenCorrection={onOpenCorrection}
+        onOpenReject={onOpenReject}
+        onSendEmail={onSendEmail}
+        onOpenCommission={onOpenCommission}
+      />
+
+      <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-3">
 
         {/* PART 1: CORPORATE DNA - Identity */}
         <Card className="border border-muted/50 shadow-xl bg-background rounded-3xl overflow-hidden flex flex-col border-l-4 border-l-blue-500/40">
@@ -257,15 +276,6 @@ export function SellerDetailsView({
           </CardContent>
         </Card>
 
-        {/* SUBSCRIPTION PACKAGE DETAILS */}
-        <SellerSubscriptionDetailsCard
-          subscription={seller.subscription}
-          purchases={seller.subscriptionPurchases || []}
-          plans={seller.plans || []}
-          sellerType={seller.type || "PRODUCT"}
-          sellerId={seller.id}
-        />
-
         {/* PART 4: FINANCIAL ANCHOR */}
         {(() => {
           const paymentOption = seller.bankDetails?.paymentOption || 
@@ -364,19 +374,19 @@ export function SellerDetailsView({
         })()}
 
         {/* PART 5: KYC EVIDENCE */}
-        <Card className="border border-muted/50 shadow-xl bg-background rounded-3xl overflow-hidden flex flex-col border-l-4 border-l-rose-500/40 md:col-span-2 2xl:col-span-1">
+        <Card className="border border-muted/50 shadow-xl bg-background rounded-3xl overflow-hidden flex flex-col border-l-4 border-l-rose-500/40">
           <CardHeader className="bg-muted/30 pb-4 border-b border-muted/20">
             <CardTitle className="text-xs font-bold uppercase tracking-wider flex items-center gap-2 text-rose-600">
               <Fingerprint className="h-4 w-4" /> KYC EVIDENCE
             </CardTitle>
           </CardHeader>
           <CardContent className="pt-6 space-y-6 flex-1">
-            <div className="flex justify-between items-center bg-rose-500/5 p-3 rounded-xl border border-rose-500/10">
+            <div className="flex justify-between items-center gap-3 bg-rose-500/5 p-3 rounded-xl border border-rose-500/10">
               <div className="flex flex-col"><span className="text-[9px] font-medium text-rose-600/60 mb-0.5">Verification Method</span><span className="text-xs font-medium">{seller.kyc?.idType || "Biometric"}</span></div>
-              <div className="text-xs font-mono font-medium tracking-normal bg-white px-2.5 py-1 rounded-lg shadow-sm border border-rose-100">{seller.kyc?.idNumber || "—"}</div>
+              <div className="text-xs font-mono font-medium tracking-normal bg-white px-2.5 py-1 rounded-lg shadow-sm border border-rose-100 break-all">{seller.kyc?.idNumber || "—"}</div>
             </div>
 
-            <div className="grid grid-cols-2 lg:grid-cols-4 2xl:grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-3">
               <DocumentThumbnail url={seller.kyc?.idFrontUrl} title="ID Front Image" />
               <DocumentThumbnail url={seller.kyc?.idBackUrl} title="ID Back Image" />
               <DocumentThumbnail url={seller.kyc?.selfieUrl} title="Live Selfie" />
@@ -452,157 +462,16 @@ export function SellerDetailsView({
           </CardContent>
         </Card>
 
-        {/* Action Infrastructure */}
-        {(() => {
-          const docEval = evaluateSellerDocuments(seller, seller?.type || "PRODUCT")
-          return (
-            <>
-              {!seller.isApproved && !docEval.isComplete && (
-                <div className="md:col-span-2 2xl:col-span-3 p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 flex items-start gap-3 mt-4">
-                  <AlertCircle className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                  <div className="space-y-1">
-                    <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
-                      Approval Blocked: {docEval.missingCount} Required Document(s) Missing
-                    </p>
-                    <p className="text-[11px] text-amber-700 dark:text-amber-300">
-                      Missing: <span className="font-semibold">{docEval.missingDocuments.join(", ")}</span>. All required identity, business, financial, and legal agreement documents must be completed by the seller before admin approval is permitted.
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              <div className="md:col-span-2 2xl:col-span-3 flex flex-col md:flex-row items-center justify-between gap-8 p-6 bg-muted/10 rounded-2xl border-2 border-dashed border-muted/50 mt-4">
-                <div className="flex items-center gap-6">
-                  <div className="space-y-1 relative group">
-                    <div className="text-[10px] font-medium uppercase tracking-widest text-muted-foreground/60 flex items-center gap-2">
-                      Onboarding Progress
-                      {seller.onboardingCompleted && <CheckCircle className="h-3 w-3 text-emerald-500" />}
-                    </div>
-                    <div className="text-sm font-medium flex items-center gap-2">
-                      <Badge variant="outline" className="border-indigo-200 bg-indigo-50 text-indigo-700">Step {seller.onboardingStep} of 5</Badge>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-3">
-                  {!seller.isApproved && (
-                    <div className="flex items-center gap-3">
-                      <Button
-                        className="rounded-full bg-blue-600 hover:bg-blue-700 font-bold px-6 border-none shadow-lg shadow-blue-500/20 uppercase tracking-widest text-[10px] h-9"
-                        disabled={actionLoading === seller.id}
-                        onClick={() => onOpenCorrection?.(seller.id)}
-                      >
-                        Send for Correction
-                      </Button>
-                      <Button
-                        className={cn(
-                          "rounded-full font-bold px-8 border-none uppercase tracking-widest text-[10px] h-9 transition-all",
-                          !docEval.isComplete
-                            ? "bg-slate-200 text-slate-400 dark:bg-slate-800 dark:text-slate-500 cursor-not-allowed shadow-none"
-                            : "shadow-lg shadow-green-500/20 bg-green-600 hover:bg-green-700 text-white"
-                        )}
-                        disabled={actionLoading === seller.id || !docEval.isComplete}
-                        onClick={() => onApprove?.(seller.id)}
-                        title={!docEval.isComplete ? `Cannot approve: ${docEval.missingCount} required documents missing (${docEval.missingDocuments.join(", ")})` : "Confirm & Approve"}
-                      >
-                        Confirm & Approve
-                      </Button>
-                      <Button
-                        className="rounded-full bg-red-600 hover:bg-red-700 font-bold px-6 border-none shadow-lg shadow-red-500/20 uppercase tracking-widest text-[10px] h-9"
-                        disabled={actionLoading === seller.id}
-                        onClick={() => onOpenReject?.(seller.id)}
-                      >
-                        Reject Application
-                      </Button>
-                    </div>
-                  )}
-            
-            <div className="flex items-center gap-3">
-              <div className="inline-flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  className="rounded-full font-bold px-5 uppercase tracking-widest text-[10px] h-9 border-amber-200 text-amber-700 hover:bg-amber-50"
-                  onClick={() => onOpenCommission?.(seller.id, seller.commissionRate ?? "")}
-                >
-                  Set Commission
-                </Button>
-                <Badge
-                  variant="secondary"
-                  className={cn(
-                    "text-[10px] font-semibold px-2.5 py-1 rounded-full border",
-                    seller.commissionRate != null
-                      ? "bg-purple-50 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300 border-purple-200/80"
-                      : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 border-slate-200"
-                  )}
-                  title={seller.commissionRate != null ? "Individual custom commission rate" : "Platform base commission rate set by admin"}
-                >
-                  {seller.commissionRate != null
-                    ? `${seller.commissionRate}% (Custom)`
-                    : `${seller.baseCommissionRate ?? 10}% (Base)`}
-                </Badge>
-              </div>
-
-              <Link
-                href={`/admin/sellers/${seller.id}/analytics?sellerType=${seller.type || "PRODUCT"}`}
-                className="inline-flex items-center rounded-full font-bold px-5 border border-violet-200 dark:border-violet-800 text-violet-700 dark:text-violet-300 hover:bg-violet-50 dark:hover:bg-violet-950 uppercase tracking-widest text-[10px] h-9 gap-1.5 transition-colors"
-              >
-                <BarChart3 className="h-3.5 w-3.5" />
-                Analytics
-              </Link>
-
-                {seller.user?.email ? (
-                  <Button
-                    variant="outline"
-                    className="rounded-full font-bold px-6 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950 uppercase tracking-widest text-[10px] h-9 gap-1.5"
-                    onClick={() => onSendEmail?.(seller.id)}
-                  >
-                    <Mail className="h-3.5 w-3.5" />
-                    Email Partner
-                  </Button>
-                ) : (seller.user?.phone || seller.store?.phone) ? (
-                  <Button
-                    variant="outline"
-                    className="rounded-full font-bold px-6 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950 uppercase tracking-widest text-[10px] h-9 gap-1.5"
-                    onClick={() => onSendEmail?.(seller.id)}
-                  >
-                    <Smartphone className="h-3.5 w-3.5" />
-                    SMS Partner
-                  </Button>
-                ) : (
-                  <Button
-                    variant="outline"
-                    disabled
-                    className="rounded-full font-bold px-6 border-slate-200 text-slate-400 uppercase tracking-widest text-[10px] h-9 gap-1.5 cursor-not-allowed opacity-50"
-                  >
-                    <Mail className="h-3.5 w-3.5" />
-                    Email Partner
-                  </Button>
-                )}
-
-                {seller.isSuspended ? (
-                  <Button
-                    className="rounded-full font-bold px-8 border-none shadow-lg shadow-indigo-500/20 uppercase tracking-widest text-[10px] bg-indigo-500 hover:bg-indigo-600 h-9"
-                    disabled={actionLoading === seller.id}
-                    onClick={() => onUnsuspend?.(seller.id)}
-                  >
-                    Unsuspend Seller
-                  </Button>
-                ) : (
-                  <Button
-                    className="rounded-full font-bold px-8 border-none shadow-lg shadow-destructive/20 uppercase tracking-widest text-[10px] bg-destructive hover:bg-destructive/90 h-9"
-                    disabled={actionLoading === seller.id}
-                    onClick={() => onSuspend?.(seller.id)}
-                  >
-                    Suspend Seller
-                  </Button>
-                )}
-                </div>
-              </div>
-            </div>
-          </>
-        )
-      })()}
+        {/* SUBSCRIPTION PACKAGE DETAILS */}
+        <SellerSubscriptionDetailsCard
+          subscription={seller.subscription}
+          purchases={seller.subscriptionPurchases || []}
+          plans={seller.plans || []}
+          sellerType={seller.type || "PRODUCT"}
+          sellerId={seller.id}
+          className="md:col-span-2 xl:col-span-3"
+        />
+      </div>
     </div>
-  </div>
   )
 }

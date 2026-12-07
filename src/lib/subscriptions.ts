@@ -14,6 +14,7 @@ import {
 import { validateSellerCoupon, recordSellerCouponUsage } from "@/lib/coupons"
 import { SubscriptionPlan, PlanType, SubscriptionLedgerStatus, SubscriptionStatus } from "@prisma/client"
 import { notifySubscriptionActivated, notifySubscriptionPaymentFailed } from "@/lib/notifications"
+import { logPaymentEvent } from "@/lib/payment-logger"
 
 export interface SubscriptionLimits {
   maxProducts: number | null
@@ -1181,6 +1182,38 @@ export async function activateOrQueuePurchase(input: ActivateOrQueuePurchaseInpu
     } catch (notifyErr) {
       console.error("[activateOrQueuePurchase] Failed to send subscription activation notification:", notifyErr)
     }
+
+    if (purchase?.id) {
+      await logPaymentEvent({
+        paymentSection: "SUBSCRIPTION",
+        entityId: purchase.id,
+        entityRef: plan.displayName || plan.name,
+        subscriptionPurchaseId: purchase.id,
+        userId: adminGrantedBy || null,
+        gateway: paymentMethod,
+        subMethod: sellerType,
+        eventType: "COMPLETED",
+        status: targetStatus,
+        previousStatus: existingPurchase?.status || null,
+        source: adminGrantedBy ? "Admin Subscription Grant" : "Subscription Activation",
+        channel: adminGrantedBy ? "ADMIN" : null,
+        amount: paidPrice,
+        payerPhone: afriMsisdn || null,
+        gatewayTxnId: afriTxnId || null,
+        gatewayFtxnId: afriFtxnId || null,
+        flotOrderId: flotOrderId || null,
+        message: `Subscription ${purchase.id} (${plan.displayName || plan.name}) ${targetStatus === "QUEUED" ? "queued" : "activated"} via ${paymentMethod}`,
+        responsePayload: {
+          sellerType,
+          effectiveSellerId,
+          planId: plan.id,
+          durationDays: effectiveDuration,
+          periodStart,
+          periodEnd,
+          note: note || undefined,
+        },
+      })
+    }
   }
 
   return {
@@ -1558,15 +1591,88 @@ export async function initiateAfriMoneySubscriptionPayment(
   }
 
   // 7. Dispatch Push USSD to Africell network
-  const ussdRes = await initiateAfriMoneyPushUssd({
+  const effectiveFtxnId =
+    purchase.afriFtxnId || buildAfriMoneyExternalRef(compactPrefix, purchase.id, false)
+
+  await logPaymentEvent({
+    paymentSection: "SUBSCRIPTION",
+    entityId: purchase.id,
+    entityRef: plan.displayName || plan.name,
+    subscriptionPurchaseId: purchase.id,
+    userId: userId || null,
+    gateway: "AFRIMONEY",
+    subMethod: sellerType,
+    eventType: "INITIATED",
+    status: "INITIATED",
+    source: "Subscription AfriMoney Initiation",
     amount: payableAmount,
-    payerMsisdn,
-    externalReferenceId:
-      purchase.afriFtxnId || buildAfriMoneyExternalRef(compactPrefix, purchase.id, false),
-    remarks: `MEEEM Sub: ${(plan.displayName || plan.name).slice(0, 20)}`,
+    payerPhone: payerMsisdn || null,
+    gatewayFtxnId: effectiveFtxnId,
+    message: `Initiating AfriMoney subscription purchase for ${plan.displayName || plan.name}`,
+    requestPayload: {
+      sellerType,
+      sellerId,
+      planId: plan.id,
+      amount: payableAmount,
+      payerMsisdn,
+      externalReferenceId: effectiveFtxnId,
+    },
   })
 
+  const startedAt = Date.now()
+  let ussdRes
+  try {
+    ussdRes = await initiateAfriMoneyPushUssd({
+      amount: payableAmount,
+      payerMsisdn,
+      externalReferenceId: effectiveFtxnId,
+      remarks: `MEEEM Sub: ${(plan.displayName || plan.name).slice(0, 20)}`,
+    })
+  } catch (err: any) {
+    await logPaymentEvent({
+      paymentSection: "SUBSCRIPTION",
+      entityId: purchase.id,
+      entityRef: plan.displayName || plan.name,
+      subscriptionPurchaseId: purchase.id,
+      userId: userId || null,
+      gateway: "AFRIMONEY",
+      subMethod: sellerType,
+      eventType: "GATEWAY_REJECTED",
+      status: "FAILED",
+      previousStatus: "INITIATED",
+      source: "Subscription AfriMoney Initiation",
+      amount: payableAmount,
+      payerPhone: payerMsisdn || null,
+      gatewayFtxnId: effectiveFtxnId,
+      durationMs: Date.now() - startedAt,
+      errorReason: err?.message || "AfriMoney Push USSD exception",
+    })
+    throw err
+  }
+  const durationMs = Date.now() - startedAt
+
   if (!ussdRes.success) {
+    await logPaymentEvent({
+      paymentSection: "SUBSCRIPTION",
+      entityId: purchase.id,
+      entityRef: plan.displayName || plan.name,
+      subscriptionPurchaseId: purchase.id,
+      userId: userId || null,
+      gateway: "AFRIMONEY",
+      subMethod: sellerType,
+      eventType: "GATEWAY_REJECTED",
+      status: "FAILED",
+      previousStatus: "INITIATED",
+      source: "Subscription AfriMoney Initiation",
+      amount: payableAmount,
+      payerPhone: payerMsisdn || null,
+      gatewayTxnId: ussdRes.txnId || null,
+      gatewayFtxnId: effectiveFtxnId,
+      gatewayStatusCode: ussdRes.status || null,
+      durationMs,
+      errorReason: ussdRes.message || "Failed to initiate AfriMoney Push USSD prompt",
+      responsePayload: ussdRes.raw ?? ussdRes.data ?? ussdRes,
+    })
     return {
       success: false,
       purchaseId: purchase.id,
@@ -1584,6 +1690,28 @@ export async function initiateAfriMoneySubscriptionPayment(
       data: { afriTxnId: ussdRes.txnId },
     })
   }
+
+  await logPaymentEvent({
+    paymentSection: "SUBSCRIPTION",
+    entityId: purchase.id,
+    entityRef: plan.displayName || plan.name,
+    subscriptionPurchaseId: purchase.id,
+    userId: userId || null,
+    gateway: "AFRIMONEY",
+    subMethod: sellerType,
+    eventType: "HOLD_PENDING",
+    status: "PENDING",
+    previousStatus: "INITIATED",
+    source: "Subscription AfriMoney Initiation",
+    amount: payableAmount,
+    payerPhone: payerMsisdn || null,
+    gatewayTxnId: ussdRes.txnId || null,
+    gatewayFtxnId: effectiveFtxnId,
+    gatewayStatusCode: ussdRes.status || null,
+    durationMs,
+    message: ussdRes.message || "USSD subscription payment prompt sent",
+    responsePayload: ussdRes.raw ?? ussdRes.data ?? ussdRes,
+  })
 
   return {
     success: true,
@@ -1658,11 +1786,13 @@ export async function verifySubscriptionPaymentStatus(
       (purchase.paymentMethod === "AFRIMONEY" || Boolean(purchase.afriFtxnId || purchase.afriTxnId)) &&
       (purchase.afriFtxnId || purchase.afriTxnId)
     ) {
+      const pollStartedAt = Date.now()
       try {
-        const { parsed } = await queryAfriMoneyPaymentStatus({
+        const { parsed, raw } = await queryAfriMoneyPaymentStatus({
           afriFtxnId: purchase.afriFtxnId,
           afriTxnId: purchase.afriTxnId,
         })
+        const pollDurationMs = Date.now() - pollStartedAt
 
         if (parsed.outcome === "COMPLETED") {
           const activation = await activateOrQueuePurchase({
@@ -1713,6 +1843,26 @@ export async function verifySubscriptionPaymentStatus(
           })
           if (transitionedFail.count > 0) {
             await notifySubscriptionPaymentFailed(purchase.id)
+            await logPaymentEvent({
+              paymentSection: "SUBSCRIPTION",
+              entityId: purchase.id,
+              entityRef: purchase.plan?.displayName || purchase.plan?.name || purchase.id,
+              subscriptionPurchaseId: purchase.id,
+              gateway: "AFRIMONEY",
+              subMethod: purchase.sellerType,
+              eventType: "FAILED",
+              status: "FAILED",
+              previousStatus: purchase.status,
+              source: "Subscription Verify Poll",
+              amount: purchase.paidPrice ?? purchase.price,
+              payerPhone: parsed.payerMsisdn || purchase.afriMsisdn,
+              gatewayTxnId: parsed.txnId || purchase.afriTxnId,
+              gatewayFtxnId: parsed.ftxnId || purchase.afriFtxnId,
+              gatewayStatusCode: parsed.apiTxnStatus || parsed.rawStatus || null,
+              durationMs: pollDurationMs,
+              errorReason: parsed.apiMessage || "AfriMoney payment declined or failed",
+              responsePayload: raw,
+            })
           }
           return {
             success: true,
@@ -1723,8 +1873,47 @@ export async function verifySubscriptionPaymentStatus(
             message: "AfriMoney payment was declined or failed. Please try again.",
           }
         }
-      } catch (afriErr) {
+
+        await logPaymentEvent({
+          paymentSection: "SUBSCRIPTION",
+          entityId: purchase.id,
+          entityRef: purchase.plan?.displayName || purchase.plan?.name || purchase.id,
+          subscriptionPurchaseId: purchase.id,
+          gateway: "AFRIMONEY",
+          subMethod: purchase.sellerType,
+          eventType: "POLL_CHECK",
+          status: parsed.outcome === "FAILED" ? "FAILED" : "PENDING",
+          previousStatus: purchase.status,
+          source: "Subscription Verify Poll",
+          amount: purchase.paidPrice ?? purchase.price,
+          payerPhone: parsed.payerMsisdn || purchase.afriMsisdn,
+          gatewayTxnId: parsed.txnId || purchase.afriTxnId,
+          gatewayFtxnId: parsed.ftxnId || purchase.afriFtxnId,
+          gatewayStatusCode: parsed.apiTxnStatus || parsed.rawStatus || null,
+          durationMs: pollDurationMs,
+          message: parsed.apiMessage || `AfriMoney enquiry status: ${parsed.outcome}`,
+          responsePayload: raw,
+        })
+      } catch (afriErr: any) {
         console.warn("[Verify Subscription] AfriMoney FTXNENQ error:", afriErr)
+        await logPaymentEvent({
+          paymentSection: "SUBSCRIPTION",
+          entityId: purchase.id,
+          entityRef: purchase.plan?.displayName || purchase.plan?.name || purchase.id,
+          subscriptionPurchaseId: purchase.id,
+          gateway: "AFRIMONEY",
+          subMethod: purchase.sellerType,
+          eventType: "POLL_CHECK",
+          status: "ERROR",
+          previousStatus: purchase.status,
+          source: "Subscription Verify Poll",
+          amount: purchase.paidPrice ?? purchase.price,
+          payerPhone: purchase.afriMsisdn,
+          gatewayTxnId: purchase.afriTxnId,
+          gatewayFtxnId: purchase.afriFtxnId,
+          durationMs: Date.now() - pollStartedAt,
+          errorReason: afriErr?.message || "AfriMoney FTXNENQ query error",
+        })
       }
     }
 
@@ -1737,6 +1926,24 @@ export async function verifySubscriptionPaymentStatus(
         })
         if (transitionedFail.count > 0) {
           await notifySubscriptionPaymentFailed(purchase.id)
+          await logPaymentEvent({
+            paymentSection: "SUBSCRIPTION",
+            entityId: purchase.id,
+            entityRef: purchase.plan?.displayName || purchase.plan?.name || purchase.id,
+            subscriptionPurchaseId: purchase.id,
+            gateway: purchase.paymentMethod || "AFRIMONEY",
+            subMethod: purchase.sellerType,
+            eventType: "FAILED",
+            status: "FAILED",
+            previousStatus: purchase.status,
+            source: "Subscription Verify Timeout",
+            amount: purchase.paidPrice ?? purchase.price,
+            payerPhone: purchase.afriMsisdn,
+            gatewayTxnId: purchase.afriTxnId,
+            gatewayFtxnId: purchase.afriFtxnId,
+            flotOrderId: purchase.flotOrderId,
+            errorReason: "Subscription payment request timed out after 15 minutes",
+          })
         }
         return {
           success: true,
@@ -1947,6 +2154,31 @@ export async function initiateFloatSubscriptionPayment(
   }
 
   const flotOrderId = `SUB_${prefix}_${purchase.id}`
+  const startedAt = Date.now()
+
+  await logPaymentEvent({
+    paymentSection: "SUBSCRIPTION",
+    entityId: purchase.id,
+    entityRef: plan.displayName || plan.name,
+    subscriptionPurchaseId: purchase.id,
+    userId: userId || null,
+    gateway: "FLOAT",
+    subMethod: paymentType,
+    eventType: "INITIATED",
+    status: "INITIATED",
+    source: "Subscription Float Initiation",
+    amount: payableAmount,
+    flotOrderId,
+    message: `Initiating Float subscription payment for ${plan.displayName || plan.name}`,
+    requestPayload: {
+      sellerType,
+      sellerId,
+      planId: plan.id,
+      amount: payableAmount,
+      orderId: flotOrderId,
+      type: paymentType,
+    },
+  })
 
   try {
     const flotRes = await createFlotPaymentLink({
@@ -1954,6 +2186,7 @@ export async function initiateFloatSubscriptionPayment(
       amount: payableAmount,
       type: paymentType,
     })
+    const durationMs = Date.now() - startedAt
 
     await prisma.subscriptionPurchase.update({
       where: { id: purchase.id },
@@ -1962,6 +2195,26 @@ export async function initiateFloatSubscriptionPayment(
         flotInternalOrderId: flotRes.id,
         flotPaymentLink: flotRes.link || flotRes.code || null,
       },
+    })
+
+    await logPaymentEvent({
+      paymentSection: "SUBSCRIPTION",
+      entityId: purchase.id,
+      entityRef: plan.displayName || plan.name,
+      subscriptionPurchaseId: purchase.id,
+      userId: userId || null,
+      gateway: "FLOAT",
+      subMethod: paymentType,
+      eventType: "HOLD_PENDING",
+      status: "PENDING",
+      previousStatus: "INITIATED",
+      source: "Subscription Float Initiation",
+      amount: payableAmount,
+      flotOrderId,
+      flotInternalOrderId: flotRes.id,
+      durationMs,
+      message: "Float subscription checkout link created",
+      responsePayload: flotRes,
     })
 
     return {
@@ -1979,6 +2232,23 @@ export async function initiateFloatSubscriptionPayment(
     }
   } catch (error: any) {
     console.error("[Float Subscription] Error generating payment link:", error)
+    await logPaymentEvent({
+      paymentSection: "SUBSCRIPTION",
+      entityId: purchase.id,
+      entityRef: plan.displayName || plan.name,
+      subscriptionPurchaseId: purchase.id,
+      userId: userId || null,
+      gateway: "FLOAT",
+      subMethod: paymentType,
+      eventType: "GATEWAY_REJECTED",
+      status: "FAILED",
+      previousStatus: "INITIATED",
+      source: "Subscription Float Initiation",
+      amount: payableAmount,
+      flotOrderId,
+      durationMs: Date.now() - startedAt,
+      errorReason: error?.message || "Failed to create Float payment link",
+    })
     return {
       success: false,
       purchaseId: purchase.id,
@@ -2004,11 +2274,13 @@ export async function reconcileFloatSubscriptionPurchase(purchaseId: string) {
   }
 
   if (purchase.flotOrderId && purchase.flotInternalOrderId) {
+    const startedAt = Date.now()
     try {
       const attempt = await verifyFlotPaymentAttempt({
         externalOrderId: purchase.flotOrderId,
         internalOrderId: purchase.flotInternalOrderId,
       })
+      const durationMs = Date.now() - startedAt
 
       if (attempt?.status === "completed") {
         const activation = await activateOrQueuePurchase({
@@ -2040,15 +2312,73 @@ export async function reconcileFloatSubscriptionPurchase(purchaseId: string) {
         })
         if (transitionedFail.count > 0) {
           await notifySubscriptionPaymentFailed(purchase.id)
+          await logPaymentEvent({
+            paymentSection: "SUBSCRIPTION",
+            entityId: purchase.id,
+            entityRef: purchase.plan?.displayName || purchase.plan?.name || purchase.id,
+            subscriptionPurchaseId: purchase.id,
+            gateway: "FLOAT",
+            subMethod: purchase.sellerType,
+            eventType: "FAILED",
+            status: "FAILED",
+            previousStatus: purchase.status,
+            source: "Subscription Float Reconcile",
+            amount: purchase.paidPrice ?? purchase.price,
+            flotOrderId: purchase.flotOrderId,
+            flotInternalOrderId: purchase.flotInternalOrderId,
+            flotRequestId: attempt.externalId || purchase.flotRequestId,
+            gatewayStatusCode: attempt.status,
+            durationMs,
+            errorReason: "Float card attempt failed for subscription",
+            responsePayload: attempt,
+          })
         }
         return {
           success: true,
           paid: false,
           status: "FAILED",
         }
+      } else {
+        await logPaymentEvent({
+          paymentSection: "SUBSCRIPTION",
+          entityId: purchase.id,
+          entityRef: purchase.plan?.displayName || purchase.plan?.name || purchase.id,
+          subscriptionPurchaseId: purchase.id,
+          gateway: "FLOAT",
+          subMethod: purchase.sellerType,
+          eventType: "POLL_CHECK",
+          status: "PENDING",
+          previousStatus: purchase.status,
+          source: "Subscription Float Reconcile",
+          amount: purchase.paidPrice ?? purchase.price,
+          flotOrderId: purchase.flotOrderId,
+          flotInternalOrderId: purchase.flotInternalOrderId,
+          flotRequestId: attempt?.externalId || purchase.flotRequestId,
+          gatewayStatusCode: attempt?.status || "pending",
+          durationMs,
+          message: `Float subscription verify returned ${attempt?.status || "no update"}`,
+          responsePayload: attempt,
+        })
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error("[reconcileFloatSubscriptionPurchase] Error checking Float status:", e)
+      await logPaymentEvent({
+        paymentSection: "SUBSCRIPTION",
+        entityId: purchase.id,
+        entityRef: purchase.plan?.displayName || purchase.plan?.name || purchase.id,
+        subscriptionPurchaseId: purchase.id,
+        gateway: "FLOAT",
+        subMethod: purchase.sellerType,
+        eventType: "POLL_CHECK",
+        status: "ERROR",
+        previousStatus: purchase.status,
+        source: "Subscription Float Reconcile",
+        amount: purchase.paidPrice ?? purchase.price,
+        flotOrderId: purchase.flotOrderId,
+        flotInternalOrderId: purchase.flotInternalOrderId,
+        durationMs: Date.now() - startedAt,
+        errorReason: e?.message || "Float subscription status query error",
+      })
     }
   }
 

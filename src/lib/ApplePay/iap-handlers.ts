@@ -10,6 +10,7 @@ import {
   getCurrentSellerSubscription,
   activateAppleIapSubscription,
 } from "./unified-seller-subscription"
+import { logPaymentEvent } from "@/lib/payment-logger"
 
 /**
  * Handler for GET /mobileapi/seller/iap/products
@@ -135,6 +136,35 @@ export async function handleVerifyPurchase(request: NextRequest) {
     // Step 4 & 5: Anti-fraud and Database Activation
     const subscription = await activateAppleIapSubscription(authResult, plan, txn)
 
+    await logPaymentEvent({
+      paymentSection: "SUBSCRIPTION",
+      entityId: (subscription as any)?.id || txn.originalTransactionId || authResult.sellerRecordId,
+      entityRef: plan.name,
+      correlationKey: txn.originalTransactionId
+        ? `SUBSCRIPTION:APPLE_IAP:${txn.originalTransactionId}`
+        : undefined,
+      userId: authResult.userId,
+      gateway: "APPLE_IAP",
+      subMethod: authResult.sellerType,
+      eventType: "COMPLETED",
+      status: "COMPLETED",
+      source: "Apple IAP Verify Purchase",
+      channel: "MOBILE",
+      amount: plan.price,
+      currency: "USD",
+      gatewayTxnId: txn.transactionId || txn.originalTransactionId || null,
+      gatewayFtxnId: txn.originalTransactionId || null,
+      message: `Apple IAP subscription verified and activated for plan ${plan.name} (${authResult.sellerType})`,
+      responsePayload: {
+        productId: txn.productId,
+        transactionId: txn.transactionId,
+        originalTransactionId: txn.originalTransactionId,
+        expiresDate: txn.expiresDate,
+        environment: txn.environment,
+      },
+      request,
+    })
+
     return NextResponse.json({
       success: true,
       message: "Subscription verified and activated successfully.",
@@ -142,6 +172,17 @@ export async function handleVerifyPurchase(request: NextRequest) {
     })
   } catch (error: any) {
     console.error("[AppleIAP] Error verifying purchase:", error)
+    await logPaymentEvent({
+      paymentSection: "SUBSCRIPTION",
+      correlationKey: `SUBSCRIPTION:APPLE_IAP:VERIFY_FAILED:${Date.now()}`,
+      gateway: "APPLE_IAP",
+      eventType: "FAILED",
+      status: "FAILED",
+      source: "Apple IAP Verify Purchase",
+      channel: "MOBILE",
+      errorReason: error?.message || "Failed to verify Apple IAP purchase",
+      request,
+    })
     const isConflict = error.message?.includes("already registered to another seller")
     return NextResponse.json(
       { success: false, error: error.message || "Failed to verify purchase" },
@@ -221,6 +262,32 @@ export async function handleRestorePurchase(request: NextRequest) {
     // Step 4: Restore & Activate
     const subscription = await activateAppleIapSubscription(authResult, plan, txn)
 
+    await logPaymentEvent({
+      paymentSection: "SUBSCRIPTION",
+      entityId: (subscription as any)?.id || originalTransactionId,
+      entityRef: plan.name,
+      correlationKey: `SUBSCRIPTION:APPLE_IAP:${originalTransactionId}`,
+      userId: authResult.userId,
+      gateway: "APPLE_IAP",
+      subMethod: authResult.sellerType,
+      eventType: "COMPLETED",
+      status: "COMPLETED",
+      source: "Apple IAP Restore Purchase",
+      channel: "MOBILE",
+      amount: plan.price,
+      currency: "USD",
+      gatewayTxnId: txn.transactionId || originalTransactionId,
+      gatewayFtxnId: originalTransactionId,
+      message: `Apple IAP subscription restored for plan ${plan.name} (${authResult.sellerType})`,
+      responsePayload: {
+        productId: txn.productId,
+        transactionId: txn.transactionId,
+        originalTransactionId,
+        expiresDate: txn.expiresDate,
+      },
+      request,
+    })
+
     return NextResponse.json({
       success: true,
       message: "Subscription successfully restored.",
@@ -228,6 +295,17 @@ export async function handleRestorePurchase(request: NextRequest) {
     })
   } catch (error: any) {
     console.error("[AppleIAP] Error restoring purchase:", error)
+    await logPaymentEvent({
+      paymentSection: "SUBSCRIPTION",
+      correlationKey: `SUBSCRIPTION:APPLE_IAP:RESTORE_FAILED:${Date.now()}`,
+      gateway: "APPLE_IAP",
+      eventType: "FAILED",
+      status: "FAILED",
+      source: "Apple IAP Restore Purchase",
+      channel: "MOBILE",
+      errorReason: error?.message || "Failed to restore Apple IAP purchase",
+      request,
+    })
     const isConflict = error.message?.includes("already registered to another seller")
     return NextResponse.json(
       { success: false, error: error.message || "Failed to restore purchase" },
@@ -360,6 +438,36 @@ export async function handleAppleWebhook(request: NextRequest) {
         }),
       ])
     }
+
+    await logPaymentEvent({
+      paymentSection: "SUBSCRIPTION",
+      correlationKey: `SUBSCRIPTION:APPLE_IAP:${origTxnId}`,
+      entityRef: origTxnId,
+      gateway: "APPLE_IAP",
+      eventType: "WEBHOOK_RECEIVED",
+      status:
+        notificationType === "DID_FAIL_TO_RENEW"
+          ? "FAILED"
+          : notificationType === "EXPIRED" || notificationType === "REFUND" || notificationType === "REVOKE"
+          ? "CANCELLED"
+          : "COMPLETED",
+      source: "Apple ASSN v2 Webhook",
+      channel: "WEBHOOK",
+      gatewayTxnId: txn?.transactionId || origTxnId,
+      gatewayFtxnId: origTxnId,
+      gatewayStatusCode: subtype ? `${notificationType}:${subtype}` : notificationType,
+      message: `Apple ASSN v2 webhook ${notificationType || "UNKNOWN"} (${subtype || "none"})`,
+      responsePayload: {
+        notificationUUID: effectiveUuid,
+        notificationType,
+        subtype,
+        environment: data?.environment,
+        originalTransactionId: origTxnId,
+        transactionId: txn?.transactionId,
+        productId: txn?.productId,
+      },
+      request,
+    })
 
     return NextResponse.json({ received: true })
   } catch (error: any) {

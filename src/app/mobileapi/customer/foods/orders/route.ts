@@ -9,6 +9,7 @@ import { AFRIMONEY_POLLING_CONFIG, buildAfriMoneyExternalRef, initiateAfriMoneyP
 import { reconcileFoodOrderPayment } from "@/lib/afrimoney-reconcile"
 import { createFlotPaymentLink, normalizeFlotPaymentType, parseStoredFlotLink } from "@/lib/flot"
 import { getRequestPublicOrigin, toFirstPublicMediaUrl, toPublicMediaUrl } from "@/lib/media-url"
+import { logPaymentEvent } from "@/lib/payment-logger"
 
 export const dynamic = "force-dynamic"
 
@@ -286,11 +287,35 @@ export async function POST(request: NextRequest) {
     let flotCode: string | null = null
     let flotOrderId: string | null = null
 
+    await logPaymentEvent({
+      paymentSection: "FOOD_ORDER",
+      entityId: result.id,
+      entityRef: result.orderNumber,
+      foodOrderId: result.id,
+      userId,
+      gateway: requestedPaymentMethod,
+      subMethod: requestedPaymentMethod === "FLOAT" ? flotPaymentType : null,
+      eventType: "INITIATED",
+      status: "INITIATED",
+      source: "Mobile Food Checkout",
+      channel: "MOBILE",
+      amount: result.totalAmount,
+      payerPhone: payerPhone || null,
+      message: `Mobile food order ${result.orderNumber} initiated via ${requestedPaymentMethod}`,
+      requestPayload: {
+        paymentMethod: requestedPaymentMethod,
+        flotPaymentType: requestedPaymentMethod === "FLOAT" ? flotPaymentType : undefined,
+        couponCode: result.couponCode || undefined,
+      },
+      request,
+    })
+
     if ((requestedPaymentMethod === "AFRIMONEY" || requestedPaymentMethod === "FLOAT") && result.totalAmount <= 0) {
       const reconciled = await reconcileFoodOrderPayment(result.id, {
         outcome: "COMPLETED",
         method: requestedPaymentMethod,
         sourceLabel: "Mobile 100% Coupon Food Checkout",
+        channel: "MOBILE",
       })
       if (reconciled) {
         result.status = "CONFIRMED"
@@ -300,6 +325,7 @@ export async function POST(request: NextRequest) {
       }
     } else if (requestedPaymentMethod === "AFRIMONEY") {
       const externalRef = buildAfriMoneyExternalRef("FOOD", result.id)
+      const startedAt = Date.now()
       try {
         const pushResult = await initiateAfriMoneyPushUssd({
           amount: result.totalAmount,
@@ -307,6 +333,7 @@ export async function POST(request: NextRequest) {
           externalReferenceId: externalRef,
           remarks: `Food Order ${result.orderNumber}`,
         })
+        const durationMs = Date.now() - startedAt
 
         if (pushResult.success) {
           ussdPromptSent = true
@@ -320,7 +347,53 @@ export async function POST(request: NextRequest) {
               afriMsisdn: payerPhone,
             },
           })
+          await logPaymentEvent({
+            paymentSection: "FOOD_ORDER",
+            entityId: result.id,
+            entityRef: result.orderNumber,
+            foodOrderId: result.id,
+            userId,
+            gateway: "AFRIMONEY",
+            eventType: "HOLD_PENDING",
+            status: "PENDING",
+            previousStatus: "INITIATED",
+            source: "Mobile Food Checkout",
+            channel: "MOBILE",
+            amount: result.totalAmount,
+            payerPhone,
+            gatewayTxnId: pushResult.txnId || null,
+            gatewayFtxnId: externalRef,
+            gatewayStatusCode: pushResult.status || null,
+            durationMs,
+            message: pushMessage,
+            requestPayload: { amount: result.totalAmount, payerMsisdn: payerPhone, externalReferenceId: externalRef },
+            responsePayload: pushResult.raw ?? pushResult.data ?? pushResult,
+            request,
+          })
         } else {
+          await logPaymentEvent({
+            paymentSection: "FOOD_ORDER",
+            entityId: result.id,
+            entityRef: result.orderNumber,
+            foodOrderId: result.id,
+            userId,
+            gateway: "AFRIMONEY",
+            eventType: "GATEWAY_REJECTED",
+            status: "FAILED",
+            previousStatus: "INITIATED",
+            source: "Mobile Food Checkout",
+            channel: "MOBILE",
+            amount: result.totalAmount,
+            payerPhone,
+            gatewayTxnId: pushResult.txnId || null,
+            gatewayFtxnId: externalRef,
+            gatewayStatusCode: pushResult.status || null,
+            durationMs,
+            errorReason: pushResult.message || "Failed to initiate AfriMoney USSD payment",
+            requestPayload: { amount: result.totalAmount, payerMsisdn: payerPhone, externalReferenceId: externalRef },
+            responsePayload: pushResult.raw ?? pushResult.data ?? pushResult,
+            request,
+          })
           await prisma.couponUsage.deleteMany({
             where: { foodOrderId: result.id },
           }).catch(() => null)
@@ -331,6 +404,26 @@ export async function POST(request: NextRequest) {
           )
         }
       } catch (pushErr: any) {
+        await logPaymentEvent({
+          paymentSection: "FOOD_ORDER",
+          entityId: result.id,
+          entityRef: result.orderNumber,
+          foodOrderId: result.id,
+          userId,
+          gateway: "AFRIMONEY",
+          eventType: "GATEWAY_REJECTED",
+          status: "FAILED",
+          previousStatus: "INITIATED",
+          source: "Mobile Food Checkout",
+          channel: "MOBILE",
+          amount: result.totalAmount,
+          payerPhone,
+          gatewayFtxnId: externalRef,
+          durationMs: Date.now() - startedAt,
+          errorReason: pushErr?.message || "AfriMoney connection error",
+          requestPayload: { amount: result.totalAmount, payerMsisdn: payerPhone, externalReferenceId: externalRef },
+          request,
+        })
         await prisma.couponUsage.deleteMany({
           where: { foodOrderId: result.id },
         }).catch(() => null)
@@ -342,6 +435,7 @@ export async function POST(request: NextRequest) {
       }
     } else if (requestedPaymentMethod === "FLOAT") {
       const externalRef = `FOOD_${result.id}`
+      const startedAt = Date.now()
       try {
         const flotRes = await createFlotPaymentLink({
           orderId: externalRef,
@@ -349,6 +443,7 @@ export async function POST(request: NextRequest) {
           currency: "SLE",
           type: flotPaymentType,
         })
+        const durationMs = Date.now() - startedAt
 
         flotPaymentLink = flotRes.link
         flotCode = flotRes.code || null
@@ -363,7 +458,49 @@ export async function POST(request: NextRequest) {
             paymentMethod: "FLOAT",
           },
         })
+        await logPaymentEvent({
+          paymentSection: "FOOD_ORDER",
+          entityId: result.id,
+          entityRef: result.orderNumber,
+          foodOrderId: result.id,
+          userId,
+          gateway: "FLOAT",
+          subMethod: flotPaymentType,
+          eventType: "HOLD_PENDING",
+          status: "PENDING",
+          previousStatus: "INITIATED",
+          source: "Mobile Food Checkout",
+          channel: "MOBILE",
+          amount: result.totalAmount,
+          flotOrderId: externalRef,
+          flotInternalOrderId: flotRes.id,
+          durationMs,
+          message: "Mobile Float payment link created for food order",
+          requestPayload: { orderId: externalRef, amount: result.totalAmount, currency: "SLE", type: flotPaymentType },
+          responsePayload: flotRes,
+          request,
+        })
       } catch (flotErr: any) {
+        await logPaymentEvent({
+          paymentSection: "FOOD_ORDER",
+          entityId: result.id,
+          entityRef: result.orderNumber,
+          foodOrderId: result.id,
+          userId,
+          gateway: "FLOAT",
+          subMethod: flotPaymentType,
+          eventType: "GATEWAY_REJECTED",
+          status: "FAILED",
+          previousStatus: "INITIATED",
+          source: "Mobile Food Checkout",
+          channel: "MOBILE",
+          amount: result.totalAmount,
+          flotOrderId: externalRef,
+          durationMs: Date.now() - startedAt,
+          errorReason: flotErr?.message || "Float payment initiation failed",
+          requestPayload: { orderId: externalRef, amount: result.totalAmount, currency: "SLE", type: flotPaymentType },
+          request,
+        })
         await prisma.couponUsage.deleteMany({
           where: { foodOrderId: result.id },
         }).catch(() => null)
@@ -377,6 +514,23 @@ export async function POST(request: NextRequest) {
 
     // ── Send Email, SMS & Mobile FCM Push Notifications (Only for COD here; prepaid sent on payment confirmation)
     if (requestedPaymentMethod === "COD") {
+      await logPaymentEvent({
+        paymentSection: "FOOD_ORDER",
+        entityId: result.id,
+        entityRef: result.orderNumber,
+        foodOrderId: result.id,
+        userId,
+        gateway: "COD",
+        eventType: "HOLD_PENDING",
+        status: "PENDING",
+        previousStatus: "INITIATED",
+        source: "Mobile Food Checkout",
+        channel: "MOBILE",
+        amount: result.totalAmount,
+        payerPhone: payerPhone || null,
+        message: `Mobile Cash on Delivery food order ${result.orderNumber} confirmed`,
+        request,
+      })
       await notifyFoodOrderConfirmed(result.id)
     }
 

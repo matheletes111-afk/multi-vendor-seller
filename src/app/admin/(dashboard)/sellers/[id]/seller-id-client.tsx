@@ -207,7 +207,7 @@ export function SellerIdClient({ id }: SellerIdClientProps) {
   )
 
   return (
-    <div className="container mx-auto p-6 space-y-8 max-w-7xl animate-in fade-in duration-700">
+    <div className="mx-auto p-4 sm:p-6 lg:p-8 space-y-6 max-w-[1600px] animate-in fade-in duration-700">
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div className="flex items-center gap-4">
@@ -286,6 +286,7 @@ export function SellerIdClient({ id }: SellerIdClientProps) {
       <SellerDetailsView 
         seller={seller}
         actionLoading={actionLoading}
+        hideAnalytics
         onApprove={handleApprove}
         onSuspend={handleSuspend}
         onUnsuspend={handleUnsuspend}
@@ -333,7 +334,7 @@ export function SellerIdClient({ id }: SellerIdClientProps) {
             <Button 
               className="rounded-full px-8 bg-amber-500 hover:bg-amber-600 font-bold"
               onClick={handleCorrection}
-              disabled={actionLoading === id}
+              disabled={actionLoading === id || !feedbackText.trim()}
             >
               Send Request
             </Button>
@@ -366,7 +367,7 @@ export function SellerIdClient({ id }: SellerIdClientProps) {
               variant="destructive"
               className="rounded-full px-8 font-bold"
               onClick={handleReject}
-              disabled={actionLoading === id}
+              disabled={actionLoading === id || !feedbackText.trim()}
             >
               Reject Permanently
             </Button>

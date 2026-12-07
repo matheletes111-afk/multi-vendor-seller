@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma"
 import { notifyPayoutRequested } from "@/lib/notifications"
+import { logPaymentEvent } from "@/lib/payment-logger"
 
 export type SellerSector = "PRODUCT" | "SERVICE" | "HOTEL" | "RESTAURANT" | "RIDER"
 
@@ -138,6 +139,28 @@ export async function requestSellerPayout({
     sellerId,
     amount: netBalance,
     payoutMethod,
+  })
+
+  await logPaymentEvent({
+    paymentSection: "PAYOUT",
+    entityId: payoutRequest.id,
+    entityRef: `${sellerSector}:${sellerId}`,
+    payoutRequestId: payoutRequest.id,
+    userId,
+    gateway: "INTERNAL_PAYOUT",
+    subMethod: payoutMethod,
+    eventType: "INITIATED",
+    status: "PENDING",
+    source: "Seller Payout Request",
+    amount: netBalance,
+    message: `${sellerSector} seller requested payout of SLE ${netBalance.toFixed(2)} via ${payoutMethod}`,
+    requestPayload: {
+      sellerSector,
+      sellerId,
+      payoutMethod,
+      payoutAccountSnapshot,
+      sellerNote: sellerNote?.trim() || null,
+    },
   })
 
   return payoutRequest

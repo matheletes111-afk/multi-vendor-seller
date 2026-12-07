@@ -115,6 +115,7 @@ export function AllSellersClient() {
   const startParam = searchParams.get("startDate") ?? ""
   const endParam = searchParams.get("endDate") ?? ""
   const docStatusParam = (searchParams.get("docStatus") || "ALL").toUpperCase()
+  const itemUploadParam = (searchParams.get("itemUpload") || "ALL").toUpperCase()
   const sortByParam = searchParams.get("sortBy") ?? "createdAt"
   const sortOrderParam = (searchParams.get("sortOrder") ?? "desc") as "asc" | "desc"
 
@@ -127,6 +128,7 @@ export function AllSellersClient() {
   const [startDate, setStartDate] = useState(startParam)
   const [endDate, setEndDate] = useState(endParam)
   const [localDocStatus, setLocalDocStatus] = useState(docStatusParam)
+  const [localItemUpload, setLocalItemUpload] = useState(itemUploadParam)
   const [localSortBy, setLocalSortBy] = useState(sortByParam)
   const [localSortOrder, setLocalSortOrder] = useState<"asc" | "desc">(sortOrderParam)
 
@@ -175,6 +177,7 @@ export function AllSellersClient() {
       if (localTimeframe === "custom" && startDate) params.set("startDate", startDate)
       if (localTimeframe === "custom" && endDate) params.set("endDate", endDate)
       if (localDocStatus && localDocStatus !== "ALL") params.set("docStatus", localDocStatus)
+      if (localItemUpload && localItemUpload !== "ALL") params.set("itemUpload", localItemUpload)
       if (localSortBy) params.set("sortBy", localSortBy)
       if (localSortOrder) params.set("sortOrder", localSortOrder)
       params.set("export", "true")
@@ -280,6 +283,7 @@ export function AllSellersClient() {
     if (startParam) params.set("startDate", startParam)
     if (endParam) params.set("endDate", endParam)
     if (docStatusParam !== "ALL") params.set("docStatus", docStatusParam)
+    if (itemUploadParam !== "ALL") params.set("itemUpload", itemUploadParam)
     if (sortByParam) params.set("sortBy", sortByParam)
     if (sortOrderParam) params.set("sortOrder", sortOrderParam)
 
@@ -297,7 +301,7 @@ export function AllSellersClient() {
       .finally(() => {
         if (showLoader) setLoading(false)
       })
-  }, [page, perPage, searchQ, sellerTypeParam, statusParam, timeframeParam, specificDateParam, startParam, endParam, docStatusParam, sortByParam, sortOrderParam])
+  }, [page, perPage, searchQ, sellerTypeParam, statusParam, timeframeParam, specificDateParam, startParam, endParam, docStatusParam, itemUploadParam, sortByParam, sortOrderParam])
 
   useEffect(() => {
     loadSellers()
@@ -313,13 +317,15 @@ export function AllSellersClient() {
     setStartDate(startParam)
     setEndDate(endParam)
     setLocalDocStatus(docStatusParam)
+    setLocalItemUpload(itemUploadParam)
     setLocalSortBy(sortByParam)
     setLocalSortOrder(sortOrderParam)
-  }, [searchQ, sellerTypeParam, statusParam, timeframeParam, specificDateParam, startParam, endParam, docStatusParam, sortByParam, sortOrderParam])
+  }, [searchQ, sellerTypeParam, statusParam, timeframeParam, specificDateParam, startParam, endParam, docStatusParam, itemUploadParam, sortByParam, sortOrderParam])
 
   // Sorting handler
   const handleSort = (field: string) => {
-    const newOrder = localSortBy === field && localSortOrder === "asc" ? "desc" : "asc"
+    const defaultOrder = field === "itemsCount" || field === "totalSales" ? "desc" : "asc"
+    const newOrder = localSortBy === field ? (localSortOrder === "asc" ? "desc" : "asc") : defaultOrder
     setLocalSortBy(field)
     setLocalSortOrder(newOrder)
     updateUrlParams({
@@ -342,6 +348,7 @@ export function AllSellersClient() {
       startDate: startDate || undefined,
       endDate: endDate || undefined,
       docStatus: localDocStatus,
+      itemUpload: localItemUpload,
       sortBy: localSortBy,
       sortOrder: localSortOrder,
     })
@@ -357,6 +364,7 @@ export function AllSellersClient() {
     setStartDate("")
     setEndDate("")
     setLocalDocStatus("ALL")
+    setLocalItemUpload("ALL")
     setLocalSortBy("createdAt")
     setLocalSortOrder("desc")
     router.push(`/admin/all-sellers`)
@@ -988,6 +996,11 @@ export function AllSellersClient() {
           setLocalStatus(st)
           updateUrlParams({ page: "1", status: st })
         }}
+        itemUpload={localItemUpload}
+        onItemUploadChange={(iu) => {
+          setLocalItemUpload(iu)
+          updateUrlParams({ page: "1", itemUpload: iu })
+        }}
         sellerType={localType}
         onSellerTypeChange={(t) => {
           setLocalType(t)
@@ -1548,8 +1561,10 @@ export function AllSellersClient() {
                                 {/* Render specialized detail components */}
                                 {seller.sellerType === "PRODUCT" || seller.sellerType === "SERVICE" ? (
                                   <SellerDetailsView
-                                    seller={seller.raw}
+                                    seller={{ ...seller.raw, baseCommissionRate: seller.baseCommissionRate }}
                                     actionLoading={actionLoading}
+                                    hideStatusActions
+                                    hideAnalytics
                                     onApprove={() => executeSingleStatusAction(seller, "approve")}
                                     onSuspend={() => executeSingleStatusAction(seller, "suspend")}
                                     onUnsuspend={() => executeSingleStatusAction(seller, "unsuspend")}
@@ -1579,8 +1594,10 @@ export function AllSellersClient() {
                                   />
                                 ) : seller.sellerType === "HOTEL" ? (
                                   <HotelSellerDetailsView
-                                    seller={seller.raw}
+                                    seller={{ ...seller.raw, baseCommissionRate: seller.baseCommissionRate }}
                                     actionLoading={actionLoading}
+                                    hideStatusActions
+                                    hideAnalytics
                                     onApprove={() => executeSingleStatusAction(seller, "approve")}
                                     onSuspend={() => executeSingleStatusAction(seller, "suspend")}
                                     onUnsuspend={() => executeSingleStatusAction(seller, "unsuspend")}
@@ -1610,8 +1627,10 @@ export function AllSellersClient() {
                                   />
                                 ) : (
                                   <RestaurantSellerDetailsView
-                                    seller={seller.raw}
+                                    seller={{ ...seller.raw, baseCommissionRate: seller.baseCommissionRate }}
                                     actionLoading={actionLoading}
+                                    hideStatusActions
+                                    hideAnalytics
                                     onApprove={() => executeSingleStatusAction(seller, "approve")}
                                     onSuspend={() => executeSingleStatusAction(seller, "suspend")}
                                     onUnsuspend={() => executeSingleStatusAction(seller, "unsuspend")}

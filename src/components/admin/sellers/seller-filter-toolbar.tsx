@@ -46,6 +46,9 @@ export interface SellerFilterToolbarProps {
   status: string
   onStatusChange: (val: string) => void
 
+  itemUpload?: string
+  onItemUploadChange?: (val: string) => void
+
   sellerType?: string
   onSellerTypeChange?: (val: string) => void
   sellerTypeOptions?: Array<{ value: string; label: string; icon?: React.ReactNode }>
@@ -81,6 +84,8 @@ export function SellerFilterToolbar({
   onDocStatusChange,
   status,
   onStatusChange,
+  itemUpload,
+  onItemUploadChange,
   sellerType,
   onSellerTypeChange,
   sellerTypeOptions,
@@ -159,6 +164,7 @@ export function SellerFilterToolbar({
     endDate ||
     (docStatus && docStatus !== "ALL") ||
     (status && status !== "ALL" && status !== "all") ||
+    (itemUpload && itemUpload !== "ALL" && itemUpload !== "all") ||
     (sellerType && sellerType !== "ALL" && sellerType !== "all") ||
     sortBy !== "createdAt" ||
     sortOrder !== "desc"
@@ -341,6 +347,26 @@ export function SellerFilterToolbar({
             </div>
           )}
 
+          {/* Item Upload Status Filter */}
+          {onItemUploadChange && (
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Items:
+              </span>
+              <Select value={itemUpload || "ALL"} onValueChange={onItemUploadChange}>
+                <SelectTrigger className="h-9.5 min-w-[195px] rounded-2xl bg-slate-50/80 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  <Package className="h-3.5 w-3.5 mr-1.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <SelectValue placeholder="Item Upload Status" />
+                </SelectTrigger>
+                <SelectContent className="rounded-2xl">
+                  <SelectItem value="ALL">📦 All Items (Any)</SelectItem>
+                  <SelectItem value="UPLOADED">✅ Item Uploaded (1+)</SelectItem>
+                  <SelectItem value="NOT_UPLOADED">🚫 Item Not Uploaded Yet (0)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+
           {/* Dedicated Comprehensive "Sort By" Dropdown */}
           <div className="flex items-center gap-2">
             <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -363,8 +389,8 @@ export function SellerFilterToolbar({
                 <SelectItem value="status_desc">⏳ Seller Status (Pending / Suspended)</SelectItem>
                 <SelectItem value="docStatus_desc">📄 Document Status (Complete)</SelectItem>
                 <SelectItem value="docStatus_asc">⚠️ Document Status (Incomplete)</SelectItem>
-                <SelectItem value="itemsCount_desc">📦 Items Uploaded (Highest)</SelectItem>
-                <SelectItem value="itemsCount_asc">📦 Items Uploaded (Lowest)</SelectItem>
+                <SelectItem value="itemsCount_desc">📦 Items Uploaded (More to Less)</SelectItem>
+                <SelectItem value="itemsCount_asc">📦 Items Uploaded (Less to More)</SelectItem>
                 <SelectItem value="totalSales_desc">💵 Total Sales (Highest)</SelectItem>
                 <SelectItem value="totalSales_asc">💵 Total Sales (Lowest)</SelectItem>
                 <SelectItem value="subscriptionPlan_asc">🏷️ Subscription Plan (A - Z)</SelectItem>

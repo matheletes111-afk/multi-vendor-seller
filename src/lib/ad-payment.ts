@@ -13,6 +13,7 @@ import {
   queryAfriMoneyPaymentStatus,
 } from "@/lib/afrimoney"
 import { notifySellerAdEvent } from "@/lib/notifications"
+import { logPaymentEvent } from "@/lib/payment-logger"
 
 export interface InitiateAdPaymentParams {
   adId: string
@@ -97,6 +98,21 @@ export async function initiateAdPayment(
 
     await notifySellerAdEvent({ adId, event: "PAYMENT_COMPLETED" })
 
+    await logPaymentEvent({
+      paymentSection: "SELLER_AD",
+      entityId: adId,
+      entityRef: adId,
+      sellerAdId: adId,
+      userId,
+      gateway: "COUPON_100",
+      eventType: "COMPLETED",
+      status: "COMPLETED",
+      source: "Ad Payment Initiation",
+      amount: 0,
+      message: "Ad paid 100% via coupon discount",
+      requestPayload: { couponCode, totalBudget, couponDiscount },
+    })
+
     return {
       success: true,
       requiresPayment: false,
@@ -109,6 +125,7 @@ export async function initiateAdPayment(
 
   // 3. Initiate Float Hosted Payment
   const flotOrderId = `AD_${adId.slice(-8)}_${Date.now()}`
+  const startedAt = Date.now()
 
   try {
     const flotRes = await createFlotPaymentLink({
@@ -117,6 +134,7 @@ export async function initiateAdPayment(
       currency: "SLE",
       type: paymentType,
     })
+    const durationMs = Date.now() - startedAt
 
     await prisma.sellerAd.update({
       where: { id: adId },
@@ -138,6 +156,26 @@ export async function initiateAdPayment(
       }).catch((e) => console.warn("[AdPayment] Error recording coupon usage:", e))
     }
 
+    await logPaymentEvent({
+      paymentSection: "SELLER_AD",
+      entityId: adId,
+      entityRef: adId,
+      sellerAdId: adId,
+      userId,
+      gateway: "FLOAT",
+      subMethod: paymentType,
+      eventType: "HOLD_PENDING",
+      status: "PENDING",
+      source: "Ad Payment Initiation",
+      amount: payableAmount,
+      flotOrderId,
+      flotInternalOrderId: flotRes.id,
+      durationMs,
+      message: "Float payment link generated for SellerAd",
+      requestPayload: { orderId: flotOrderId, amount: payableAmount, currency: "SLE", type: paymentType },
+      responsePayload: flotRes,
+    })
+
     return {
       success: true,
       requiresPayment: true,
@@ -150,6 +188,23 @@ export async function initiateAdPayment(
     }
   } catch (error: any) {
     console.error("[AdPayment] Error creating Float payment link:", error)
+    await logPaymentEvent({
+      paymentSection: "SELLER_AD",
+      entityId: adId,
+      entityRef: adId,
+      sellerAdId: adId,
+      userId,
+      gateway: "FLOAT",
+      subMethod: paymentType,
+      eventType: "GATEWAY_REJECTED",
+      status: "FAILED",
+      source: "Ad Payment Initiation",
+      amount: payableAmount,
+      flotOrderId,
+      durationMs: Date.now() - startedAt,
+      errorReason: error?.message || "Failed to initialize Float payment gateway",
+      requestPayload: { orderId: flotOrderId, amount: payableAmount, currency: "SLE", type: paymentType },
+    })
     return {
       success: false,
       requiresPayment: true,
@@ -206,11 +261,14 @@ export async function reconcileAdPayment(identifier: {
 
   if (canQueryAfriMoney) {
     const ftxnRef = ad.afriFtxnId || buildAfriMoneyExternalRef("AD", ad.id)
+    const adAmount = ad.payableAmount != null ? Number(ad.payableAmount) : Number(ad.totalBudget)
+    const startedAt = Date.now()
     try {
-      const { parsed } = await queryAfriMoneyPaymentStatus({
+      const { parsed, raw } = await queryAfriMoneyPaymentStatus({
         afriFtxnId: ftxnRef,
         afriTxnId: ad.afriTxnId,
       })
+      const durationMs = Date.now() - startedAt
 
       if (parsed.outcome === "COMPLETED") {
         const transitioned = await prisma.sellerAd.updateMany({
@@ -227,6 +285,25 @@ export async function reconcileAdPayment(identifier: {
         const updated = await prisma.sellerAd.findUnique({ where: { id: ad.id } })
         if (transitioned.count > 0) {
           await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_COMPLETED" })
+          await logPaymentEvent({
+            paymentSection: "SELLER_AD",
+            entityId: ad.id,
+            entityRef: ad.title || ad.id,
+            sellerAdId: ad.id,
+            gateway: "AFRIMONEY",
+            eventType: "COMPLETED",
+            status: "COMPLETED",
+            previousStatus: ad.paymentStatus,
+            source: "Ad Payment Verify Poll",
+            amount: adAmount,
+            payerPhone: parsed.payerMsisdn || ad.afriMsisdn,
+            gatewayTxnId: parsed.txnId || ad.afriTxnId,
+            gatewayFtxnId: parsed.ftxnId || ftxnRef,
+            gatewayStatusCode: parsed.apiTxnStatus || parsed.rawStatus || null,
+            durationMs,
+            message: `SellerAd ${ad.id} payment verified COMPLETED via AfriMoney`,
+            responsePayload: raw,
+          })
         }
         return {
           success: true,
@@ -247,6 +324,25 @@ export async function reconcileAdPayment(identifier: {
         const updated = await prisma.sellerAd.findUnique({ where: { id: ad.id } })
         if (transitionedFail.count > 0) {
           await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_FAILED" })
+          await logPaymentEvent({
+            paymentSection: "SELLER_AD",
+            entityId: ad.id,
+            entityRef: ad.title || ad.id,
+            sellerAdId: ad.id,
+            gateway: "AFRIMONEY",
+            eventType: "FAILED",
+            status: "FAILED",
+            previousStatus: ad.paymentStatus,
+            source: "Ad Payment Verify Poll",
+            amount: adAmount,
+            payerPhone: parsed.payerMsisdn || ad.afriMsisdn,
+            gatewayTxnId: parsed.txnId || ad.afriTxnId,
+            gatewayFtxnId: parsed.ftxnId || ftxnRef,
+            gatewayStatusCode: parsed.apiTxnStatus || parsed.rawStatus || null,
+            durationMs,
+            errorReason: parsed.apiMessage || "AfriMoney transaction reported failed for ad",
+            responsePayload: raw,
+          })
         }
         return {
           success: true,
@@ -254,8 +350,45 @@ export async function reconcileAdPayment(identifier: {
           ad: updated ?? ad,
         }
       }
-    } catch (afriErr) {
+
+      await logPaymentEvent({
+        paymentSection: "SELLER_AD",
+        entityId: ad.id,
+        entityRef: ad.title || ad.id,
+        sellerAdId: ad.id,
+        gateway: "AFRIMONEY",
+        eventType: "POLL_CHECK",
+        status: parsed.outcome === "FAILED" ? "FAILED" : "PENDING",
+        previousStatus: ad.paymentStatus,
+        source: "Ad Payment Verify Poll",
+        amount: adAmount,
+        payerPhone: parsed.payerMsisdn || ad.afriMsisdn,
+        gatewayTxnId: parsed.txnId || ad.afriTxnId,
+        gatewayFtxnId: parsed.ftxnId || ftxnRef,
+        gatewayStatusCode: parsed.apiTxnStatus || parsed.rawStatus || null,
+        durationMs,
+        message: parsed.apiMessage || `AfriMoney enquiry status: ${parsed.outcome}`,
+        responsePayload: raw,
+      })
+    } catch (afriErr: any) {
       console.warn("[AdPayment] AfriMoney FTXNENQ error:", afriErr)
+      await logPaymentEvent({
+        paymentSection: "SELLER_AD",
+        entityId: ad.id,
+        entityRef: ad.title || ad.id,
+        sellerAdId: ad.id,
+        gateway: "AFRIMONEY",
+        eventType: "POLL_CHECK",
+        status: "ERROR",
+        previousStatus: ad.paymentStatus,
+        source: "Ad Payment Verify Poll",
+        amount: adAmount,
+        payerPhone: ad.afriMsisdn,
+        gatewayTxnId: ad.afriTxnId,
+        gatewayFtxnId: ftxnRef,
+        durationMs: Date.now() - startedAt,
+        errorReason: afriErr?.message || "AfriMoney FTXNENQ error",
+      })
     }
   }
 
@@ -269,12 +402,31 @@ export async function reconcileAdPayment(identifier: {
   }
 
   // Call Float Attempt Status API
+  const flotAmount = ad.payableAmount != null ? Number(ad.payableAmount) : Number(ad.totalBudget)
+  const flotStartedAt = Date.now()
   const attempt = await verifyFlotPaymentAttempt({
     externalOrderId: ad.flotOrderId,
     internalOrderId: ad.flotInternalOrderId,
   })
+  const flotDurationMs = Date.now() - flotStartedAt
 
   if (!attempt) {
+    await logPaymentEvent({
+      paymentSection: "SELLER_AD",
+      entityId: ad.id,
+      entityRef: ad.title || ad.id,
+      sellerAdId: ad.id,
+      gateway: "FLOAT",
+      eventType: "POLL_CHECK",
+      status: "PENDING",
+      previousStatus: ad.paymentStatus,
+      source: "Ad Payment Verify Poll",
+      amount: flotAmount,
+      flotOrderId: ad.flotOrderId,
+      flotInternalOrderId: ad.flotInternalOrderId,
+      durationMs: flotDurationMs,
+      message: "No update from Float",
+    })
     return {
       success: true,
       status: ad.paymentStatus,
@@ -294,6 +446,25 @@ export async function reconcileAdPayment(identifier: {
     const updated = await prisma.sellerAd.findUnique({ where: { id: ad.id } })
     if (transitioned.count > 0) {
       await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_COMPLETED" })
+      await logPaymentEvent({
+        paymentSection: "SELLER_AD",
+        entityId: ad.id,
+        entityRef: ad.title || ad.id,
+        sellerAdId: ad.id,
+        gateway: "FLOAT",
+        eventType: "COMPLETED",
+        status: "COMPLETED",
+        previousStatus: ad.paymentStatus,
+        source: "Ad Payment Verify Poll",
+        amount: flotAmount,
+        flotOrderId: ad.flotOrderId,
+        flotInternalOrderId: ad.flotInternalOrderId,
+        flotRequestId: attempt.externalId || ad.flotRequestId,
+        gatewayStatusCode: attempt.status,
+        durationMs: flotDurationMs,
+        message: `SellerAd ${ad.id} payment verified COMPLETED via Float`,
+        responsePayload: attempt,
+      })
     }
     return {
       success: true,
@@ -312,6 +483,25 @@ export async function reconcileAdPayment(identifier: {
     const updated = await prisma.sellerAd.findUnique({ where: { id: ad.id } })
     if (transitionedFail.count > 0) {
       await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_FAILED" })
+      await logPaymentEvent({
+        paymentSection: "SELLER_AD",
+        entityId: ad.id,
+        entityRef: ad.title || ad.id,
+        sellerAdId: ad.id,
+        gateway: "FLOAT",
+        eventType: "FAILED",
+        status: "FAILED",
+        previousStatus: ad.paymentStatus,
+        source: "Ad Payment Verify Poll",
+        amount: flotAmount,
+        flotOrderId: ad.flotOrderId,
+        flotInternalOrderId: ad.flotInternalOrderId,
+        flotRequestId: attempt.externalId || ad.flotRequestId,
+        gatewayStatusCode: attempt.status,
+        durationMs: flotDurationMs,
+        errorReason: "Float card attempt failed for SellerAd",
+        responsePayload: attempt,
+      })
     }
     return {
       success: true,
@@ -319,6 +509,26 @@ export async function reconcileAdPayment(identifier: {
       ad: updated ?? ad,
     }
   }
+
+  await logPaymentEvent({
+    paymentSection: "SELLER_AD",
+    entityId: ad.id,
+    entityRef: ad.title || ad.id,
+    sellerAdId: ad.id,
+    gateway: "FLOAT",
+    eventType: "POLL_CHECK",
+    status: "PENDING",
+    previousStatus: ad.paymentStatus,
+    source: "Ad Payment Verify Poll",
+    amount: flotAmount,
+    flotOrderId: ad.flotOrderId,
+    flotInternalOrderId: ad.flotInternalOrderId,
+    flotRequestId: attempt.externalId || ad.flotRequestId,
+    gatewayStatusCode: attempt.status || "pending",
+    durationMs: flotDurationMs,
+    message: `Float ad verification status: ${attempt.status}`,
+    responsePayload: attempt,
+  })
 
   return {
     success: true,
@@ -346,12 +556,31 @@ export async function refreshAdPaymentLink(adId: string, rawPaymentType?: unknow
   const paymentType = normalizeFlotPaymentType(rawPaymentType, "card")
   const payableAmount = ad.payableAmount != null ? Number(ad.payableAmount) : Number(ad.totalBudget)
   const newOrderId = `AD_${ad.id.slice(-8)}_${Date.now()}`
+  const startedAt = Date.now()
 
   const flotRes = await createFlotPaymentLink({
     orderId: newOrderId,
     amount: payableAmount,
     currency: "SLE",
     type: paymentType,
+  }).catch(async (err: any) => {
+    await logPaymentEvent({
+      paymentSection: "SELLER_AD",
+      entityId: ad.id,
+      entityRef: ad.title || ad.id,
+      sellerAdId: ad.id,
+      gateway: "FLOAT",
+      subMethod: paymentType,
+      eventType: "GATEWAY_REJECTED",
+      status: "FAILED",
+      previousStatus: ad.paymentStatus,
+      source: "Ad Refresh Payment Link",
+      amount: payableAmount,
+      flotOrderId: newOrderId,
+      durationMs: Date.now() - startedAt,
+      errorReason: err?.message || "Failed to refresh Float link for SellerAd",
+    })
+    throw err
   })
 
   const updated = await prisma.sellerAd.update({
@@ -362,6 +591,25 @@ export async function refreshAdPaymentLink(adId: string, rawPaymentType?: unknow
       flotPaymentLink: flotRes.link,
       paymentStatus: "PENDING",
     },
+  })
+
+  await logPaymentEvent({
+    paymentSection: "SELLER_AD",
+    entityId: ad.id,
+    entityRef: ad.title || ad.id,
+    sellerAdId: ad.id,
+    gateway: "FLOAT",
+    subMethod: paymentType,
+    eventType: "HOLD_PENDING",
+    status: "PENDING",
+    previousStatus: ad.paymentStatus,
+    source: "Ad Refresh Payment Link",
+    amount: payableAmount,
+    flotOrderId: newOrderId,
+    flotInternalOrderId: flotRes.id,
+    durationMs: Date.now() - startedAt,
+    message: "Refreshed Float payment link for SellerAd",
+    responsePayload: flotRes,
   })
 
   return {
@@ -438,6 +686,21 @@ export async function initiateAfriMoneyAdPayment(
     })
     if (transitioned.count > 0) {
       await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_COMPLETED" })
+      await logPaymentEvent({
+        paymentSection: "SELLER_AD",
+        entityId: ad.id,
+        entityRef: ad.title || ad.id,
+        sellerAdId: ad.id,
+        userId: params.userId || null,
+        gateway: "AFRIMONEY",
+        eventType: "COMPLETED",
+        status: "COMPLETED",
+        previousStatus: ad.paymentStatus,
+        source: "Ad AfriMoney Payment",
+        amount: 0,
+        payerPhone: payerMsisdn || null,
+        message: "Ad budget is zero; marked completed",
+      })
     }
     return {
       success: true,
@@ -452,14 +715,77 @@ export async function initiateAfriMoneyAdPayment(
   const isRetry = Boolean(ad.afriFtxnId || ad.afriTxnId)
   const externalReferenceId = buildAfriMoneyExternalRef("AD", ad.id, isRetry)
 
-  const result = await initiateAfriMoneyPushUssd({
+  await logPaymentEvent({
+    paymentSection: "SELLER_AD",
+    entityId: ad.id,
+    entityRef: ad.title || ad.id,
+    sellerAdId: ad.id,
+    userId: params.userId || null,
+    gateway: "AFRIMONEY",
+    eventType: "INITIATED",
+    status: "INITIATED",
+    previousStatus: ad.paymentStatus,
+    source: isRetry ? "Ad AfriMoney Retry" : "Ad AfriMoney Payment",
     amount: payableAmount,
-    payerMsisdn,
-    externalReferenceId,
-    remarks: `MEEEM Ad: ${ad.title.slice(0, 20)}`,
+    payerPhone: payerMsisdn || null,
+    gatewayFtxnId: externalReferenceId,
+    message: `Initiating AfriMoney USSD payment for ad "${ad.title}"`,
+    requestPayload: { amount: payableAmount, payerMsisdn, externalReferenceId, isRetry },
   })
 
+  const startedAt = Date.now()
+  let result
+  try {
+    result = await initiateAfriMoneyPushUssd({
+      amount: payableAmount,
+      payerMsisdn,
+      externalReferenceId,
+      remarks: `MEEEM Ad: ${ad.title.slice(0, 20)}`,
+    })
+  } catch (err: any) {
+    await logPaymentEvent({
+      paymentSection: "SELLER_AD",
+      entityId: ad.id,
+      entityRef: ad.title || ad.id,
+      sellerAdId: ad.id,
+      userId: params.userId || null,
+      gateway: "AFRIMONEY",
+      eventType: "GATEWAY_REJECTED",
+      status: "FAILED",
+      previousStatus: ad.paymentStatus,
+      source: isRetry ? "Ad AfriMoney Retry" : "Ad AfriMoney Payment",
+      amount: payableAmount,
+      payerPhone: payerMsisdn || null,
+      gatewayFtxnId: externalReferenceId,
+      durationMs: Date.now() - startedAt,
+      errorReason: err?.message || "AfriMoney Push USSD exception",
+      requestPayload: { amount: payableAmount, payerMsisdn, externalReferenceId },
+    })
+    throw err
+  }
+  const durationMs = Date.now() - startedAt
+
   if (!result.success) {
+    await logPaymentEvent({
+      paymentSection: "SELLER_AD",
+      entityId: ad.id,
+      entityRef: ad.title || ad.id,
+      sellerAdId: ad.id,
+      userId: params.userId || null,
+      gateway: "AFRIMONEY",
+      eventType: "GATEWAY_REJECTED",
+      status: "FAILED",
+      previousStatus: ad.paymentStatus,
+      source: isRetry ? "Ad AfriMoney Retry" : "Ad AfriMoney Payment",
+      amount: payableAmount,
+      payerPhone: payerMsisdn || null,
+      gatewayTxnId: result.txnId || null,
+      gatewayFtxnId: externalReferenceId,
+      gatewayStatusCode: result.status || null,
+      durationMs,
+      errorReason: result.message || "Failed to initiate AfriMoney Push USSD",
+      responsePayload: result.raw ?? result.data ?? result,
+    })
     return {
       success: false,
       payableAmount,
@@ -479,6 +805,27 @@ export async function initiateAfriMoneyAdPayment(
       afriTxnId: result.txnId || null,
       afriMsisdn: payerMsisdn || null,
     },
+  })
+
+  await logPaymentEvent({
+    paymentSection: "SELLER_AD",
+    entityId: ad.id,
+    entityRef: ad.title || ad.id,
+    sellerAdId: ad.id,
+    userId: params.userId || null,
+    gateway: "AFRIMONEY",
+    eventType: "HOLD_PENDING",
+    status: "PENDING",
+    previousStatus: "INITIATED",
+    source: isRetry ? "Ad AfriMoney Retry" : "Ad AfriMoney Payment",
+    amount: payableAmount,
+    payerPhone: payerMsisdn || null,
+    gatewayTxnId: result.txnId || null,
+    gatewayFtxnId: externalReferenceId,
+    gatewayStatusCode: result.status || null,
+    durationMs,
+    message: result.message || "USSD payment prompt sent for SellerAd",
+    responsePayload: result.raw ?? result.data ?? result,
   })
 
   return {

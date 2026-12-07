@@ -17,6 +17,7 @@ import {
 } from "@/lib/email"
 import { getPresignedUrlOrOriginal } from "@/lib/s3-presigned"
 import { buildDateRangeFilter } from "@/lib/admin-date-filters"
+import { filterSellersByItemUpload } from "@/lib/admin-seller-filters"
 
 export interface UnifiedSellerItem {
   id: string
@@ -74,6 +75,7 @@ export async function GET(request: NextRequest) {
     const startDate = searchParams.get("startDate")?.trim()
     const endDate = searchParams.get("endDate")?.trim()
     const docStatus = (searchParams.get("docStatus") || "ALL").toUpperCase()
+    const itemUpload = (searchParams.get("itemUpload") || "ALL").toUpperCase()
     const sortBy = (searchParams.get("sortBy") || "createdAt").toLowerCase()
     const sortOrder = (searchParams.get("sortOrder") || "desc").toLowerCase() as "asc" | "desc"
 
@@ -269,8 +271,8 @@ export async function GET(request: NextRequest) {
               },
               _count: {
                 select: {
-                  products: true,
-                  services: true,
+                  products: { where: { isDeleted: false } },
+                  services: { where: { isDeleted: false } },
                   orders: true,
                 },
               },
@@ -396,7 +398,7 @@ export async function GET(request: NextRequest) {
         createdAt: h.createdAt,
         updatedAt: h.updatedAt,
         subscriptionPlan: h.subscription?.plan?.displayName || h.subscription?.plan?.name || null,
-        itemsCount: h.hotels?.length ?? 0,
+        itemsCount: h.hotels?.filter((ht: any) => !ht.isDeleted).length ?? 0,
         totalSales,
         city: h.businessInfo?.city || h.hotels?.[0]?.city || null,
         state: h.businessInfo?.state || h.hotels?.[0]?.state || null,
@@ -434,7 +436,7 @@ export async function GET(request: NextRequest) {
         createdAt: r.createdAt,
         updatedAt: r.updatedAt,
         subscriptionPlan: r.subscription?.plan?.displayName || r.subscription?.plan?.name || null,
-        itemsCount: r.foods?.length ?? 0,
+        itemsCount: r.foods?.filter((f: any) => !f.isDeleted).length ?? 0,
         totalSales,
         ordersCount: r.foodOrders?.length ?? 0,
         city: r.businessInfo?.city || null,
@@ -473,6 +475,9 @@ export async function GET(request: NextRequest) {
           item.status !== "CORRECTION"
       )
     }
+
+    // ── Filter by Item Upload Status ──
+    filteredList = filterSellersByItemUpload(filteredList, itemUpload)
 
     // ── Multi-Column Sorting ──
     const modifier = sortOrder === "asc" ? 1 : -1

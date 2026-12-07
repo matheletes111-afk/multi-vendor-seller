@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth"
 import { getMobileCustomerAuth } from "@/app/mobileapi/_helpers/customer-auth"
 import { prisma } from "@/lib/prisma"
 import { verifyCustomerOrderPayment } from "@/lib/afrimoney-reconcile"
+import { logPaymentEvent } from "@/lib/payment-logger"
 
 export const dynamic = "force-dynamic"
 
@@ -101,6 +102,29 @@ export async function POST(
   await prisma.couponUsage.deleteMany({
     where: { orderId: order.id },
   }).catch(() => null)
+
+  const channel = request.headers.get("authorization")?.startsWith("Bearer ") ? "MOBILE" : "WEB"
+  await logPaymentEvent({
+    paymentSection: "ORDER",
+    entityId: order.id,
+    entityRef: order.orderNumber,
+    orderId: order.id,
+    userId: customerId,
+    gateway: order.paymentMethod,
+    eventType: "CANCELLED",
+    status: "CANCELLED",
+    previousStatus: order.paymentStatus,
+    source: "Customer Cancel Pending",
+    channel,
+    amount: order.totalAmount,
+    payerPhone: order.afriMsisdn,
+    gatewayTxnId: order.afriTxnId,
+    gatewayFtxnId: order.afriFtxnId,
+    flotOrderId: order.flotOrderId,
+    flotInternalOrderId: order.flotInternalOrderId,
+    message: "Customer cancelled pending order before payment completion",
+    request,
+  })
 
   return NextResponse.json({
     success: true,

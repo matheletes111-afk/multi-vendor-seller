@@ -41,6 +41,14 @@ import {
 } from "lucide-react"
 import { PlanSnapshotModal } from "@/components/subscription/plan-snapshot-modal"
 import { exportSubscriptionsToExcel } from "@/lib/admin-module-export"
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from "@/ui/dialog"
+import { PaymentLogsTimeline } from "@/components/admin/payments/payment-logs-timeline"
 
 const formatPlanDuration = (durationDays?: number) => {
   const days = durationDays || 30
@@ -67,6 +75,7 @@ export function SubscriptionsClient() {
   const router = useRouter()
   const pathname = usePathname()
   const [selectedSubForSnapshot, setSelectedSubForSnapshot] = useState<any | null>(null)
+  const [selectedSubForLogs, setSelectedSubForLogs] = useState<any | null>(null)
 
   const page = Math.max(1, parseInt(searchParams.get("page") ?? "1", 10) || 1)
   const perPage = Math.min(50, Math.max(1, parseInt(searchParams.get("perPage") ?? "10", 10) || 10))
@@ -786,15 +795,25 @@ export function SubscriptionsClient() {
                       {formatDate(subscription.createdAt)}
                     </TableCell>
                     <TableCell className="pr-6 text-right">
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="h-8 px-2.5 text-xs text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 rounded-xl font-bold flex items-center gap-1.5 ml-auto border border-indigo-100 dark:border-indigo-900/50 shadow-sm"
-                        onClick={() => setSelectedSubForSnapshot(subscription)}
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        <span>Plan Details</span>
-                      </Button>
+                      <div className="flex items-center justify-end gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-8 px-2.5 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl font-semibold border border-slate-200 dark:border-slate-800"
+                          onClick={() => setSelectedSubForLogs(subscription)}
+                        >
+                          Logs
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-8 px-2.5 text-xs text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 rounded-xl font-bold flex items-center gap-1.5 border border-indigo-100 dark:border-indigo-900/50 shadow-sm"
+                          onClick={() => setSelectedSubForSnapshot(subscription)}
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          <span>Plan Details</span>
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))
@@ -807,6 +826,44 @@ export function SubscriptionsClient() {
           onClose={() => setSelectedSubForSnapshot(null)}
           subscription={selectedSubForSnapshot}
         />
+        <Dialog
+          open={!!selectedSubForLogs}
+          onOpenChange={(open) => {
+            if (!open) setSelectedSubForLogs(null)
+          }}
+        >
+          <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>
+                Subscription Payment Logs ·{" "}
+                {selectedSubForLogs?.plan?.displayName ||
+                  selectedSubForLogs?.plan?.name ||
+                  selectedSubForLogs?.id}
+              </DialogTitle>
+              <DialogDescription>
+                All initiation, USSD/Float hold, verification poll, and callback events linked to
+                this subscription purchase.
+              </DialogDescription>
+            </DialogHeader>
+            {selectedSubForLogs && (
+              <PaymentLogsTimeline
+                paymentSection="SUBSCRIPTION"
+                entityId={selectedSubForLogs.purchaseId || selectedSubForLogs.id}
+                gatewayTxnId={selectedSubForLogs.afriTxnId || null}
+                gatewayFtxnId={selectedSubForLogs.afriFtxnId || null}
+                flotOrderId={selectedSubForLogs.flotOrderId || null}
+                searchFallback={
+                  selectedSubForLogs.afriFtxnId ||
+                  selectedSubForLogs.afriTxnId ||
+                  selectedSubForLogs.flotOrderId ||
+                  selectedSubForLogs.id
+                }
+                title="Subscription Lifecycle Timeline"
+                compact
+              />
+            )}
+          </DialogContent>
+        </Dialog>
         {totalCount > 0 && (
           <div className="border-t p-6 bg-muted/10">
             <AdminPagination

@@ -8,6 +8,7 @@ import { Button } from "@/ui/button"
 import { Badge } from "@/ui/badge"
 import { ArrowLeft, Megaphone, Target, Clock, BarChart3, Presentation, Smartphone, Monitor, Trash2, Pencil, CreditCard, CheckCircle2, AlertCircle } from "lucide-react"
 import { PayNowButton } from "@/components/ads/pay-now-button"
+import { PaymentLogsTimeline } from "@/components/admin/payments/payment-logs-timeline"
 import { formatCurrency } from "@/lib/utils"
 import { getYoutubeEmbedUrl } from "@/lib/youtube"
 import { PageLoader } from "@/components/ui/page-loader"
@@ -495,6 +496,18 @@ export function AdDashboardDetail({
               </div>
             )}
           </div>
+
+          {apiBaseUrl.startsWith("/api/admin") && (
+            <PaymentLogsTimeline
+              paymentSection="SELLER_AD"
+              entityId={ad.id}
+              gatewayTxnId={ad.afriTxnId || null}
+              gatewayFtxnId={ad.afriFtxnId || null}
+              flotOrderId={ad.flotOrderId || null}
+              searchFallback={ad.id}
+              title="Ad Payment Lifecycle Logs"
+            />
+          )}
         </div>
       </div>
     </div>

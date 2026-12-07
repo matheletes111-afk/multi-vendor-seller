@@ -9,6 +9,7 @@ import { UserRole } from "@prisma/client"
 import { notifyProductServiceOrderConfirmed } from "@/lib/notifications"
 import { validateCoupon } from "@/lib/coupons"
 import { resolveCheckoutOrderCoords } from "@/lib/order-location"
+import { logPaymentEvent } from "@/lib/payment-logger"
 
 const GST_RATE = 0.15
 
@@ -210,6 +211,24 @@ export async function POST(request: NextRequest) {
       status: "PENDING",
       method: "COD",
     },
+  })
+
+  await logPaymentEvent({
+    paymentSection: "ORDER",
+    entityId: order.id,
+    entityRef: order.orderNumber,
+    orderId: order.id,
+    userId: session.user.id,
+    gateway: "COD",
+    eventType: "HOLD_PENDING",
+    status: "PENDING",
+    source: "Web Service Checkout",
+    channel: "WEB",
+    amount: totalAmount,
+    payerPhone: address.phone,
+    payerEmail: session.user.email || null,
+    message: `Web direct service booking order ${order.orderNumber} placed with COD`,
+    request,
   })
 
   // ── Send Email, SMS & Mobile FCM Push Notifications ────────────────────────

@@ -13,6 +13,7 @@ import {
   notifySubscriptionActivated,
   notifySubscriptionPaymentFailed,
 } from "@/lib/notifications"
+import { logPaymentEvent } from "@/lib/payment-logger"
 
 export const dynamic = "force-dynamic"
 
@@ -53,8 +54,23 @@ async function handleLegacySubscriptionFallback(params: {
   amount: number | null
   isSuccess: boolean
   isFailed: boolean
+  rawStatus?: string | null
+  body?: unknown
+  request?: Request
 }): Promise<string | null> {
-  const { sellerType, cleanId, ftxnId, transactionId, payerMsisdn, amount, isSuccess, isFailed } = params
+  const {
+    sellerType,
+    cleanId,
+    ftxnId,
+    transactionId,
+    payerMsisdn,
+    amount,
+    isSuccess,
+    isFailed,
+    rawStatus,
+    body,
+    request,
+  } = params
   const conds: any[] = []
   const ownerField =
     sellerType === PlanType.PRODUCT_SERVICE
@@ -114,6 +130,30 @@ async function handleLegacySubscriptionFallback(params: {
           (ftxnId && sub.afriFtxnId === ftxnId))
     )
     if (alreadyActivatedSameTxn) {
+      await logPaymentEvent({
+        paymentSection: "SUBSCRIPTION",
+        entityId: sub.id,
+        entityRef: sub.planId || sub.id,
+        gateway: "AFRIMONEY",
+        eventType: "CALLBACK_RECEIVED",
+        status: "COMPLETED",
+        previousStatus: sub.status,
+        source: "AfriMoney Webhook",
+        channel: "CALLBACK",
+        amount: amount ?? sub.paidPrice,
+        payerPhone: payerMsisdn || sub.afriMsisdn,
+        gatewayTxnId: transactionId || sub.afriTxnId,
+        gatewayFtxnId: ftxnId || sub.afriFtxnId,
+        gatewayStatusCode: rawStatus || null,
+        message: "Duplicate legacy AfriMoney subscription success callback ignored",
+        requestPayload: {
+          legacySubscriptionTable: sellerType,
+          sellerOwnerId: sub[ownerField],
+          duplicate: true,
+        },
+        responsePayload: body,
+        request,
+      })
       return categoryLabel
     }
 
@@ -149,11 +189,105 @@ async function handleLegacySubscriptionFallback(params: {
       periodEnd,
       paymentMethod: "AFRIMONEY",
     })
-  } else if (isFailed && sub.status !== "ACTIVE") {
-    await updateSub({
-      afriTxnId: transactionId || sub.afriTxnId,
-      afriFtxnId: ftxnId || sub.afriFtxnId,
-      afriMsisdn: payerMsisdn || sub.afriMsisdn,
+
+    const legacyMeta = {
+      legacySubscriptionTable: sellerType,
+      sellerOwnerId: sub[ownerField],
+      planId: sub.planId,
+    }
+    await logPaymentEvent({
+      paymentSection: "SUBSCRIPTION",
+      entityId: sub.id,
+      entityRef: plan?.displayName || plan?.name || sub.id,
+      gateway: "AFRIMONEY",
+      eventType: "CALLBACK_RECEIVED",
+      status: rawStatus || "SUCCESS",
+      previousStatus: sub.status,
+      source: "AfriMoney Webhook",
+      channel: "CALLBACK",
+      amount: amount ?? sub.paidPrice,
+      payerPhone: payerMsisdn || sub.afriMsisdn,
+      gatewayTxnId: transactionId || sub.afriTxnId,
+      gatewayFtxnId: ftxnId || sub.afriFtxnId,
+      gatewayStatusCode: rawStatus || null,
+      requestPayload: legacyMeta,
+      responsePayload: body,
+      request,
+    })
+    await logPaymentEvent({
+      paymentSection: "SUBSCRIPTION",
+      entityId: sub.id,
+      entityRef: plan?.displayName || plan?.name || sub.id,
+      gateway: "AFRIMONEY",
+      eventType: "COMPLETED",
+      status: "COMPLETED",
+      previousStatus: sub.status,
+      source: "AfriMoney Webhook",
+      channel: "CALLBACK",
+      amount: amount ?? sub.paidPrice,
+      payerPhone: payerMsisdn || sub.afriMsisdn,
+      gatewayTxnId: transactionId || sub.afriTxnId,
+      gatewayFtxnId: ftxnId || sub.afriFtxnId,
+      gatewayStatusCode: rawStatus || null,
+      message: "Legacy subscription activated via AfriMoney callback",
+      requestPayload: legacyMeta,
+      responsePayload: body,
+      request,
+    })
+  } else if (isFailed) {
+    if (sub.status !== "ACTIVE") {
+      await updateSub({
+        afriTxnId: transactionId || sub.afriTxnId,
+        afriFtxnId: ftxnId || sub.afriFtxnId,
+        afriMsisdn: payerMsisdn || sub.afriMsisdn,
+      })
+    }
+    await logPaymentEvent({
+      paymentSection: "SUBSCRIPTION",
+      entityId: sub.id,
+      entityRef: sub.planId || sub.id,
+      gateway: "AFRIMONEY",
+      eventType: sub.status === "ACTIVE" ? "CALLBACK_RECEIVED" : "FAILED",
+      status: sub.status === "ACTIVE" ? "COMPLETED" : "FAILED",
+      previousStatus: sub.status,
+      source: "AfriMoney Webhook",
+      channel: "CALLBACK",
+      amount: amount ?? sub.paidPrice,
+      payerPhone: payerMsisdn || sub.afriMsisdn,
+      gatewayTxnId: transactionId || sub.afriTxnId,
+      gatewayFtxnId: ftxnId || sub.afriFtxnId,
+      gatewayStatusCode: rawStatus || null,
+      errorReason: `AfriMoney callback reported legacy subscription payment failure (${rawStatus || "FAILED"})`,
+      requestPayload: {
+        legacySubscriptionTable: sellerType,
+        sellerOwnerId: sub[ownerField],
+        ignoredBecauseAlreadyActive: sub.status === "ACTIVE",
+      },
+      responsePayload: body,
+      request,
+    })
+  } else {
+    await logPaymentEvent({
+      paymentSection: "SUBSCRIPTION",
+      entityId: sub.id,
+      entityRef: sub.planId || sub.id,
+      gateway: "AFRIMONEY",
+      eventType: "CALLBACK_RECEIVED",
+      status: rawStatus || "PENDING",
+      previousStatus: sub.status,
+      source: "AfriMoney Webhook",
+      channel: "CALLBACK",
+      amount: amount ?? sub.paidPrice,
+      payerPhone: payerMsisdn || sub.afriMsisdn,
+      gatewayTxnId: transactionId || sub.afriTxnId,
+      gatewayFtxnId: ftxnId || sub.afriFtxnId,
+      gatewayStatusCode: rawStatus || null,
+      requestPayload: {
+        legacySubscriptionTable: sellerType,
+        sellerOwnerId: sub[ownerField],
+      },
+      responsePayload: body,
+      request,
     })
   }
 
@@ -188,6 +322,18 @@ export async function POST(request: NextRequest) {
       ""
     if (providedSecret !== expectedCallbackSecret) {
       console.warn("[AfriMoney Callback] Rejected request with missing or invalid callback secret")
+      await logPaymentEvent({
+        paymentSection: "ORDER",
+        correlationKey: "UNMATCHED:AFRIMONEY:UNAUTHORIZED",
+        gateway: "AFRIMONEY",
+        eventType: "CALLBACK_RECEIVED",
+        status: "FAILED",
+        source: "AfriMoney Callback Auth",
+        channel: "CALLBACK",
+        httpStatus: 401,
+        errorReason: "Missing or invalid AfriMoney callback secret",
+        request,
+      })
       return NextResponse.json({ status: 401, message: "Unauthorized" }, { status: 401 })
     }
   }
@@ -285,6 +431,27 @@ export async function POST(request: NextRequest) {
         if (foodOrder) {
           matchedCategory = "FOOD_ORDER"
           console.log(`[AfriMoney Callback] Matched Food Order ${foodOrder.orderNumber} (id: ${foodOrder.id})`)
+          await logPaymentEvent({
+            paymentSection: "FOOD_ORDER",
+            entityId: foodOrder.id,
+            entityRef: foodOrder.orderNumber,
+            foodOrderId: foodOrder.id,
+            userId: foodOrder.customerId,
+            gateway: "AFRIMONEY",
+            eventType: "CALLBACK_RECEIVED",
+            status: isSuccess ? "COMPLETED" : isFailed ? "FAILED" : rawStatus || "RECEIVED",
+            previousStatus: foodOrder.paymentStatus,
+            source: "AfriMoney Callback",
+            channel: "CALLBACK",
+            amount: amount ?? foodOrder.totalAmount,
+            payerPhone: payerMsisdn || foodOrder.afriMsisdn,
+            gatewayTxnId: transactionId || foodOrder.afriTxnId,
+            gatewayFtxnId: ftxnId || foodOrder.afriFtxnId,
+            gatewayStatusCode: rawStatus || null,
+            message: `AfriMoney callback received for FoodOrder ${foodOrder.orderNumber} (${rawStatus || "unknown"})`,
+            responsePayload: body,
+            request,
+          })
           if (isSuccess || isFailed) {
             await reconcileFoodOrderPayment(foodOrder.id, {
               outcome: isSuccess ? "COMPLETED" : "FAILED",
@@ -294,6 +461,8 @@ export async function POST(request: NextRequest) {
               payerMsisdn: payerMsisdn || null,
               amount,
               sourceLabel: "AfriMoney Webhook",
+              channel: "CALLBACK",
+              gatewayStatusCode: rawStatus || null,
               rawMetadata: body,
             })
           }
@@ -329,6 +498,27 @@ export async function POST(request: NextRequest) {
           console.log(
             `[AfriMoney Callback] Matched SellerAd ${ad.id} (sellerId: ${ad.sellerId || ad.hotelSellerId || ad.restaurantSellerId || "customer"}, ftxnId: ${ftxnId || transactionId})`
           )
+          const adAmount = amount ?? (ad.payableAmount != null ? Number(ad.payableAmount) : Number(ad.totalBudget))
+          await logPaymentEvent({
+            paymentSection: "SELLER_AD",
+            entityId: ad.id,
+            entityRef: ad.title || ad.id,
+            sellerAdId: ad.id,
+            gateway: "AFRIMONEY",
+            eventType: "CALLBACK_RECEIVED",
+            status: isSuccess ? "COMPLETED" : isFailed ? "FAILED" : rawStatus || "RECEIVED",
+            previousStatus: ad.paymentStatus,
+            source: "AfriMoney Callback",
+            channel: "CALLBACK",
+            amount: adAmount,
+            payerPhone: payerMsisdn || ad.afriMsisdn,
+            gatewayTxnId: transactionId || ad.afriTxnId,
+            gatewayFtxnId: ftxnId || ad.afriFtxnId,
+            gatewayStatusCode: rawStatus || null,
+            message: `AfriMoney callback received for Ad ${ad.id} (${rawStatus || "unknown"})`,
+            responsePayload: body,
+            request,
+          })
 
           if (isSuccess) {
             const transitioned = await prisma.sellerAd.updateMany({
@@ -344,6 +534,26 @@ export async function POST(request: NextRequest) {
             })
             if (transitioned.count > 0) {
               await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_COMPLETED" })
+              await logPaymentEvent({
+                paymentSection: "SELLER_AD",
+                entityId: ad.id,
+                entityRef: ad.title || ad.id,
+                sellerAdId: ad.id,
+                gateway: "AFRIMONEY",
+                eventType: "COMPLETED",
+                status: "COMPLETED",
+                previousStatus: ad.paymentStatus,
+                source: "AfriMoney Webhook",
+                channel: "CALLBACK",
+                amount: adAmount,
+                payerPhone: payerMsisdn || ad.afriMsisdn,
+                gatewayTxnId: transactionId || ad.afriTxnId,
+                gatewayFtxnId: ftxnId || ad.afriFtxnId,
+                gatewayStatusCode: rawStatus || null,
+                message: `SellerAd ${ad.id} payment completed via AfriMoney callback`,
+                responsePayload: body,
+                request,
+              })
             }
           } else if (isFailed) {
             const transitionedFail = await prisma.sellerAd.updateMany({
@@ -358,6 +568,26 @@ export async function POST(request: NextRequest) {
             })
             if (transitionedFail.count > 0) {
               await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_FAILED" })
+              await logPaymentEvent({
+                paymentSection: "SELLER_AD",
+                entityId: ad.id,
+                entityRef: ad.title || ad.id,
+                sellerAdId: ad.id,
+                gateway: "AFRIMONEY",
+                eventType: "FAILED",
+                status: "FAILED",
+                previousStatus: ad.paymentStatus,
+                source: "AfriMoney Webhook",
+                channel: "CALLBACK",
+                amount: adAmount,
+                payerPhone: payerMsisdn || ad.afriMsisdn,
+                gatewayTxnId: transactionId || ad.afriTxnId,
+                gatewayFtxnId: ftxnId || ad.afriFtxnId,
+                gatewayStatusCode: rawStatus || null,
+                errorReason: `AfriMoney callback reported failure (${rawStatus || "FAILED"})`,
+                responsePayload: body,
+                request,
+              })
             }
           }
         }
@@ -388,6 +618,27 @@ export async function POST(request: NextRequest) {
         if (booking) {
           matchedCategory = "HOTEL_BOOKING"
           console.log(`[AfriMoney Callback] Matched Hotel Booking (id: ${booking.id})`)
+          await logPaymentEvent({
+            paymentSection: "HOTEL_BOOKING",
+            entityId: booking.id,
+            entityRef: booking.id,
+            hotelBookingId: booking.id,
+            userId: booking.userId,
+            gateway: "AFRIMONEY",
+            eventType: "CALLBACK_RECEIVED",
+            status: isSuccess ? "COMPLETED" : isFailed ? "FAILED" : rawStatus || "RECEIVED",
+            previousStatus: booking.paymentStatus,
+            source: "AfriMoney Callback",
+            channel: "CALLBACK",
+            amount: amount ?? booking.totalPrice,
+            payerPhone: payerMsisdn || booking.afriMsisdn,
+            gatewayTxnId: transactionId || booking.afriTxnId,
+            gatewayFtxnId: ftxnId || booking.afriFtxnId,
+            gatewayStatusCode: rawStatus || null,
+            message: `AfriMoney callback received for HotelBooking ${booking.id} (${rawStatus || "unknown"})`,
+            responsePayload: body,
+            request,
+          })
           if (isSuccess || isFailed) {
             await reconcileHotelBookingPayment(booking.id, {
               outcome: isSuccess ? "COMPLETED" : "FAILED",
@@ -397,6 +648,8 @@ export async function POST(request: NextRequest) {
               payerMsisdn: payerMsisdn || null,
               amount,
               sourceLabel: "AfriMoney Webhook",
+              channel: "CALLBACK",
+              gatewayStatusCode: rawStatus || null,
               rawMetadata: body,
             })
           }
@@ -437,6 +690,26 @@ export async function POST(request: NextRequest) {
           console.log(
             `[AfriMoney Callback] Matched SubscriptionPurchase ${purchase.id} (sellerType: ${purchase.sellerType}, ftxnId: ${ftxnId || transactionId})`
           )
+          await logPaymentEvent({
+            paymentSection: "SUBSCRIPTION",
+            entityId: purchase.id,
+            entityRef: purchase.plan?.name || purchase.id,
+            subscriptionPurchaseId: purchase.id,
+            gateway: "AFRIMONEY",
+            eventType: "CALLBACK_RECEIVED",
+            status: isSuccess ? "COMPLETED" : isFailed ? "FAILED" : rawStatus || "RECEIVED",
+            previousStatus: purchase.status,
+            source: "AfriMoney Callback",
+            channel: "CALLBACK",
+            amount: amount ?? purchase.paidPrice ?? purchase.price,
+            payerPhone: payerMsisdn || purchase.afriMsisdn,
+            gatewayTxnId: transactionId || purchase.afriTxnId,
+            gatewayFtxnId: ftxnId || purchase.afriFtxnId,
+            gatewayStatusCode: rawStatus || null,
+            message: `AfriMoney callback received for SubscriptionPurchase ${purchase.id}`,
+            responsePayload: body,
+            request,
+          })
 
           if (isSuccess) {
             await activateOrQueuePurchase({
@@ -469,6 +742,26 @@ export async function POST(request: NextRequest) {
             })
             if (transitionedFail.count > 0) {
               await notifySubscriptionPaymentFailed(purchase.id)
+              await logPaymentEvent({
+                paymentSection: "SUBSCRIPTION",
+                entityId: purchase.id,
+                entityRef: purchase.plan?.name || purchase.id,
+                subscriptionPurchaseId: purchase.id,
+                gateway: "AFRIMONEY",
+                eventType: "FAILED",
+                status: "FAILED",
+                previousStatus: purchase.status,
+                source: "AfriMoney Webhook",
+                channel: "CALLBACK",
+                amount: amount ?? purchase.paidPrice ?? purchase.price,
+                payerPhone: payerMsisdn || purchase.afriMsisdn,
+                gatewayTxnId: transactionId || purchase.afriTxnId,
+                gatewayFtxnId: ftxnId || purchase.afriFtxnId,
+                gatewayStatusCode: rawStatus || null,
+                errorReason: `AfriMoney callback reported subscription payment failure (${rawStatus || "FAILED"})`,
+                responsePayload: body,
+                request,
+              })
             }
           }
         }
@@ -485,6 +778,9 @@ export async function POST(request: NextRequest) {
             amount,
             isSuccess,
             isFailed,
+            rawStatus,
+            body,
+            request,
           })
         }
       }
@@ -512,6 +808,27 @@ export async function POST(request: NextRequest) {
         if (order) {
           matchedCategory = "PRODUCT_OR_SERVICE_ORDER"
           console.log(`[AfriMoney Callback] Matched Product/Service Order ${order.orderNumber} (id: ${order.id})`)
+          await logPaymentEvent({
+            paymentSection: "ORDER",
+            entityId: order.id,
+            entityRef: order.orderNumber,
+            orderId: order.id,
+            userId: order.customerId,
+            gateway: "AFRIMONEY",
+            eventType: "CALLBACK_RECEIVED",
+            status: isSuccess ? "COMPLETED" : isFailed ? "FAILED" : rawStatus || "RECEIVED",
+            previousStatus: order.paymentStatus,
+            source: "AfriMoney Callback",
+            channel: "CALLBACK",
+            amount: amount ?? order.totalAmount,
+            payerPhone: payerMsisdn || order.afriMsisdn,
+            gatewayTxnId: transactionId || order.afriTxnId,
+            gatewayFtxnId: ftxnId || order.afriFtxnId,
+            gatewayStatusCode: rawStatus || null,
+            message: `AfriMoney callback received for Order ${order.orderNumber} (${rawStatus || "unknown"})`,
+            responsePayload: body,
+            request,
+          })
           if (isSuccess || isFailed) {
             await reconcileOrderPayment(order.id, {
               outcome: isSuccess ? "COMPLETED" : "FAILED",
@@ -521,13 +838,59 @@ export async function POST(request: NextRequest) {
               payerMsisdn: payerMsisdn || null,
               amount,
               sourceLabel: "AfriMoney Webhook",
+              channel: "CALLBACK",
+              gatewayStatusCode: rawStatus || null,
               rawMetadata: body,
             })
           }
         }
       }
+
+      if (!matchedCategory) {
+        await logPaymentEvent({
+          paymentSection:
+            targetCategory === "FOOD"
+              ? "FOOD_ORDER"
+              : targetCategory === "HOTEL"
+              ? "HOTEL_BOOKING"
+              : targetCategory === "AD"
+              ? "SELLER_AD"
+              : targetCategory === "SUBSCRIPTION"
+              ? "SUBSCRIPTION"
+              : "ORDER",
+          correlationKey: `UNMATCHED:AFRIMONEY:${ftxnId || transactionId || Date.now()}`,
+          entityRef: ftxnId || transactionId || null,
+          gateway: "AFRIMONEY",
+          eventType: "UNMATCHED_CALLBACK",
+          status: isSuccess ? "COMPLETED" : isFailed ? "FAILED" : rawStatus || "UNMATCHED",
+          source: "AfriMoney Callback",
+          channel: "CALLBACK",
+          amount,
+          payerPhone: payerMsisdn || null,
+          gatewayTxnId: transactionId || null,
+          gatewayFtxnId: ftxnId || null,
+          gatewayStatusCode: rawStatus || null,
+          message: `Unmatched AfriMoney callback for category ${targetCategory} (ftxnId=${ftxnId || "none"}, txnId=${transactionId || "none"})`,
+          responsePayload: body,
+          request,
+        })
+      }
     } else {
       console.warn("[AfriMoney Callback] Payload did not contain ftxn_id or transaction_id")
+      await logPaymentEvent({
+        paymentSection: "ORDER",
+        correlationKey: `UNMATCHED:AFRIMONEY:NO_REF:${Date.now()}`,
+        gateway: "AFRIMONEY",
+        eventType: "UNMATCHED_CALLBACK",
+        status: rawStatus || "UNMATCHED",
+        source: "AfriMoney Callback",
+        channel: "CALLBACK",
+        payerPhone: payerMsisdn || null,
+        gatewayStatusCode: rawStatus || null,
+        errorReason: "Callback payload missing ftxn_id and transaction_id",
+        responsePayload: body,
+        request,
+      })
     }
 
     // Always acknowledge with status code 200 as required by AfriMoney specification

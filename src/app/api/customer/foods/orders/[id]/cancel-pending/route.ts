@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth"
 import { getMobileCustomerAuth } from "@/app/mobileapi/_helpers/customer-auth"
 import { prisma } from "@/lib/prisma"
 import { verifyCustomerFoodOrderPayment } from "@/lib/afrimoney-reconcile"
+import { logPaymentEvent } from "@/lib/payment-logger"
 
 export const dynamic = "force-dynamic"
 
@@ -76,6 +77,29 @@ export async function POST(
   await prisma.couponUsage.deleteMany({
     where: { foodOrderId: foodOrder.id },
   }).catch(() => null)
+
+  const channel = request.headers.get("authorization")?.startsWith("Bearer ") ? "MOBILE" : "WEB"
+  await logPaymentEvent({
+    paymentSection: "FOOD_ORDER",
+    entityId: foodOrder.id,
+    entityRef: foodOrder.orderNumber,
+    foodOrderId: foodOrder.id,
+    userId: customerId,
+    gateway: foodOrder.paymentMethod,
+    eventType: "CANCELLED",
+    status: "CANCELLED",
+    previousStatus: foodOrder.paymentStatus,
+    source: "Customer Cancel Pending",
+    channel,
+    amount: foodOrder.totalAmount,
+    payerPhone: foodOrder.afriMsisdn,
+    gatewayTxnId: foodOrder.afriTxnId,
+    gatewayFtxnId: foodOrder.afriFtxnId,
+    flotOrderId: foodOrder.flotOrderId,
+    flotInternalOrderId: foodOrder.flotInternalOrderId,
+    message: "Customer cancelled pending food order before payment completion",
+    request,
+  })
 
   return NextResponse.json({
     success: true,

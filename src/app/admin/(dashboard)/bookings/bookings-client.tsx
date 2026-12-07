@@ -12,6 +12,7 @@ import { buildAdminPageUrl } from "@/lib/admin-pagination"
 import { AdminPagination } from "@/components/admin/admin-pagination"
 import { exportBookingsToExcel } from "@/lib/admin-module-export"
 import { AdminDisburseModal } from "@/components/admin/admin-disburse-modal"
+import { PaymentLogsTimeline } from "@/components/admin/payments/payment-logs-timeline"
 
 type Booking = {
   id: string
@@ -496,7 +497,7 @@ export function AdminBookingsClient() {
       {/* Details Modal */}
       {selectedBooking && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 animate-in fade-in duration-300">
-          <div className="bg-white rounded-[2rem] border border-slate-100 max-w-lg w-full overflow-hidden shadow-2xl p-6 sm:p-8 space-y-6 relative">
+          <div className="bg-white rounded-[2rem] border border-slate-100 max-w-2xl w-full max-h-[88vh] overflow-y-auto shadow-2xl p-6 sm:p-8 space-y-6 relative">
             <button
               onClick={() => setSelectedBooking(null)}
               className="absolute top-6 right-6 h-8 w-8 flex items-center justify-center rounded-full bg-slate-50 text-slate-400 hover:text-slate-600 transition-colors"
@@ -637,6 +638,17 @@ export function AdminBookingsClient() {
                 )}
               </div>
             </div>
+
+            <PaymentLogsTimeline
+              paymentSection="HOTEL_BOOKING"
+              entityId={selectedBooking.id}
+              gatewayTxnId={selectedBooking.afriTxnId || null}
+              gatewayFtxnId={(selectedBooking as any).afriFtxnId || null}
+              flotOrderId={selectedBooking.flotOrderId || null}
+              searchFallback={selectedBooking.id}
+              title="Payment Lifecycle Logs"
+              compact
+            />
 
             <div className="pt-2 flex flex-col sm:flex-row justify-between gap-2">
               {selectedBooking.settlementStatus === "YET_TO_PAY" && (selectedBooking.hotel.hotelSeller?.id || selectedBooking.hotel.hotelSellerId) && (
