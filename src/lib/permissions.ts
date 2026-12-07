@@ -120,6 +120,14 @@ export const BACKOFFICE_MODULES: PermissionModule[] = [
     basePath: "/admin/seller-drip-campaigns",
     allowedPrefixes: ["/admin/seller-drip-campaigns", "/api/admin/seller-drip-campaigns"],
   },
+  {
+    key: "registration-logs",
+    label: "Registration & Bot Logs",
+    category: "Master",
+    description: "Audit trail of all real, fake, and blocked registration attempts across web, mobile, and scripts",
+    basePath: "/admin/registration-logs",
+    allowedPrefixes: ["/admin/registration-logs", "/api/admin/registration-logs"],
+  },
 
 
   // ── 2. PRODUCTS & SERVICES ──

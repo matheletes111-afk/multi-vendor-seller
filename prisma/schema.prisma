@@ -164,6 +164,7 @@ model User {
   forcePasswordChange      Boolean          @default(true)
   paymentChangeRequests    PaymentChangeRequest[]
   inAppNotifications       InAppNotification[]
+  registrationLogs         RegistrationLog[]
 
   @@index([phone])
   @@index([backofficeRoleId])
@@ -2382,4 +2383,65 @@ model InAppNotification {
   @@index([userId, isRead, createdAt])
   @@index([userId, createdAt])
   @@map("in_app_notifications")
+}
+
+model RegistrationLog {
+  id               String    @id @default(cuid())
+  userId           String?
+  user             User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  panelRole        UserRole?
+  endpoint         String
+  httpMethod       String    @default("POST")
+  sourceChannel    String
+  clientHint       String?
+  status           String
+  statusCode       Int
+  blockReason      String?
+  errorMessage     String?   @db.Text
+
+  attemptedName    String?
+  attemptedEmail   String?
+  attemptedPhone   String?
+  phoneCountryCode String?
+  provider         String?
+
+  ipAddress        String
+  forwardedFor     String?   @db.Text
+  userAgent        String?   @db.Text
+  deviceType       String?
+  osName           String?
+  browserOrClient  String?
+  origin           String?
+  referer          String?   @db.Text
+  acceptLanguage   String?
+  deviceId         String?
+  platform         String?
+  appVersion       String?
+  hasMobileToken   Boolean   @default(false)
+  turnstilePresent Boolean   @default(false)
+
+  countryCode      String?
+  countryName      String?
+  region           String?
+  city             String?
+  timezone         String?
+  latitude         Float?
+  longitude        Float?
+  isp              String?
+  isProxyOrHosting Boolean?
+  geoSource        String?
+
+  metadata         Json?
+  createdAt        DateTime  @default(now())
+
+  @@index([createdAt])
+  @@index([status, createdAt])
+  @@index([sourceChannel, createdAt])
+  @@index([panelRole, createdAt])
+  @@index([ipAddress, createdAt])
+  @@index([countryCode, createdAt])
+  @@index([userId])
+  @@index([attemptedPhone])
+  @@index([attemptedEmail])
+  @@map("registration_logs")
 }

@@ -8,8 +8,9 @@ import crypto from "crypto"
 import { validateRegistrationPhoneAndCountryCode, getEquivalentPhoneVariants, isDisposableEmail } from "@/lib/phone-validation"
 import { sendRiderVerificationEmail } from "@/lib/email"
 import { getAppBaseUrl, sendEmailVerificationSms } from "@/lib/twilio-sms"
+import { withRegistrationLogging } from "@/lib/registration-log"
 
-export async function POST(request: Request) {
+async function handlePost(request: Request) {
   try {
     const body = await request.json().catch(() => ({}))
     const { name, email, phone, phoneCountryCode, password, turnstileToken } = body
@@ -297,4 +298,12 @@ export async function POST(request: Request) {
       { status: 500 }
     )
   }
+}
+
+export async function POST(request: Request) {
+  return withRegistrationLogging(
+    request,
+    { endpoint: "/api/riderapp/auth/register", panelRole: UserRole.RIDER, channelHint: "WEB" },
+    handlePost
+  )
 }

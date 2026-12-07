@@ -11,11 +11,12 @@ import { validatePassword } from "@/lib/password-validation"
 import { sanitizeInput } from "@/lib/html-sanitization"
 import { checkDisallowedName } from "@/lib/name-validation"
 import { getAppBaseUrl, sendEmailVerificationSms } from "@/lib/twilio-sms"
+import { withRegistrationLogging } from "@/lib/registration-log"
 
 const OTP_EXPIRY_MS = 10 * 60 * 1000 // 10 min
 
 /** POST /api/hotel-seller/auth/registration — Hotel seller registration. */
-export async function POST(request: Request) {
+async function handlePost(request: Request) {
   try {
     const body = await request.json().catch(() => ({}))
     const { name, email, password, phone, phoneCountryCode, turnstileToken } = body
@@ -151,4 +152,12 @@ export async function POST(request: Request) {
     console.error("Hotel seller registration error:", error)
     return NextResponse.json({ error: "Internal server error" }, { status: 500 })
   }
+}
+
+export async function POST(request: Request) {
+  return withRegistrationLogging(
+    request,
+    { endpoint: "/api/hotel-seller/auth/registration", panelRole: UserRole.SELLER_HOTEL, channelHint: "WEB" },
+    handlePost
+  )
 }

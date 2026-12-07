@@ -11,6 +11,7 @@ import { validatePassword } from "@/lib/password-validation"
 import { sanitizeInput } from "@/lib/html-sanitization"
 import { checkDisallowedName } from "@/lib/name-validation"
 import { getAppBaseUrl, sendEmailVerificationSms } from "@/lib/twilio-sms"
+import { withRegistrationLogging } from "@/lib/registration-log"
 
 const OTP_EXPIRY_MS = 10 * 60 * 1000 // 10 minutes
 
@@ -22,7 +23,7 @@ interface RiderRegisterRequest {
   phoneCountryCode?: string
 }
 
-export async function POST(request: Request) {
+async function handlePost(request: Request) {
   try {
     const parsedForGuard = await request.clone().json().catch(() => null)
     // 🛡️ Security Guard: IP rate limit (3/min), Mobile App integrity & Phone cooldown
@@ -378,4 +379,12 @@ export async function POST(request: Request) {
       { status: 500 }
     )
   }
+}
+
+export async function POST(request: Request) {
+  return withRegistrationLogging(
+    request,
+    { endpoint: "/mobileapi/rider/auth/register", panelRole: UserRole.RIDER, channelHint: "MOBILE" },
+    handlePost
+  )
 }

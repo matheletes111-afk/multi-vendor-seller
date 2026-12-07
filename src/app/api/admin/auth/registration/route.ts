@@ -6,11 +6,12 @@ import { UserRole } from "@prisma/client"
 import { sendVerificationOtpEmail } from "@/lib/email"
 
 import { getAppBaseUrl, sendEmailVerificationSms } from "@/lib/twilio-sms"
+import { withRegistrationLogging } from "@/lib/registration-log"
 
 const OTP_EXPIRY_MS = 10 * 60 * 1000 // 10 min
 
 /** POST /api/admin/auth/registration — Admin panel registration. */
-export async function POST(request: Request) {
+async function handlePost(request: Request) {
   return NextResponse.json({ error: "Admin registration is disabled" }, { status: 403 })
   try {
     const body = await request.json()
@@ -68,4 +69,12 @@ export async function POST(request: Request) {
     console.error("Admin registration error:", error)
     return NextResponse.json({ error: "Internal server error" }, { status: 500 })
   }
+}
+
+export async function POST(request: Request) {
+  return withRegistrationLogging(
+    request,
+    { endpoint: "/api/admin/auth/registration", panelRole: UserRole.ADMIN, channelHint: "WEB" },
+    handlePost
+  )
 }

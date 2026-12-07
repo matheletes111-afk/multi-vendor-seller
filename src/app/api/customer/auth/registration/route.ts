@@ -11,13 +11,12 @@ import { validatePassword } from "@/lib/password-validation"
 import { sanitizeInput } from "@/lib/html-sanitization"
 import { getAppBaseUrl, sendEmailVerificationSms } from "@/lib/twilio-sms"
 import { checkDisallowedName } from "@/lib/name-validation"
+import { withRegistrationLogging } from "@/lib/registration-log"
 
 const OTP_EXPIRY_MS = 10 * 60 * 1000 // 10 min
 
 /** POST /api/customer/auth/registration — Customer panel registration. */
-
-/** POST /api/customer/auth/registration — Customer panel registration. */
-export async function POST(request: Request) {
+async function handlePost(request: Request) {
   try {
     const body = await request.json().catch(() => ({}))
     const { name, email, password, phone, phoneCountryCode, turnstileToken } = body
@@ -155,4 +154,12 @@ export async function POST(request: Request) {
     console.error("Customer registration error:", error)
     return NextResponse.json({ error: "Internal server error" }, { status: 500 })
   }
+}
+
+export async function POST(request: Request) {
+  return withRegistrationLogging(
+    request,
+    { endpoint: "/api/customer/auth/registration", panelRole: UserRole.CUSTOMER, channelHint: "WEB" },
+    handlePost
+  )
 }

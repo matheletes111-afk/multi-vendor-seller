@@ -1,7 +1,7 @@
 ================================================================================
 MEEEM MOBILE API — SECURITY, PHONE VALIDATION & OTP INTEGRATION GUIDE (ALL 6 PANELS)
 ================================================================================
-Last Updated: 2026-12-05
+Last Updated: 2026-12-07
 Applies To: Mobile Apps (Android / iOS / Flutter / React Native)
 
 Panels Covered:
@@ -97,10 +97,11 @@ B. Per-Phone SMS Cooldown & Daily Cap (HTTP 429):
      { "success": false, "error": "Daily OTP verification limit (9/day) reached for this phone number. Please try again tomorrow." }
 
 C. OTP Verification Brute-Force Lockout (HTTP 429):
-   - Applies to `verify-otp`, `phone-otp/verify-otp`, and `forgot-password/reset`.
+   - Applies to `verify-otp`, `phone-otp/verify-otp`, `forgot-password/reset`, and Rider `email-otp/verify-otp`.
    - 5 failed OTP attempts on a normalized email or phone locks verification for 15 minutes:
      HTTP 429 -> { "success": false, "error": "Too many failed attempts. Try again in 15 minute(s)." }
    - Note: Alternating between "076886661" and "+23276886661" shares the SAME lockout counter.
+   - Note: `email-otp/verify-otp` on Customer and the 4 Seller panels currently validates 6-digit format, expiry, and verified status (`isEmailVerified = true`) without the 5-attempt lockout.
 
 D. Smart Email Fallback on Forgot Password & Resend Verification OTP:
    - If an account has BOTH `email` and `phone`, and the user triggers recovery via
@@ -110,14 +111,19 @@ D. Smart Email Fallback on Forgot Password & Resend Verification OTP:
    - If requested directly via `phone` without email and SMS quota/country is blocked:
      * Backend returns the exact HTTP 400 or 429 error JSON.
 
-E. Disposable Email & Anti-Bot Flood Guard on Register:
-   - Burner/disposable email domains (e.g. mailinator.com, yopmail.com, 10minutemail.com, etc.)
-     are rejected with HTTP 400.
-   - Rapid global registration bursts or repeating identical names trigger HTTP 429.
+E. Anti-Bot Flood, Same-Name Burst, Restricted Names & Disposable Email Guards on Register:
+   - Disposable Email Blocker (HTTP 400): Burner/disposable email domains (e.g. mailinator.com, yopmail.com, 10minutemail.com) are rejected.
+   - Restricted & Obfuscated Name Filter (HTTP 400): Blocks banned/spam/test terms from admin `disallowedNames` settings (including symbol substitutions like `@`->`a`, `0`->`o`, `1`/`!`->`i`, `3`->`e`, `$`/`5`->`s`, `7`->`t`):
+     HTTP 400 -> { "success": false, "error": "The name \"...\" contains a restricted term (\"...\"). Please choose a different name." }
+   - Same-Name Burst Limit (HTTP 429): Maximum 4 registrations per 15 minutes (900s) for the same normalized display name across all IPs:
+     HTTP 429 -> { "success": false, "error": "Too many registration attempts with this name. Please wait a few minutes before trying again.", "retryAfter": ... }
+   - Global Distributed Registration Flood Breaker (HTTP 429): Maximum 12 registrations per 60 seconds and 40 registrations per 15 minutes (900s) across ALL IPs combined:
+     HTTP 429 -> { "success": false, "error": "High registration traffic detected. Please wait X seconds and try again.", "retryAfter": ... }
 
 Action for Mobile Developer:
   - Always display `error` from HTTP 400 / 401 / 403 / 429 responses cleanly in a toast/banner.
   - Honor `retryAfter` / `waitTime` / `resendCooldown` (start a 60s countdown button).
+  - Avoid restricted terms (e.g. "test", "bot", "admin") in QA registration display names.
   - Do NOT pass Turnstile (`turnstileToken`) from mobile; Turnstile is for Web only,
     while mobile uses `x-meeem-app-token`.
 
@@ -132,6 +138,13 @@ Action for Mobile Developer:
   HTTP 400 -> { "success": false, "error": "You must keep either an email address or a phone number on your account." }
 
 
+5. REGISTRATION & SOCIAL AUDIT LOGGING (2026-12-07 NON-BREAKING UPDATE)
+--------------------------------------------------------------------------------
+- Zero Flow Change: Adding `withRegistrationLogging` (on all 6 mobile `/auth/register` routes) and `recordRegistrationLog` (on all 5 mobile `/auth/social` new-user signups) does NOT change request payloads, response JSON, HTTP status codes, OTPs, or existing user UX.
+- What Is Audited: Outcome (`SUCCESS` / `BLOCKED` / `FAILED`), source channel (`MOBILE_APP` / `MOBILE_SOCIAL` / `API_SCRIPT`), IP & Geo location, `x-meeem-app-token` verification status, OS/device type, and block reasons (visible in Admin `/admin/registration-logs`).
+- Optional Device Telemetry (Recommended): Include `platform` (`"android"` or `"ios"`), `appVersion`, and `deviceId` in registration/social JSON bodies OR via HTTP headers (`x-platform`, `x-app-version`, `x-device-id`) so Admin audit logs identify app builds accurately.
+
+
 ================================================================================
 SECTION B: PANEL-BY-PANEL ENDPOINT MATRIX & NOTES
 ================================================================================
@@ -143,10 +156,10 @@ Required Header on Guarded Auth Routes: `x-meeem-app-token: <MOBILE_APP_SECRET>`
 
 1. Register
    POST /mobileapi/customer/auth/register
-   Body: { name?, email?, phone, phoneCountryCode?, password }
+   Body: { name?, email?, phone, phoneCountryCode?, password, deviceId?, platform?, appVersion? }
    - `phone` is required and restricted to +232 (7-9 digits) or +91 (10 digits).
-   - Validates `email` is not disposable, checks variant-aware duplicate phone,
-     enforces 60s phone cooldown + 9/day SMS cap before creating/sending OTP.
+   - Validates `email` is not disposable, rejects restricted/obfuscated `name` terms, checks variant-aware duplicate phone,
+     enforces 60s phone cooldown + 9/day SMS cap + IP/global/same-name burst limits before creating/sending OTP, and logs outcome to `registration_logs`.
 
 2. Verify Account OTP (Post-Registration)
    POST /mobileapi/customer/auth/verify-otp
@@ -176,13 +189,19 @@ Required Header on Guarded Auth Routes: `x-meeem-app-token: <MOBILE_APP_SECRET>`
 6. Email OTP Login (Send & Verify)
    - POST /mobileapi/customer/auth/email-otp/send-otp   Body: { email }
    - POST /mobileapi/customer/auth/email-otp/verify-otp Body: { email, otp }
+     (Validates 6-digit OTP format, expiry, and `isEmailVerified = true`; no 5-attempt lockout on this route currently.)
 
 7. Forgot Password (Send & Reset)
    - POST /mobileapi/customer/auth/forgot-password/send-otp  Body: { email?, phone?, phoneCountryCode?, identifier? }
    - POST /mobileapi/customer/auth/forgot-password/reset     Body: { email?, phone?, phoneCountryCode?, identifier?, otp, newPassword }
    - `reset` now enforces 15 req/min IP limit, 5-attempt/15-min lockout, and multi-format phone lookup.
 
-8. Profile / Settings Phone Update
+8. Social Login / Registration
+   - POST /mobileapi/customer/auth/social
+   - Body: { provider: "google" | "facebook" | "apple", idToken?, accessToken?, name?, email? }
+   - Cryptographically verifies token via `verifySocialToken`; new user creations log to `registration_logs` as `MOBILE_SOCIAL`.
+
+9. Profile / Settings Phone Update
    - PUT / PATCH /mobileapi/customer/settings (JSON or multipart/form-data)
    - Bearer access token required. Only allows +232 / +91 phones, checks variant duplicates, blocks removing both email and phone.
 
@@ -194,7 +213,8 @@ Required Header on Guarded Auth Routes: `x-meeem-app-token: <MOBILE_APP_SECRET>`
 
 1. Register
    POST /mobileapi/product-seller/auth/register
-   - Restricted to +232 / +91 phones, non-disposable emails, IP/burst/phone rate limits.
+   - Body: { name?, email?, password, phone, phoneCountryCode?, deviceId?, platform?, appVersion? }
+   - Restricted to +232 / +91 phones, non-disposable emails, restricted-name filter, IP/global/same-name burst/phone rate limits, and non-blocking registration audit logging.
 
 2. Verify & Resend Account OTP
    - POST /mobileapi/product-seller/auth/verify-otp  Body: { email?, phone?, phoneCountryCode?, otp }
@@ -223,13 +243,19 @@ Required Header on Guarded Auth Routes: `x-meeem-app-token: <MOBILE_APP_SECRET>`
 5. Email OTP Login
    - POST /mobileapi/product-seller/auth/email-otp/send-otp   Body: { email }
    - POST /mobileapi/product-seller/auth/email-otp/verify-otp Body: { email, otp }
+     (Validates OTP format/expiry/verified status; no 5-attempt lockout currently.)
 
 6. Forgot Password
    - POST /mobileapi/product-seller/auth/forgot-password/send-otp  Body: { email?, phone?, phoneCountryCode?, identifier? }
    - POST /mobileapi/product-seller/auth/forgot-password/reset     Body: { email?, phone?, phoneCountryCode?, identifier?, otp, newPassword }
      * Protected with 15 req/min IP guard + 5-attempt/15-min lockout + multi-format lookup.
 
-7. Seller Settings Phone Update (Multipart & JSON)
+7. Social Login / Registration
+   - POST /mobileapi/product-seller/auth/social
+   - Body: { provider: "google" | "facebook" | "apple", idToken?, accessToken?, name?, email? }
+   - Verifies token via `verifySocialToken`; new seller creations activate Free Plan and log as `MOBILE_SOCIAL`.
+
+8. Seller Settings Phone Update (Multipart & JSON)
    - PUT /mobileapi/product-seller/settings
    - UPDATED BEHAVIOUR: Both `multipart/form-data` and `application/json` branches now strictly validate `phone` + `phoneCountryCode` (+232 / +91 only), check duplicate phone variants across all users, and ensure at least email or phone remains on the account.
 
@@ -250,6 +276,7 @@ Exact same flows, headers, validation rules, error codes, and 2FA test mode ("12
   - POST /mobileapi/service-seller/auth/email-otp/verify-otp
   - POST /mobileapi/service-seller/auth/forgot-password/send-otp
   - POST /mobileapi/service-seller/auth/forgot-password/reset
+  - POST /mobileapi/service-seller/auth/social
   - PUT  /mobileapi/service-seller/settings           (Multipart & JSON phone validation + duplicate check added)
 
 
@@ -269,6 +296,7 @@ Exact same flows, headers, validation rules, error codes, and 2FA test mode ("12
   - POST /mobileapi/hotel-seller/auth/email-otp/verify-otp
   - POST /mobileapi/hotel-seller/auth/forgot-password/send-otp
   - POST /mobileapi/hotel-seller/auth/forgot-password/reset
+  - POST /mobileapi/hotel-seller/auth/social
   - PUT  /mobileapi/hotel-seller/settings             (+232/+91 validation & variant duplicate check enforced)
 
 
@@ -288,6 +316,7 @@ Exact same flows, headers, validation rules, error codes, and 2FA test mode ("12
   - POST /mobileapi/restaurant-seller/auth/email-otp/verify-otp
   - POST /mobileapi/restaurant-seller/auth/forgot-password/send-otp
   - POST /mobileapi/restaurant-seller/auth/forgot-password/reset
+  - POST /mobileapi/restaurant-seller/auth/social
   - PUT  /mobileapi/restaurant-seller/settings        (+232/+91 validation & variant duplicate check enforced)
 
 
@@ -298,7 +327,8 @@ Required Header on Guarded Auth Routes: `x-meeem-app-token: <MOBILE_APP_SECRET>`
 
 1. Register
    POST /mobileapi/rider/auth/register
-   - Restricted to +232 / +91 phones, non-disposable email, IP/burst/phone limits.
+   - Body: { name?, email?, password, phone, phoneCountryCode?, deviceId?, platform?, appVersion? }
+   - Restricted to +232 / +91 phones, non-disposable email, restricted-name filter, IP/global/same-name burst/phone limits, and registration audit logging.
 
 2. Verify & Resend Account OTP
    - POST /mobileapi/rider/auth/verify-otp   Body: { email?, phone?, phoneCountryCode?, otp }
@@ -333,6 +363,7 @@ Required Header on Guarded Auth Routes: `x-meeem-app-token: <MOBILE_APP_SECRET>`
 5. Email OTP Login
    - POST /mobileapi/rider/auth/email-otp/send-otp   Body: { email }
    - POST /mobileapi/rider/auth/email-otp/verify-otp Body: { email, otp, deviceId?, platform?, deviceToken?, userAgent? }
+     * Includes 15 req/min IP limit + 5-attempt/15-min OTP lockout.
 
 6. Forgot Password
    - POST /mobileapi/rider/auth/forgot-password/send-otp  Body: { email?, phone?, phoneCountryCode?, identifier? }
@@ -363,4 +394,7 @@ SECTION C: MOBILE DEVELOPER CHECKLIST BEFORE RELEASING APP UPDATE
        -> navigate to 2FA screen -> submit to `/auth/verify-2fa` with `preAuthToken` + 6-digit `otp`.
 [ ] 7. Display `response.message` from forgot-password/resend-otp so email-only fallback messages
        render accurately when SMS is suppressed on exhausted quota or legacy numbers.
+[ ] 8. Send optional device telemetry (`platform`, `appVersion`, `deviceId` in JSON body or
+       headers `x-platform`, `x-app-version`, `x-device-id`) on register/social requests,
+       and avoid restricted words like "test"/"bot" in QA display names.
 ================================================================================

@@ -4,6 +4,7 @@ import { UserRole } from "@prisma/client"
 import { generateMobileTokens } from "@/lib/mobile-jwt"
 import { verifySocialToken } from "@/lib/social-auth"
 import { activateHotelFreePlan } from "@/lib/subscriptions"
+import { recordRegistrationLog } from "@/lib/registration-log"
 
 interface SocialLoginRequest {
   provider: "google" | "facebook" | "apple"
@@ -313,6 +314,18 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
         providerAccountId: profile.providerAccountId,
         access_token: accessToken ?? null,
       },
+    })
+    await recordRegistrationLog({
+      request,
+      endpoint: "/mobileapi/hotel-seller/auth/social",
+      panelRole: UserRole.SELLER_HOTEL,
+      explicitChannel: "MOBILE_SOCIAL",
+      status: "SUCCESS",
+      statusCode: 201,
+      userId: newUser.id,
+      attemptedName: newUser.name,
+      attemptedEmail: newUser.email,
+      provider,
     })
 
     return NextResponse.json<ErrorResponse>(
