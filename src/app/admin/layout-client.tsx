@@ -47,6 +47,7 @@ import {
   Mail,
   KeyRound,
   ReceiptText,
+  Activity,
 } from "lucide-react"
 import { DashboardFooter } from "@/components/layout/dashboard-footer"
 import { NotificationBell } from "@/components/layout/notification-bell"
@@ -182,6 +183,7 @@ export function AdminLayoutClient({
         "seller-drip-campaigns",
         "registration-logs",
         "payment-logs",
+        "activity-logs",
       ]) || isSuper ? (
         <div>
           <div className="px-3 mb-1.5 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
@@ -204,6 +206,7 @@ export function AdminLayoutClient({
             <NavItem href="/admin/seller-drip-campaigns" label="Seller Daily Emails" icon={<Mail className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />} moduleKey="seller-drip-campaigns" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/registration-logs" label="Registration Logs" icon={<ShieldAlert className="h-4 w-4 text-rose-600 dark:text-rose-400" />} moduleKey="registration-logs" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/payment-logs" label="Payment Logs" icon={<ReceiptText className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />} moduleKey="payment-logs" isSuperAdmin={isSuper} permissions={permissions} />
+            <NavItem href="/admin/activity-logs" label="Activity Logs" icon={<Activity className="h-4 w-4 text-sky-600 dark:text-sky-400" />} moduleKey="activity-logs" isSuperAdmin={isSuper} permissions={permissions} />
 
 
             {/* Super Admin-Only Section for Roles & Staff */}

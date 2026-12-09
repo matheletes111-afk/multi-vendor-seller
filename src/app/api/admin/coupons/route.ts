@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
 import { auth } from "@/lib/auth"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import { isAdmin } from "@/lib/rbac"
 import { getPaginationFromSearchParams } from "@/lib/admin-pagination"
 import { sanitizeInput } from "@/lib/html-sanitization"
@@ -123,6 +125,24 @@ export async function POST(request: NextRequest) {
         endDate,
         isActive
       }
+    })
+
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.ADMIN,
+      actorRole: UserRole.ADMIN,
+      actorUserId: session.user.id,
+      actorName: session.user.name,
+      actorEmail: session.user.email,
+      channel: ActivityChannel.ADMIN_PANEL,
+      category: ActivityCategory.ADMIN_GOVERNANCE,
+      action: "COUPON_CREATED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "COUPON",
+      entityId: coupon.id,
+      entityRef: coupon.code,
+      summary: `Admin created coupon "${coupon.code}" (${discountValue}${discountType === "PERCENTAGE" ? "%" : ""} for ${type})`,
+      details: { code: coupon.code, discountType, discountValue, type, isActive },
     })
 
     return NextResponse.json({ message: "Coupon created successfully", coupon }, { status: 201 })

@@ -166,6 +166,7 @@ model User {
   inAppNotifications       InAppNotification[]
   registrationLogs         RegistrationLog[]
   paymentLogs              PaymentLog[]
+  platformActivityLogs     PlatformActivityLog[]
 
   @@index([phone])
   @@index([backofficeRoleId])
@@ -2565,4 +2566,98 @@ model PaymentLog {
   @@index([userId, createdAt])
   @@index([createdAt])
   @@map("payment_logs")
+}
+
+// ==========================================
+// PLATFORM ACTIVITY LOGS (4 SELLER PANELS, CUSTOMER, RIDER, ADMIN)
+// ==========================================
+
+enum ActivityActorGroup {
+  PARTNER
+  CUSTOMER
+  RIDER
+  ADMIN
+  SYSTEM
+}
+
+enum ActivityCategory {
+  AUTH
+  ACCOUNT
+  ONBOARDING
+  ORDER
+  BOOKING
+  DELIVERY
+  RETURN_EXCHANGE
+  REVIEW
+  ADS
+  SUBSCRIPTION
+  PAYOUT
+  SUPPORT
+  ADMIN_GOVERNANCE
+}
+
+enum ActivityChannel {
+  WEB
+  MOBILE_APP
+  ADMIN_PANEL
+  SYSTEM
+}
+
+enum ActivityStatus {
+  SUCCESS
+  FAILED
+  BLOCKED
+  INFO
+}
+
+model PlatformActivityLog {
+  id                  String             @id @default(cuid())
+
+  actorGroup          ActivityActorGroup
+  actorRole           UserRole?
+  actorUserId         String?
+  actorName           String?
+  actorEmail          String?
+  actorPhone          String?
+
+  partnerSector       String?            // "PRODUCT" | "SERVICE" | "HOTEL" | "RESTAURANT" | "RIDER"
+  partnerId           String?
+  partnerDisplayName  String?
+
+  category            ActivityCategory
+  action              String
+  status              ActivityStatus     @default(SUCCESS)
+  channel             ActivityChannel    @default(WEB)
+  sourceEndpoint      String?
+
+  entityType          String?
+  entityId            String?
+  entityRef           String?
+
+  summary             String             @db.Text
+  rating              Int?
+  details             Json?
+  ipAddress           String?
+  userAgent           String?            @db.Text
+  deviceType          String?
+  osName              String?
+  browserOrClient     String?
+  isBackfilled        Boolean            @default(false)
+  backfillKey         String?            @unique
+  createdAt           DateTime           @default(now())
+
+  actorUser           User?              @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([actorGroup, createdAt])
+  @@index([actorRole, createdAt])
+  @@index([partnerSector, createdAt])
+  @@index([category, createdAt])
+  @@index([action, createdAt])
+  @@index([status, createdAt])
+  @@index([channel, createdAt])
+  @@index([actorUserId, createdAt])
+  @@index([partnerId, createdAt])
+  @@index([entityType, entityId, createdAt])
+  @@map("platform_activity_logs")
 }

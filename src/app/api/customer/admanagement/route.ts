@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import { isCustomer } from "@/lib/rbac"
 import { saveAdCreativeFile, validateAdCreativeFile } from "@/lib/ad-upload"
 import { getPaginationFromSearchParams } from "@/lib/admin-pagination"
@@ -215,6 +217,23 @@ export async function POST(request: NextRequest) {
         targetAgeMax,
         expandAudience: body.expandAudience === true,
       },
+    })
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.CUSTOMER,
+      actorRole: UserRole.CUSTOMER,
+      actorUserId: session.user.id,
+      actorName: session.user.name,
+      actorEmail: session.user.email,
+      channel: ActivityChannel.WEB,
+      category: ActivityCategory.ADS,
+      action: "CUSTOMER_AD_CREATED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "SELLER_AD",
+      entityId: createdAd.id,
+      entityRef: createdAd.title,
+      summary: `Customer ${session.user.name || session.user.email} created ad campaign "${createdAd.title}" (budget ${totalBudget})`,
+      details: { placements, totalBudget, maxCpc },
     })
     const requestedMethod = (body.paymentMethod as string)?.toUpperCase() === "FLOAT" ? "FLOAT" : "AFRIMONEY";
     let couponDiscount = 0;

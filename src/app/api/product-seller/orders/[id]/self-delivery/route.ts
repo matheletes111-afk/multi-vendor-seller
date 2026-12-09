@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import { isProductSeller } from "@/lib/rbac"
 import { triggerOrderAutoDispatch } from "@/lib/delivery-dispatch"
 import { notifyDeliveryMilestone } from "@/lib/notifications"
@@ -23,7 +25,7 @@ export async function PATCH(
 
   const seller = await prisma.seller.findUnique({
     where: { userId: session.user.id },
-    select: { id: true },
+    select: { id: true, store: { select: { name: true } } },
   })
 
   if (!seller) {
@@ -150,6 +152,26 @@ export async function PATCH(
       )
     }
   }
+
+  scheduleActivityLog({
+    request,
+    actorGroup: ActivityActorGroup.PARTNER,
+    actorRole: UserRole.SELLER_PRODUCT,
+    actorUserId: session.user.id,
+    actorName: session.user.name,
+    actorEmail: session.user.email,
+    partnerSector: "PRODUCT",
+    partnerId: seller.id,
+    partnerDisplayName: seller.store?.name || session.user.name,
+    channel: ActivityChannel.WEB,
+    category: ActivityCategory.DELIVERY,
+    action: isSelfDelivery ? "SELF_DELIVERY_ENABLED" : "SELF_DELIVERY_DISABLED",
+    status: ActivityStatus.INFO,
+    entityType: "ORDER",
+    entityId: orderId,
+    summary: `Product Seller ${seller.store?.name || seller.id} ${isSelfDelivery ? "activated in-house self-delivery" : "restored platform riders"} for Order ${orderId}`,
+    details: { isSelfDelivery, itemCount: sellerItems.length },
+  })
 
   return NextResponse.json({
     success: true,

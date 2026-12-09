@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
+import { resolveActorGroupFromRole, resolvePartnerSectorFromRole, scheduleActivityLog } from "@/lib/activity-logger"
 
 export async function POST(req: NextRequest) {
   try {
@@ -74,6 +76,26 @@ export async function POST(req: NextRequest) {
         createdAt: new Date(),
       }
     }
+
+    const supportRole = validUserTypes.includes(normalizedUserType) ? (normalizedUserType as UserRole) : UserRole.CUSTOMER
+    scheduleActivityLog({
+      request: req,
+      actorGroup: resolveActorGroupFromRole(supportRole),
+      actorRole: supportRole,
+      actorName: name.trim(),
+      actorEmail: email.trim().toLowerCase(),
+      actorPhone: mobile.trim(),
+      partnerSector: resolvePartnerSectorFromRole(supportRole),
+      channel: ActivityChannel.WEB,
+      category: ActivityCategory.SUPPORT,
+      action: "SUPPORT_TICKET_CREATED",
+      status: ActivityStatus.INFO,
+      entityType: "SUPPORT_TICKET",
+      entityId: createdTicket.id || ticketId,
+      entityRef: createdTicket.ticketId || ticketId,
+      summary: `${name.trim()} opened public support ticket [${createdTicket.ticketId}]: ${createdTicket.subject || "General Support Inquiry"}`,
+      details: { userType: normalizedUserType },
+    })
 
     return NextResponse.json({
       success: true,

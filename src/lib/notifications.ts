@@ -1,5 +1,6 @@
-import { PlanType, UserRole } from "@prisma/client"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, PlanType, UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
+import { resolveActorGroupFromRole, scheduleActivityLog } from "@/lib/activity-logger"
 import { formatCurrency } from "@/lib/utils"
 import { sendPushNotificationToUser } from "@/lib/firebase-messaging"
 import { getAppBaseUrl, sendNotificationSms } from "@/lib/twilio-sms"
@@ -385,6 +386,33 @@ export async function notifyProductServiceOrderConfirmed(orderId: string): Promi
         }),
     })
 
+    const hasServiceOrder = order.items.some((i) => Boolean(i.serviceId))
+    const firstSellerItem = order.items.find((i) => i.seller)
+    scheduleActivityLog({
+      actorGroup: ActivityActorGroup.CUSTOMER,
+      actorRole: UserRole.CUSTOMER,
+      actorUserId: order.customer.id,
+      actorName: order.customer.name,
+      actorEmail: order.customer.email,
+      actorPhone: order.customer.phone,
+      partnerSector: hasServiceOrder ? "SERVICE" : "PRODUCT",
+      partnerId: firstSellerItem?.sellerId || order.sellerId || null,
+      partnerDisplayName: firstSellerItem?.seller?.store?.name || null,
+      category: ActivityCategory.ORDER,
+      action: hasServiceOrder ? "SERVICE_ORDER_PLACED" : "ORDER_PLACED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "ORDER",
+      entityId: order.id,
+      entityRef: order.orderNumber,
+      summary: `Customer ${order.customer.name || "Customer"} placed ${hasServiceOrder ? "Service " : ""}Order #${order.orderNumber} (${formatCurrency(order.totalAmount)})`,
+      details: {
+        orderNumber: order.orderNumber,
+        totalAmount: order.totalAmount,
+        itemCount: order.items.length,
+        paymentMethod: order.paymentMethod || "COD",
+      },
+    })
+
     // 2. Seller notifications grouped by sellerId (Email + SMS + FCM Push)
     const sellerMap = new Map<
       string,
@@ -555,6 +583,31 @@ export async function notifyFoodOrderConfirmed(foodOrderId: string): Promise<voi
         }),
     })
 
+    scheduleActivityLog({
+      actorGroup: ActivityActorGroup.CUSTOMER,
+      actorRole: UserRole.CUSTOMER,
+      actorUserId: foodOrder.customer.id,
+      actorName: foodOrder.customer.name,
+      actorEmail: foodOrder.customer.email,
+      actorPhone: foodOrder.customer.phone,
+      partnerSector: "RESTAURANT",
+      partnerId: foodOrder.restaurantSellerId,
+      partnerDisplayName: foodOrder.restaurantSeller?.businessInfo?.businessName || foodOrder.restaurantSeller?.user?.name || "Restaurant",
+      category: ActivityCategory.ORDER,
+      action: "FOOD_ORDER_PLACED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "FOOD_ORDER",
+      entityId: foodOrder.id,
+      entityRef: foodOrder.orderNumber,
+      summary: `Customer ${foodOrder.customer.name || "Customer"} placed Food Order #${foodOrder.orderNumber} (${formatCurrency(foodOrder.totalAmount)})`,
+      details: {
+        orderNumber: foodOrder.orderNumber,
+        totalAmount: foodOrder.totalAmount,
+        itemCount: foodOrder.items.length,
+        paymentMethod: foodOrder.paymentMethod || "COD",
+      },
+    })
+
     // 2. Restaurant Seller (Email + SMS + FCM Push)
     const restUser = foodOrder.restaurantSeller?.user
     const restaurantName =
@@ -700,6 +753,33 @@ export async function notifyHotelBookingConfirmed(bookingId: string): Promise<vo
         }),
     })
 
+    scheduleActivityLog({
+      actorGroup: ActivityActorGroup.CUSTOMER,
+      actorRole: UserRole.CUSTOMER,
+      actorUserId: booking.user.id,
+      actorName: booking.user.name,
+      actorEmail: booking.user.email,
+      actorPhone: booking.user.phone,
+      partnerSector: "HOTEL",
+      partnerId: booking.hotel.hotelSellerId,
+      partnerDisplayName: hotelName,
+      category: ActivityCategory.BOOKING,
+      action: "HOTEL_BOOKING_CREATED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "HOTEL_BOOKING",
+      entityId: booking.id,
+      entityRef: `${hotelName} (${roomName})`,
+      summary: `Customer ${booking.user.name || booking.guestName} booked ${roomName} at ${hotelName} (${formatCurrency(booking.totalPrice)})`,
+      details: {
+        hotelId: booking.hotelId,
+        roomId: booking.roomId,
+        numberOfRooms: booking.numberOfRooms,
+        totalPrice: booking.totalPrice,
+        checkIn: checkInStr,
+        checkOut: checkOutStr,
+      },
+    })
+
     // 2. Hotel Seller (Email + SMS + FCM Push)
     const hotelSellerUser = booking.hotel.hotelSeller?.user
     if (hotelSellerUser) {
@@ -798,7 +878,7 @@ export async function notifyPaymentFailed({
   try {
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, name: true, email: true, phone: true, phoneCountryCode: true },
+      select: { id: true, name: true, email: true, phone: true, phoneCountryCode: true, role: true },
     })
     if (!user) return
 
@@ -839,6 +919,32 @@ export async function notifyPaymentFailed({
         entityId,
         reference,
       },
+    })
+
+    const failCategory =
+      entityType === "AD"
+        ? ActivityCategory.ADS
+        : entityType === "SUBSCRIPTION"
+        ? ActivityCategory.SUBSCRIPTION
+        : entityType === "HOTEL_BOOKING"
+        ? ActivityCategory.BOOKING
+        : ActivityCategory.ORDER
+
+    scheduleActivityLog({
+      actorGroup: resolveActorGroupFromRole(user.role),
+      actorRole: user.role,
+      actorUserId: user.id,
+      actorName: user.name,
+      actorEmail: user.email,
+      actorPhone: user.phone,
+      category: failCategory,
+      action: "PAYMENT_FAILED",
+      status: ActivityStatus.FAILED,
+      entityType,
+      entityId,
+      entityRef: reference,
+      summary: `Payment failed${amountText} for ${label}`,
+      details: { entityType, reference, amount: amount ?? null },
     })
   } catch (err) {
     console.error("[Notify] notifyPaymentFailed error:", err)
@@ -914,6 +1020,67 @@ export async function notifyOrderItemStatusUpdated({
           status: upper,
         }),
     })
+
+    const firstProductName = items.find((i) => i.productNameSnapshot)?.productNameSnapshot || null
+    const firstServiceName = items.find((i) => i.serviceNameSnapshot)?.serviceNameSnapshot || null
+    const sampleItem = await prisma.orderItem
+      .findFirst({
+        where: {
+          orderId,
+          sellerId: { not: null },
+          ...(firstProductName
+            ? { productNameSnapshot: firstProductName }
+            : firstServiceName
+            ? { serviceNameSnapshot: firstServiceName }
+            : {}),
+        },
+        select: {
+          sellerId: true,
+          serviceId: true,
+          seller: {
+            select: {
+              id: true,
+              type: true,
+              userId: true,
+              store: { select: { name: true } },
+              businessInfo: { select: { businessName: true } },
+              user: { select: { name: true, email: true, phone: true } },
+            },
+          },
+        },
+      })
+      .catch(() => null)
+
+    const hasService = Boolean(
+      sampleItem?.serviceId ||
+        sampleItem?.seller?.type === "SERVICE" ||
+        items.some((i) => Boolean(i.serviceNameSnapshot))
+    )
+    const partnerName =
+      sampleItem?.seller?.store?.name ||
+      sampleItem?.seller?.businessInfo?.businessName ||
+      sampleItem?.seller?.user?.name ||
+      null
+
+    scheduleActivityLog({
+      actorGroup: ActivityActorGroup.PARTNER,
+      actorRole: hasService ? UserRole.SELLER_SERVICE : UserRole.SELLER_PRODUCT,
+      actorUserId: sampleItem?.seller?.userId || null,
+      actorName: sampleItem?.seller?.user?.name || partnerName,
+      actorEmail: sampleItem?.seller?.user?.email || null,
+      actorPhone: sampleItem?.seller?.user?.phone || null,
+      partnerSector: hasService ? "SERVICE" : "PRODUCT",
+      partnerId: sampleItem?.sellerId || null,
+      partnerDisplayName: partnerName,
+      category: ActivityCategory.ORDER,
+      action: "ORDER_STATUS_UPDATED",
+      status: upper === "CANCELLED" ? ActivityStatus.INFO : ActivityStatus.SUCCESS,
+      entityType: "ORDER",
+      entityId: orderId,
+      entityRef: orderNumber,
+      summary: `${partnerName || "Seller"} updated ${summaryLabel} in Order #${orderNumber} to ${upper.replace(/_/g, " ")}`,
+      details: { orderNumber, itemCount: items.length, newStatus: upper, summaryLabel },
+    })
   } catch (err) {
     console.error("[Notify] notifyOrderItemStatusUpdated error:", err)
   }
@@ -967,6 +1134,23 @@ export async function notifyCustomerOrderCancelled(orderId: string): Promise<voi
         orderId: order.id,
         orderNumber: order.orderNumber,
       },
+    })
+
+    scheduleActivityLog({
+      actorGroup: ActivityActorGroup.CUSTOMER,
+      actorRole: UserRole.CUSTOMER,
+      actorUserId: order.customer.id,
+      actorName: order.customer.name,
+      actorEmail: order.customer.email,
+      actorPhone: order.customer.phone,
+      category: ActivityCategory.ORDER,
+      action: "ORDER_CANCELLED_BY_CUSTOMER",
+      status: ActivityStatus.INFO,
+      entityType: "ORDER",
+      entityId: order.id,
+      entityRef: order.orderNumber,
+      summary: `Customer ${order.customer.name || "Customer"} cancelled Order #${order.orderNumber}`,
+      details: { orderNumber: order.orderNumber, totalAmount: order.totalAmount },
     })
 
     // Notify each Seller
@@ -1061,6 +1245,48 @@ export async function notifyFoodOrderStatusUpdated({
           status: upper,
         }),
     })
+
+    const foodOrderCtx = await prisma.foodOrder
+      .findUnique({
+        where: { id: foodOrderId },
+        select: {
+          restaurantSellerId: true,
+          restaurantSeller: {
+            select: {
+              id: true,
+              userId: true,
+              businessInfo: { select: { businessName: true } },
+              user: { select: { name: true, email: true, phone: true } },
+            },
+          },
+        },
+      })
+      .catch(() => null)
+
+    const restName =
+      foodOrderCtx?.restaurantSeller?.businessInfo?.businessName ||
+      foodOrderCtx?.restaurantSeller?.user?.name ||
+      null
+
+    scheduleActivityLog({
+      actorGroup: ActivityActorGroup.PARTNER,
+      actorRole: UserRole.SELLER_RESTAURANT,
+      actorUserId: foodOrderCtx?.restaurantSeller?.userId || null,
+      actorName: foodOrderCtx?.restaurantSeller?.user?.name || restName,
+      actorEmail: foodOrderCtx?.restaurantSeller?.user?.email || null,
+      actorPhone: foodOrderCtx?.restaurantSeller?.user?.phone || null,
+      partnerSector: "RESTAURANT",
+      partnerId: foodOrderCtx?.restaurantSellerId || null,
+      partnerDisplayName: restName,
+      category: ActivityCategory.ORDER,
+      action: "FOOD_ORDER_STATUS_UPDATED",
+      status: upper === "CANCELLED" ? ActivityStatus.INFO : ActivityStatus.SUCCESS,
+      entityType: "FOOD_ORDER",
+      entityId: foodOrderId,
+      entityRef: orderNumber,
+      summary: `${restName || "Restaurant Seller"} updated Food Order #${orderNumber} to ${upper.replace(/_/g, " ")}`,
+      details: { orderNumber, newStatus: upper },
+    })
   } catch (err) {
     console.error("[Notify] notifyFoodOrderStatusUpdated error:", err)
   }
@@ -1154,6 +1380,25 @@ export async function notifyHotelBookingCancelled({
           }),
       })
     }
+
+    scheduleActivityLog({
+      actorGroup: ActivityActorGroup.CUSTOMER,
+      actorRole: UserRole.CUSTOMER,
+      actorUserId: customer.id || null,
+      actorName: customer.name || null,
+      actorEmail: customer.email || null,
+      actorPhone: customer.phone || null,
+      partnerSector: "HOTEL",
+      partnerDisplayName: hotelName,
+      category: ActivityCategory.BOOKING,
+      action: "HOTEL_BOOKING_CANCELLED",
+      status: ActivityStatus.INFO,
+      entityType: "HOTEL_BOOKING",
+      entityId: bookingId,
+      entityRef: hotelName,
+      summary: `Customer ${customer.name || "Customer"} cancelled booking at ${hotelName}${isRefunded ? " (refunded to wallet)" : ""}`,
+      details: { bookingId, hotelName, isRefunded },
+    })
   } catch (err) {
     console.error("[Notify] notifyHotelBookingCancelled error:", err)
   }
@@ -1261,6 +1506,26 @@ export async function notifyReturnRequestSubmitted({
         },
       })
     }
+
+    scheduleActivityLog({
+      actorGroup: ActivityActorGroup.CUSTOMER,
+      actorRole: UserRole.CUSTOMER,
+      actorUserId: item.order.customer?.id || null,
+      actorName: item.order.customer?.name || null,
+      actorEmail: item.order.customer?.email || null,
+      actorPhone: item.order.customer?.phone || null,
+      partnerSector: "PRODUCT",
+      partnerId: item.sellerId || null,
+      partnerDisplayName: item.seller?.store?.name || null,
+      category: ActivityCategory.RETURN_EXCHANGE,
+      action: resolutionType === "EXCHANGE" ? "EXCHANGE_REQUESTED" : "RETURN_REQUESTED",
+      status: ActivityStatus.INFO,
+      entityType: "RETURN_REQUEST",
+      entityId: returnRequestId,
+      entityRef: orderNumber,
+      summary: `Customer requested ${typeLabel} for "${itemName}" in Order #${orderNumber}`,
+      details: { orderId, orderItemId, resolutionType, reason },
+    })
   } catch (err) {
     console.error("[Notify] notifyReturnRequestSubmitted error:", err)
   }
@@ -1294,6 +1559,14 @@ export async function notifyReturnRequestUpdated({
         order: {
           include: {
             customer: { select: { id: true, name: true, email: true, phone: true, phoneCountryCode: true } },
+          },
+        },
+        seller: {
+          select: {
+            userId: true,
+            store: { select: { name: true } },
+            businessInfo: { select: { businessName: true } },
+            user: { select: { name: true, email: true, phone: true } },
           },
         },
       },
@@ -1363,6 +1636,32 @@ export async function notifyReturnRequestUpdated({
         orderNumber,
         action,
       },
+    })
+
+    const sellerDisplay =
+      item.seller?.store?.name ||
+      item.seller?.businessInfo?.businessName ||
+      item.seller?.user?.name ||
+      null
+
+    scheduleActivityLog({
+      actorGroup: ActivityActorGroup.PARTNER,
+      actorRole: UserRole.SELLER_PRODUCT,
+      actorUserId: item.seller?.userId || null,
+      actorName: item.seller?.user?.name || sellerDisplay,
+      actorEmail: item.seller?.user?.email || null,
+      actorPhone: item.seller?.user?.phone || null,
+      partnerSector: "PRODUCT",
+      partnerId: item.sellerId || null,
+      partnerDisplayName: sellerDisplay,
+      category: ActivityCategory.RETURN_EXCHANGE,
+      action: `RETURN_${action}`,
+      status: action === "REJECT" ? ActivityStatus.INFO : ActivityStatus.SUCCESS,
+      entityType: "RETURN_REQUEST",
+      entityId: returnRequestId,
+      entityRef: orderNumber,
+      summary: `${label} request for "${itemName}" (#${orderNumber}) marked as ${action.replace(/_/g, " ")}`,
+      details: { orderId, orderItemId, resolutionType, action },
     })
   } catch (err) {
     console.error("[Notify] notifyReturnRequestUpdated error:", err)
@@ -1604,6 +1903,66 @@ export async function notifySellerAccountStatus({
     const cleanName = name || "Seller"
     const feedbackSuffix = feedback?.trim() ? ` Reason/Note: ${feedback.trim()}` : ""
 
+    const partnerOwner = await prisma.user
+      .findUnique({
+        where: { id: userId },
+        select: {
+          seller: {
+            select: {
+              id: true,
+              type: true,
+              store: { select: { name: true } },
+              businessInfo: { select: { businessName: true } },
+            },
+          },
+          hotelSeller: {
+            select: { id: true, businessInfo: { select: { businessName: true } } },
+          },
+          restaurantSeller: {
+            select: { id: true, businessInfo: { select: { businessName: true } } },
+          },
+        },
+      })
+      .catch(() => null)
+
+    const resolvedPartnerId =
+      partnerOwner?.seller?.id ||
+      partnerOwner?.hotelSeller?.id ||
+      partnerOwner?.restaurantSeller?.id ||
+      null
+    const resolvedPartnerSector = partnerOwner?.seller
+      ? partnerOwner.seller.type === "SERVICE"
+        ? "SERVICE"
+        : "PRODUCT"
+      : partnerOwner?.hotelSeller
+      ? "HOTEL"
+      : partnerOwner?.restaurantSeller
+      ? "RESTAURANT"
+      : null
+    const resolvedPartnerDisplay =
+      partnerOwner?.seller?.store?.name ||
+      partnerOwner?.seller?.businessInfo?.businessName ||
+      partnerOwner?.hotelSeller?.businessInfo?.businessName ||
+      partnerOwner?.restaurantSeller?.businessInfo?.businessName ||
+      cleanName
+
+    scheduleActivityLog({
+      actorGroup: ActivityActorGroup.ADMIN,
+      actorRole: UserRole.ADMIN,
+      channel: ActivityChannel.ADMIN_PANEL,
+      partnerSector: resolvedPartnerSector,
+      partnerId: resolvedPartnerId,
+      partnerDisplayName: resolvedPartnerDisplay,
+      category: ActivityCategory.ONBOARDING,
+      action: `SELLER_${action}`,
+      status: action === "REJECT" || action === "SUSPEND" ? ActivityStatus.INFO : ActivityStatus.SUCCESS,
+      entityType: "SELLER",
+      entityId: resolvedPartnerId || userId,
+      entityRef: resolvedPartnerDisplay,
+      summary: `Admin marked partner ${resolvedPartnerDisplay} as ${action}${feedback?.trim() ? ` (${feedback.trim()})` : ""}`,
+      details: { targetUserId: userId, targetName: cleanName, action, feedback: feedback || null },
+    })
+
     if (action === "APPROVE") {
       await dispatchUserNotification({
         priority: "HIGH",
@@ -1745,6 +2104,37 @@ export async function notifyPayoutRequested({
         data: { type: "ADMIN_PAYOUT_REQUESTED", sellerSector, sellerId },
       })
     }
+
+    const payoutRole =
+      sellerSector === "RIDER"
+        ? UserRole.RIDER
+        : sellerSector === "HOTEL"
+        ? UserRole.SELLER_HOTEL
+        : sellerSector === "RESTAURANT"
+        ? UserRole.SELLER_RESTAURANT
+        : sellerSector === "SERVICE"
+        ? UserRole.SELLER_SERVICE
+        : UserRole.SELLER_PRODUCT
+
+    scheduleActivityLog({
+      actorGroup: sellerSector === "RIDER" ? ActivityActorGroup.RIDER : ActivityActorGroup.PARTNER,
+      actorRole: payoutRole,
+      actorUserId: sellerInfo?.userId || null,
+      actorName: sellerInfo?.name || null,
+      actorEmail: sellerInfo?.email || null,
+      actorPhone: sellerInfo?.phone || null,
+      partnerSector: sellerSector,
+      partnerId: sellerId,
+      partnerDisplayName: sellerLabel,
+      category: ActivityCategory.PAYOUT,
+      action: "PAYOUT_REQUESTED",
+      status: ActivityStatus.INFO,
+      entityType: "PAYOUT_REQUEST",
+      entityId: sellerId,
+      entityRef: sellerLabel,
+      summary: `${sellerLabel} (${sellerSector}) requested payout of ${formatCurrency(amount)} via ${payoutMethod}`,
+      details: { sellerSector, sellerId, amount, payoutMethod },
+    })
   } catch (err) {
     console.error("[Notify] notifyPayoutRequested error:", err)
   }
@@ -1797,6 +2187,23 @@ export async function notifyPayoutDisbursed({
         amount: String(amount),
       },
     })
+
+    scheduleActivityLog({
+      actorGroup: ActivityActorGroup.ADMIN,
+      actorRole: UserRole.ADMIN,
+      channel: ActivityChannel.ADMIN_PANEL,
+      partnerSector: sellerSector,
+      partnerId: sellerId,
+      partnerDisplayName: recipient.name || `${sellerSector} (${sellerId})`,
+      category: ActivityCategory.PAYOUT,
+      action: "PAYOUT_DISBURSED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "PAYOUT_REQUEST",
+      entityId: sellerId,
+      entityRef: payoutReference,
+      summary: `Admin disbursed ${formatCurrency(amount)} to ${recipient.name || sellerId} (${sellerSector}) via ${payoutMethod}`,
+      details: { sellerSector, sellerId, amount, payoutMethod, payoutReference },
+    })
   } catch (err) {
     console.error("[Notify] notifyPayoutDisbursed error:", err)
   }
@@ -1819,9 +2226,25 @@ export async function notifySellerAdEvent({
       where: { id: adId },
       include: {
         customer: { select: { id: true, name: true, email: true, phone: true, phoneCountryCode: true } },
-        seller: { include: { user: { select: { id: true, name: true, email: true, phone: true, phoneCountryCode: true } } } },
-        hotelSeller: { include: { user: { select: { id: true, name: true, email: true, phone: true, phoneCountryCode: true } } } },
-        restaurantSeller: { include: { user: { select: { id: true, name: true, email: true, phone: true, phoneCountryCode: true } } } },
+        seller: {
+          include: {
+            user: { select: { id: true, name: true, email: true, phone: true, phoneCountryCode: true } },
+            store: { select: { name: true } },
+            businessInfo: { select: { businessName: true } },
+          },
+        },
+        hotelSeller: {
+          include: {
+            user: { select: { id: true, name: true, email: true, phone: true, phoneCountryCode: true } },
+            businessInfo: { select: { businessName: true } },
+          },
+        },
+        restaurantSeller: {
+          include: {
+            user: { select: { id: true, name: true, email: true, phone: true, phoneCountryCode: true } },
+            businessInfo: { select: { businessName: true } },
+          },
+        },
       },
     })
     if (!ad) return
@@ -1876,6 +2299,60 @@ export async function notifySellerAdEvent({
         adId: ad.id,
       },
     })
+
+    const isAdminDecision = event === "APPROVED" || event === "REJECTED"
+    const resolvedAdSector = ad.hotelSellerId
+      ? "HOTEL"
+      : ad.restaurantSellerId
+      ? "RESTAURANT"
+      : ad.sellerId
+      ? ad.seller?.type === "SERVICE"
+        ? "SERVICE"
+        : "PRODUCT"
+      : null
+    const resolvedAdPartnerDisplay = ad.hotelSeller
+      ? ad.hotelSeller.businessInfo?.businessName || owner.name
+      : ad.restaurantSeller
+      ? ad.restaurantSeller.businessInfo?.businessName || owner.name
+      : ad.seller
+      ? ad.seller.store?.name || ad.seller.businessInfo?.businessName || owner.name
+      : null
+    const resolvedAdActorRole = isAdminDecision
+      ? UserRole.ADMIN
+      : ad.customerUserId
+      ? UserRole.CUSTOMER
+      : resolvedAdSector === "HOTEL"
+      ? UserRole.SELLER_HOTEL
+      : resolvedAdSector === "RESTAURANT"
+      ? UserRole.SELLER_RESTAURANT
+      : resolvedAdSector === "SERVICE"
+      ? UserRole.SELLER_SERVICE
+      : UserRole.SELLER_PRODUCT
+
+    scheduleActivityLog({
+      actorGroup: isAdminDecision
+        ? ActivityActorGroup.ADMIN
+        : ad.customerUserId
+        ? ActivityActorGroup.CUSTOMER
+        : ActivityActorGroup.PARTNER,
+      actorRole: resolvedAdActorRole,
+      actorUserId: isAdminDecision ? null : owner.id,
+      actorName: isAdminDecision ? null : owner.name,
+      actorEmail: isAdminDecision ? null : owner.email,
+      actorPhone: isAdminDecision ? null : owner.phone,
+      partnerSector: resolvedAdSector,
+      partnerId: ad.sellerId || ad.hotelSellerId || ad.restaurantSellerId || null,
+      partnerDisplayName: resolvedAdPartnerDisplay,
+      channel: isAdminDecision ? ActivityChannel.ADMIN_PANEL : ActivityChannel.WEB,
+      category: ActivityCategory.ADS,
+      action: `AD_${event}`,
+      status: event === "PAYMENT_FAILED" ? ActivityStatus.FAILED : ActivityStatus.SUCCESS,
+      entityType: "SELLER_AD",
+      entityId: ad.id,
+      entityRef: ad.title,
+      summary: `Ad "${ad.title}" ${event.replace(/_/g, " ").toLowerCase()}`,
+      details: { adId: ad.id, title: ad.title, event, reason: reason || null },
+    })
   } catch (err) {
     console.error("[Notify] notifySellerAdEvent error:", err)
   }
@@ -1900,12 +2377,21 @@ export async function notifySubscriptionActivated({
   paymentMethod: string
 }): Promise<void> {
   try {
-    const sector =
+    let sector =
       sellerType === PlanType.HOTEL
         ? "HOTEL"
         : sellerType === PlanType.RESTAURANT
         ? "RESTAURANT"
         : "PRODUCT"
+
+    if (sellerType === PlanType.PRODUCT_SERVICE) {
+      const s = await prisma.seller
+        .findUnique({ where: { id: sellerId }, select: { type: true } })
+        .catch(() => null)
+      if (s?.type === "SERVICE") {
+        sector = "SERVICE"
+      }
+    }
 
     const recipient = await resolveSellerUserBySector(sector, sellerId)
     if (!recipient) return
@@ -1941,6 +2427,35 @@ export async function notifySubscriptionActivated({
         planName,
         status,
       },
+    })
+
+    const subActorRole =
+      sector === "HOTEL"
+        ? UserRole.SELLER_HOTEL
+        : sector === "RESTAURANT"
+        ? UserRole.SELLER_RESTAURANT
+        : sector === "SERVICE"
+        ? UserRole.SELLER_SERVICE
+        : UserRole.SELLER_PRODUCT
+
+    scheduleActivityLog({
+      actorGroup: ActivityActorGroup.PARTNER,
+      actorRole: subActorRole,
+      actorUserId: recipient.userId,
+      actorName: recipient.name,
+      actorEmail: recipient.email,
+      actorPhone: recipient.phone,
+      partnerSector: sector,
+      partnerId: sellerId,
+      partnerDisplayName: recipient.name,
+      category: ActivityCategory.SUBSCRIPTION,
+      action: status === "QUEUED" ? "SUBSCRIPTION_QUEUED" : "SUBSCRIPTION_ACTIVATED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "SUBSCRIPTION",
+      entityId: sellerId,
+      entityRef: planName,
+      summary: `${recipient.name || sector} subscription "${planName}" ${status} (${paymentMethod})`,
+      details: { sellerType, sellerId, planName, status, paymentMethod },
     })
   } catch (err) {
     console.error("[Notify] notifySubscriptionActivated error:", err)
@@ -2065,6 +2580,20 @@ export async function notifySupportTicketAdminReply({
   } catch (err) {
     console.warn("[Notify] notifySupportTicketAdminReply error:", err)
   }
+
+  scheduleActivityLog({
+    actorGroup: ActivityActorGroup.ADMIN,
+    actorRole: UserRole.ADMIN,
+    channel: ActivityChannel.ADMIN_PANEL,
+    category: ActivityCategory.SUPPORT,
+    action: isClosed ? "SUPPORT_TICKET_CLOSED" : "SUPPORT_TICKET_REPLIED",
+    status: ActivityStatus.SUCCESS,
+    entityType: "SUPPORT_TICKET",
+    entityId: ticket.id,
+    entityRef: ticket.ticketId,
+    summary: `Admin ${isClosed ? "replied & resolved" : "replied to"} support ticket [${ticket.ticketId}]`,
+    details: { ticketId: ticket.ticketId, isClosed, targetUserId: ticket.userId || null },
+  })
 
   return { emailSent }
 }
@@ -2225,6 +2754,37 @@ export async function notifyPaymentChangeRequested(requestId: string): Promise<v
         console.warn("[Notify] Official email dispatch failed:", err?.message || err)
       })
     }
+
+    const reqRole =
+      reqRecord.partnerType === "RIDER"
+        ? UserRole.RIDER
+        : reqRecord.partnerType === "SELLER_HOTEL"
+        ? UserRole.SELLER_HOTEL
+        : reqRecord.partnerType === "SELLER_RESTAURANT"
+        ? UserRole.SELLER_RESTAURANT
+        : reqRecord.partnerType === "SELLER_SERVICE"
+        ? UserRole.SELLER_SERVICE
+        : UserRole.SELLER_PRODUCT
+
+    scheduleActivityLog({
+      actorGroup: reqRecord.partnerType === "RIDER" ? ActivityActorGroup.RIDER : ActivityActorGroup.PARTNER,
+      actorRole: reqRole,
+      actorUserId: reqRecord.userId,
+      actorName: reqRecord.user.name,
+      actorEmail: reqRecord.user.email,
+      actorPhone: reqRecord.user.phone,
+      partnerSector: reqRecord.partnerType.replace("SELLER_", ""),
+      partnerId: reqRecord.partnerId,
+      partnerDisplayName: partnerName,
+      category: ActivityCategory.ACCOUNT,
+      action: "PAYMENT_CHANGE_REQUESTED",
+      status: ActivityStatus.INFO,
+      entityType: "PAYMENT_CHANGE_REQUEST",
+      entityId: reqRecord.id,
+      entityRef: partnerName,
+      summary: `${partnerName} (${partnerLabel}) requested payment/bank unlock`,
+      details: { reason: reqRecord.reason, partnerType: reqRecord.partnerType },
+    })
   } catch (err) {
     console.error("[Notify] notifyPaymentChangeRequested error:", err)
   }
@@ -2298,6 +2858,23 @@ export async function notifyPaymentChangeDecision(requestId: string): Promise<vo
           unlockExpiresAt: reqRecord.unlockExpiresAt?.toISOString() || null,
         },
       },
+    })
+
+    scheduleActivityLog({
+      actorGroup: ActivityActorGroup.ADMIN,
+      actorRole: UserRole.ADMIN,
+      channel: ActivityChannel.ADMIN_PANEL,
+      partnerSector: reqRecord.partnerType.replace("SELLER_", ""),
+      partnerId: reqRecord.partnerId,
+      partnerDisplayName: reqRecord.partnerName || reqRecord.user.name,
+      category: ActivityCategory.ADMIN_GOVERNANCE,
+      action: isApproved ? "PAYMENT_CHANGE_APPROVED" : "PAYMENT_CHANGE_REJECTED",
+      status: isApproved ? ActivityStatus.SUCCESS : ActivityStatus.INFO,
+      entityType: "PAYMENT_CHANGE_REQUEST",
+      entityId: reqRecord.id,
+      entityRef: reqRecord.partnerName || partnerLabel,
+      summary: `Admin ${isApproved ? "approved" : "rejected"} payment unlock for ${reqRecord.partnerName || reqRecord.user.name}`,
+      details: { partnerType: reqRecord.partnerType, adminNote: reqRecord.adminNote || null },
     })
   } catch (err) {
     console.error("[Notify] notifyPaymentChangeDecision error:", err)
@@ -2377,6 +2954,36 @@ export async function notifyPaymentDetailsUpdated(requestId: string): Promise<vo
         },
       })
     }
+    const updRole =
+      reqRecord.partnerType === "RIDER"
+        ? UserRole.RIDER
+        : reqRecord.partnerType === "SELLER_HOTEL"
+        ? UserRole.SELLER_HOTEL
+        : reqRecord.partnerType === "SELLER_RESTAURANT"
+        ? UserRole.SELLER_RESTAURANT
+        : reqRecord.partnerType === "SELLER_SERVICE"
+        ? UserRole.SELLER_SERVICE
+        : UserRole.SELLER_PRODUCT
+
+    scheduleActivityLog({
+      actorGroup: reqRecord.partnerType === "RIDER" ? ActivityActorGroup.RIDER : ActivityActorGroup.PARTNER,
+      actorRole: updRole,
+      actorUserId: reqRecord.user.id,
+      actorName: reqRecord.user.name,
+      actorEmail: reqRecord.user.email,
+      actorPhone: reqRecord.user.phone,
+      partnerSector: reqRecord.partnerType.replace("SELLER_", ""),
+      partnerId: reqRecord.partnerId,
+      partnerDisplayName: partnerName,
+      category: ActivityCategory.ACCOUNT,
+      action: "PAYMENT_DETAILS_UPDATED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "PAYMENT_CHANGE_REQUEST",
+      entityId: reqRecord.id,
+      entityRef: partnerName,
+      summary: `${partnerName} (${partnerLabel}) updated payment/bank details (${newSummary})`,
+      details: { partnerType: reqRecord.partnerType, previous: oldSummary, current: newSummary },
+    })
   } catch (err) {
     console.error("[Notify] notifyPaymentDetailsUpdated error:", err)
   }

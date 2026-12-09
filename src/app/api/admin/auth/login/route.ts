@@ -1,7 +1,8 @@
 import { checkIpRateLimit } from "@/lib/ip-rate-limit"
 import { NextResponse, NextRequest } from "next/server"
-import { UserRole } from "@prisma/client"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import { POST as nextAuthPost } from "@/app/api/nextauth/[...nextauth]/route"
 
 /** POST /api/admin/auth/login — Admin panel login. Proxies to NextAuth with role ADMIN. */
@@ -93,9 +94,25 @@ export async function POST(request: Request) {
       } catch {
         /* use default */
       }
+      scheduleActivityLog({
+        request,
+        actorGroup: ActivityActorGroup.ADMIN,
+        actorRole: UserRole.ADMIN,
+        actorEmail: email,
+        channel: ActivityChannel.ADMIN_PANEL,
+        category: ActivityCategory.AUTH,
+        action: "LOGIN_FAILED",
+        status: ActivityStatus.FAILED,
+        entityType: "USER",
+        entityRef: email,
+        summary: `Failed admin login attempt (${email})`,
+      })
       return NextResponse.json({ error: msg }, { status: 401 })
     }
-    const user = await prisma.user.findUnique({ where: { email }, select: { isEmailVerified: true } })
+    const user = await prisma.user.findUnique({
+      where: { email },
+      select: { id: true, name: true, email: true, phone: true, isEmailVerified: true },
+    })
     if (user && user.isEmailVerified === false) {
       const verifyUrl = `/admin/verify-otp?email=${encodeURIComponent(email)}`
       return NextResponse.json(
@@ -104,6 +121,23 @@ export async function POST(request: Request) {
       )
     }
     if (res.status === 302) {
+      scheduleActivityLog({
+        request,
+        actorGroup: ActivityActorGroup.ADMIN,
+        actorRole: UserRole.ADMIN,
+        actorUserId: user?.id || null,
+        actorName: user?.name || null,
+        actorEmail: user?.email || email,
+        actorPhone: user?.phone || null,
+        channel: ActivityChannel.ADMIN_PANEL,
+        category: ActivityCategory.AUTH,
+        action: "ADMIN_LOGIN",
+        status: ActivityStatus.SUCCESS,
+        entityType: "USER",
+        entityId: user?.id || null,
+        entityRef: user?.email || email,
+        summary: `Admin signed in (${user?.name || email})`,
+      })
       const headers = new Headers()
       headers.set("Location", location || "/admin")
       res.headers.getSetCookie?.().forEach((c) => headers.append("Set-Cookie", c))
@@ -127,11 +161,43 @@ export async function POST(request: Request) {
       } catch {
         /* use default */
       }
+      scheduleActivityLog({
+        request,
+        actorGroup: ActivityActorGroup.ADMIN,
+        actorRole: UserRole.ADMIN,
+        actorUserId: user?.id || null,
+        actorName: user?.name || null,
+        actorEmail: user?.email || email,
+        category: ActivityCategory.AUTH,
+        action: "LOGIN_FAILED",
+        status: ActivityStatus.FAILED,
+        entityType: "USER",
+        entityId: user?.id || null,
+        entityRef: email,
+        summary: `Failed admin login attempt (${email})`,
+      })
       return NextResponse.json({ error: msg }, { status: 401 })
     }
     const url = data?.url || callbackUrl || "/admin"
     const headers = new Headers()
     res.headers.getSetCookie?.().forEach((c) => headers.append("Set-Cookie", c))
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.ADMIN,
+      actorRole: UserRole.ADMIN,
+      actorUserId: user?.id || null,
+      actorName: user?.name || null,
+      actorEmail: user?.email || email,
+      actorPhone: user?.phone || null,
+      channel: ActivityChannel.ADMIN_PANEL,
+      category: ActivityCategory.AUTH,
+      action: "ADMIN_LOGIN",
+      status: ActivityStatus.SUCCESS,
+      entityType: "USER",
+      entityId: user?.id || null,
+      entityRef: user?.email || email,
+      summary: `Admin signed in (${user?.name || email})`,
+    })
     return NextResponse.json({ ...data, url }, { status: res.status, headers })
   } catch (error: any) {
     console.error("Admin login error:", error)

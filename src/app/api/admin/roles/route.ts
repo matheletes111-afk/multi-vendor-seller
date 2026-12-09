@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { isSuperAdmin } from "@/lib/rbac"
 import { BACKOFFICE_MODULES } from "@/lib/permissions"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 
 export const dynamic = "force-dynamic"
 
@@ -90,6 +92,24 @@ export async function POST(request: NextRequest) {
       include: {
         _count: { select: { users: true } },
       },
+    })
+
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.ADMIN,
+      actorRole: UserRole.ADMIN,
+      actorUserId: session.user.id,
+      actorName: session.user.name,
+      actorEmail: session.user.email,
+      channel: ActivityChannel.ADMIN_PANEL,
+      category: ActivityCategory.ADMIN_GOVERNANCE,
+      action: "BACKOFFICE_ROLE_CREATED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "BACKOFFICE_ROLE",
+      entityId: newRole.id,
+      entityRef: newRole.name,
+      summary: `Super Admin created backoffice role "${newRole.name}" (${cleanPermissions.length} modules)`,
+      details: { roleName: newRole.name, permissions: cleanPermissions },
     })
 
     return NextResponse.json({

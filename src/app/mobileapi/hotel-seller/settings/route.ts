@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
-import { UserRole, PaymentPartnerType } from "@prisma/client"
+import { UserRole, PaymentPartnerType, ActivityActorGroup, ActivityCategory, ActivityChannel } from "@prisma/client"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import path from "path"
 import bcrypt from "bcryptjs"
 import { getMobileHotelRestaurantSellerAuth } from "../../_helpers/hotel-restaurant-seller-auth"
@@ -504,6 +505,29 @@ export async function PUT(request: NextRequest) {
     if (!hasUser && !hasBusiness && !hasKyc && !hasBank && !hasHotel) {
       return NextResponse.json({ success: false, error: "Invalid section or empty request" }, { status: 400 })
     }
+
+    const passwordRaw = fd ? fd.get("password") : (body?.user?.password ?? getVal("password"))
+    const passwordChanged = typeof passwordRaw === "string" && passwordRaw.trim().length > 0
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.PARTNER,
+      actorRole: UserRole.SELLER_HOTEL,
+      actorUserId: userId,
+      actorName: seller.user?.name,
+      actorEmail: seller.user?.email,
+      actorPhone: seller.user?.phone,
+      partnerSector: "HOTEL",
+      partnerId: seller.id,
+      partnerDisplayName: seller.businessInfo?.businessName || seller.user?.name,
+      category: ActivityCategory.ACCOUNT,
+      action: passwordChanged ? "PASSWORD_CHANGED" : "SETTINGS_UPDATED",
+      channel: ActivityChannel.MOBILE_APP,
+      entityType: "HotelSeller",
+      entityId: seller.id,
+      summary: passwordChanged
+        ? "Hotel seller changed password via mobile settings"
+        : `Hotel seller updated settings via mobile (${[hasUser && "user", hasBusiness && "business", hasKyc && "kyc", hasBank && "bank", hasHotel && "property"].filter(Boolean).join(", ")})`,
+    })
 
     return NextResponse.json({ success: true })
   } catch (error) {

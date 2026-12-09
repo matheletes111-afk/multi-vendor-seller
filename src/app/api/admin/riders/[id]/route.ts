@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import { isAdmin } from "@/lib/rbac"
 import { validateRegistrationPhoneAndCountryCode } from "@/lib/phone-validation"
 import { sendRiderSuspensionEmail } from "@/lib/email"
@@ -333,6 +335,38 @@ export async function PATCH(
         console.error("Failed to send rider suspension email:", emailErr)
       }
     }
+
+    const actionLabel =
+      riderUpdates.isSuspended === true && !user.rider.isSuspended
+        ? "RIDER_SUSPENDED"
+        : riderUpdates.isSuspended === false && user.rider.isSuspended
+        ? "RIDER_UNSUSPENDED"
+        : riderUpdates.isApproved === true && !user.rider.isApproved
+        ? "RIDER_APPROVED"
+        : riderUpdates.status && riderUpdates.status !== user.rider.status
+        ? `RIDER_${String(riderUpdates.status).toUpperCase()}`
+        : "RIDER_UPDATED_BY_ADMIN"
+
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.ADMIN,
+      actorRole: UserRole.ADMIN,
+      actorUserId: session.user.id,
+      actorName: session.user.name,
+      actorEmail: session.user.email,
+      partnerSector: "RIDER",
+      partnerId: updatedRider.id,
+      partnerDisplayName: user.name || updatedRider.vehicleNumber || "Rider",
+      channel: ActivityChannel.ADMIN_PANEL,
+      category: ActivityCategory.ONBOARDING,
+      action: actionLabel,
+      status: ActivityStatus.SUCCESS,
+      entityType: "RIDER",
+      entityId: updatedRider.id,
+      entityRef: user.name || updatedRider.vehicleNumber || updatedRider.id,
+      summary: `Admin updated rider ${user.name || updatedRider.id} (${actionLabel})`,
+      details: { status: updatedRider.status, isApproved: updatedRider.isApproved, isSuspended: updatedRider.isSuspended },
+    })
 
     return NextResponse.json({
       success: true,

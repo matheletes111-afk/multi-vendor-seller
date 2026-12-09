@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server"
+import { ActivityCategory, ActivityStatus, UserRole } from "@prisma/client"
 import { auth } from "@/lib/auth"
+import { resolveActorGroupFromRole, resolvePartnerSectorFromRole, scheduleActivityLog } from "@/lib/activity-logger"
 
 export async function POST(req: Request) {
   try {
@@ -31,6 +33,27 @@ export async function POST(req: Request) {
     }
 
     console.log("[ACCOUNT_DELETION_REQUEST]", JSON.stringify(requestRecord, null, 2))
+
+    const reqRole = (Object.values(UserRole).includes(requestRecord.role as UserRole)
+      ? (requestRecord.role as UserRole)
+      : (session?.user?.role as UserRole | undefined) || UserRole.CUSTOMER)
+    scheduleActivityLog({
+      request: req,
+      actorGroup: resolveActorGroupFromRole(reqRole),
+      actorRole: reqRole,
+      actorUserId: session?.user?.id || null,
+      actorName: session?.user?.name || null,
+      actorEmail: session?.user?.email || null,
+      partnerSector: resolvePartnerSectorFromRole(reqRole),
+      category: ActivityCategory.ACCOUNT,
+      action: "ACCOUNT_DELETION_REQUESTED",
+      status: ActivityStatus.INFO,
+      entityType: "USER",
+      entityId: session?.user?.id || null,
+      entityRef: ticketId,
+      summary: `${session?.user?.email || reqRole} submitted account deletion request [${ticketId}]`,
+      details: { panelSlug: requestRecord.panelSlug, reason },
+    })
 
     return NextResponse.json({
       success: true,

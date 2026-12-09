@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
 import { auth } from "@/lib/auth"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 
 export async function POST(
   request: NextRequest,
@@ -68,6 +70,28 @@ export async function POST(
       }
     })
 
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.CUSTOMER,
+      actorRole: UserRole.CUSTOMER,
+      actorUserId: userId,
+      actorName: session.user.name,
+      actorEmail: session.user.email,
+      partnerSector: "HOTEL",
+      partnerId: hotel.hotelSellerId,
+      partnerDisplayName: hotel.name,
+      channel: ActivityChannel.WEB,
+      category: ActivityCategory.REVIEW,
+      action: "HOTEL_REVIEW_SUBMITTED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "HOTEL_REVIEW",
+      entityId: newReview.id,
+      entityRef: hotel.name,
+      summary: `Customer reviewed hotel "${hotel.name}" (${numRating}★)${comment ? `: "${String(comment).slice(0, 100)}"` : ""}`,
+      rating: numRating,
+      details: { hotelId, hotelName: hotel.name, comment: comment || null },
+    })
+
     return NextResponse.json({ success: true, data: { id: newReview.id } }, { status: 201 })
   } catch (error) {
     console.error("Web Hotel Review POST Error:", error)
@@ -111,6 +135,25 @@ export async function PUT(
         comment: comment ? String(comment).trim().slice(0, 1000) : null,
         images: imageUrls !== undefined ? finalImages : existingReview.images as any
       }
+    })
+
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.CUSTOMER,
+      actorRole: UserRole.CUSTOMER,
+      actorUserId: userId,
+      actorName: session.user.name,
+      actorEmail: session.user.email,
+      partnerSector: "HOTEL",
+      channel: ActivityChannel.WEB,
+      category: ActivityCategory.REVIEW,
+      action: "HOTEL_REVIEW_UPDATED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "HOTEL_REVIEW",
+      entityId: updated.id,
+      summary: `Customer updated hotel review to ${numRating}★`,
+      rating: numRating,
+      details: { hotelId, comment: comment || null },
     })
 
     return NextResponse.json({ success: true, data: { id: updated.id } })

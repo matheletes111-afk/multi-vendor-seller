@@ -136,6 +136,14 @@ export const BACKOFFICE_MODULES: PermissionModule[] = [
     basePath: "/admin/payment-logs",
     allowedPrefixes: ["/admin/payment-logs", "/api/admin/payment-logs"],
   },
+  {
+    key: "activity-logs",
+    label: "Activity Logs & Insights",
+    category: "Master",
+    description: "Daily platform activity logs across all 4 seller panels, customers, riders, item sales, and rider performance",
+    basePath: "/admin/activity-logs",
+    allowedPrefixes: ["/admin/activity-logs", "/api/admin/activity-logs"],
+  },
 
 
   // ── 2. PRODUCTS & SERVICES ──

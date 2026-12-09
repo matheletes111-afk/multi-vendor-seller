@@ -8,7 +8,8 @@ import { applySellerCreditForOrderLineDelivered } from "./seller-order-line-sett
 import { determineRequiredVehicleForItems, isRiderVehicleCompatible } from "./ai-vehicle-matcher"
 import { resolveDispatchSellerCoords } from "./order-location"
 import { notifyDeliveryMilestone } from "./notifications"
-import { DeliveryAssignmentStatus, DispatchMode, OrderStatus, Prisma } from "@prisma/client"
+import { scheduleActivityLog } from "./activity-logger"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, DeliveryAssignmentStatus, DispatchMode, OrderStatus, Prisma, UserRole } from "@prisma/client"
 
 const OFFER_TIMEOUT_SECONDS = 60
 const NO_SHOW_TIMEOUT_MINUTES = 30
@@ -496,6 +497,35 @@ export async function triggerOrderAutoDispatch(
         `[Dispatch] Offer sent to Rider ${selectedRider.user?.name || selectedRider.id} (Flow #${currentCycleNumber}/5, Rider Offer #${riderAttemptCount}/5, Attempt #${attemptNumber}) for Order #${order.orderNumber} (Seller: ${shopName})`
       )
 
+      scheduleActivityLog({
+        actorGroup: ActivityActorGroup.RIDER,
+        actorRole: UserRole.RIDER,
+        actorUserId: selectedRider.userId,
+        actorName: selectedRider.user?.name || null,
+        actorEmail: selectedRider.user?.email || null,
+        actorPhone: selectedRider.user?.phone || null,
+        partnerSector: "RIDER",
+        partnerId: selectedRider.id,
+        partnerDisplayName: selectedRider.user?.name || selectedRider.vehicleNumber || "Rider",
+        category: ActivityCategory.DELIVERY,
+        action: "DELIVERY_OFFERED",
+        status: ActivityStatus.INFO,
+        channel: ActivityChannel.SYSTEM,
+        entityType: "ORDER",
+        entityId: order.id,
+        entityRef: order.orderNumber,
+        summary: `Delivery offer sent to rider ${selectedRider.user?.name || selectedRider.id} for Order #${order.orderNumber} (${shopName})`,
+        details: {
+          assignmentId: assignment.id,
+          sellerId,
+          shopName,
+          attemptNumber,
+          cycle: currentCycleNumber,
+          distanceKm,
+          deliveryFee: sellerDeliveryFee,
+        },
+      })
+
       // Proactive Server-Side Timer: Automatically cascade to next rider after 62s if ignored
       const assignmentIdToWatch = assignment.id
       const orderIdToWatch = order.id
@@ -771,6 +801,30 @@ export async function handleRiderAcceptAssignment(
       `[Dispatch] Rider ${txResult.rider?.user?.name} ACCEPTED delivery for Order #${txResult.order?.orderNumber}`
     )
 
+    scheduleActivityLog({
+      actorGroup: ActivityActorGroup.RIDER,
+      actorRole: UserRole.RIDER,
+      actorUserId: txResult.rider?.userId || null,
+      actorName: txResult.rider?.user?.name || null,
+      actorEmail: txResult.rider?.user?.email || null,
+      actorPhone: txResult.rider?.user?.phone || null,
+      partnerSector: "RIDER",
+      partnerId: riderId,
+      partnerDisplayName: txResult.rider?.user?.name || "Rider",
+      category: ActivityCategory.DELIVERY,
+      action: "DELIVERY_ACCEPTED",
+      status: ActivityStatus.SUCCESS,
+      channel: ActivityChannel.MOBILE_APP,
+      entityType: "ORDER",
+      entityId: txResult.order?.id || null,
+      entityRef: txResult.order?.orderNumber || null,
+      summary: `Rider ${txResult.rider?.user?.name || riderId} accepted delivery for Order #${txResult.order?.orderNumber || ""}`,
+      details: {
+        assignmentId: txResult.assignment?.id,
+        sellerId: txResult.assignment?.sellerId,
+      },
+    })
+
     return {
       success: true,
       assignment: txResult.assignment,
@@ -808,6 +862,21 @@ export async function handleRiderRejectAssignment(
   })
 
   console.log(`[Dispatch] Rider ${riderId} REJECTED assignment ${assignmentId} for seller ${assignment.sellerId}. Cascading...`)
+
+  scheduleActivityLog({
+    actorGroup: ActivityActorGroup.RIDER,
+    actorRole: UserRole.RIDER,
+    partnerSector: "RIDER",
+    partnerId: riderId,
+    category: ActivityCategory.DELIVERY,
+    action: "DELIVERY_REJECTED",
+    status: ActivityStatus.INFO,
+    channel: ActivityChannel.MOBILE_APP,
+    entityType: "ORDER",
+    entityId: assignment.orderId,
+    summary: `Rider rejected delivery assignment (${reason || "No reason"})`,
+    details: { assignmentId, sellerId: assignment.sellerId, reason: reason || null },
+  })
 
   // Automatically cascade to next closest free rider for this specific seller!
   const cascadeResult = await triggerOrderAutoDispatch(assignment.orderId, assignment.sellerId || undefined)
@@ -1176,6 +1245,32 @@ export async function handleRiderStatusUpdate(
         sellerUser: assignment.seller?.user || assignment.order.seller?.user,
       }).catch(() => null)
 
+      scheduleActivityLog({
+        actorGroup: ActivityActorGroup.RIDER,
+        actorRole: UserRole.RIDER,
+        actorUserId: assignment.rider?.userId || null,
+        actorName: assignment.rider?.user?.name || null,
+        actorEmail: assignment.rider?.user?.email || null,
+        actorPhone: assignment.rider?.user?.phone || null,
+        partnerSector: "RIDER",
+        partnerId: riderId,
+        partnerDisplayName: assignment.rider?.user?.name || "Rider",
+        category: ActivityCategory.DELIVERY,
+        action: "DELIVERY_COMPLETED",
+        status: ActivityStatus.SUCCESS,
+        channel: ActivityChannel.MOBILE_APP,
+        entityType: "ORDER",
+        entityId: assignment.orderId,
+        entityRef: assignment.order.orderNumber,
+        summary: `Rider ${assignment.rider?.user?.name || riderId} completed delivery for Order #${assignment.order.orderNumber}`,
+        details: {
+          assignmentId,
+          deliveryFee: txResult.deliveryFee,
+          codAmountCollected: txResult.codAmountCollected,
+          hasProofImage: Boolean(txResult.deliveryProofImage),
+        },
+      })
+
       return { success: true, assignment: txResult }
 
     case DeliveryAssignmentStatus.CANCELLED_BY_RIDER:
@@ -1200,6 +1295,28 @@ export async function handleRiderStatusUpdate(
         },
       })
       console.log(`[Dispatch] Rider cancelled assignment ${assignmentId} for seller ${assignment.sellerId}. Re-dispatching...`)
+
+      scheduleActivityLog({
+        actorGroup: ActivityActorGroup.RIDER,
+        actorRole: UserRole.RIDER,
+        actorUserId: assignment.rider?.userId || null,
+        actorName: assignment.rider?.user?.name || null,
+        partnerSector: "RIDER",
+        partnerId: riderId,
+        partnerDisplayName: assignment.rider?.user?.name || "Rider",
+        category: ActivityCategory.DELIVERY,
+        action: "DELIVERY_CANCELLED_BY_RIDER",
+        status: ActivityStatus.FAILED,
+        channel: ActivityChannel.MOBILE_APP,
+        entityType: "ORDER",
+        entityId: assignment.orderId,
+        entityRef: assignment.order.orderNumber,
+        summary: `Rider ${assignment.rider?.user?.name || riderId} cancelled delivery for Order #${assignment.order.orderNumber}`,
+        details: {
+          assignmentId,
+          reason: options?.cancellationReason || "Cancelled by rider",
+        },
+      })
 
       // Notify the specific seller of rider cancellation via Email + SMS + Mobile FCM Push
       {
@@ -1255,6 +1372,32 @@ export async function handleRiderStatusUpdate(
       sellerUser: assignment.seller?.user || assignment.order.seller?.user,
     }).catch(() => null)
   }
+
+  scheduleActivityLog({
+    actorGroup: ActivityActorGroup.RIDER,
+    actorRole: UserRole.RIDER,
+    actorUserId: assignment.rider?.userId || null,
+    actorName: assignment.rider?.user?.name || null,
+    partnerSector: "RIDER",
+    partnerId: riderId,
+    partnerDisplayName: assignment.rider?.user?.name || "Rider",
+    category: ActivityCategory.DELIVERY,
+    action:
+      newStatus === DeliveryAssignmentStatus.AT_PICKUP
+        ? "RIDER_AT_PICKUP"
+        : newStatus === DeliveryAssignmentStatus.PICKED_UP
+        ? "DELIVERY_PICKED_UP"
+        : newStatus === DeliveryAssignmentStatus.OUT_FOR_DELIVERY
+        ? "DELIVERY_OUT_FOR_DELIVERY"
+        : `DELIVERY_${newStatus}`,
+    status: ActivityStatus.SUCCESS,
+    channel: ActivityChannel.MOBILE_APP,
+    entityType: "ORDER",
+    entityId: assignment.orderId,
+    entityRef: assignment.order.orderNumber,
+    summary: `Rider ${assignment.rider?.user?.name || riderId} updated Order #${assignment.order.orderNumber} to ${newStatus.replace(/_/g, " ")}`,
+    details: { assignmentId, previousStatus: currentStatus, newStatus },
+  })
 
   return { success: true, assignment: updated }
 }
@@ -1581,6 +1724,22 @@ export async function manualAssignRiderToOrder(
     }).catch(() => null)
   }
 
+  scheduleActivityLog({
+    actorGroup: mode === "MANUAL_ADMIN" ? ActivityActorGroup.ADMIN : ActivityActorGroup.PARTNER,
+    actorRole: mode === "MANUAL_ADMIN" ? UserRole.ADMIN : UserRole.SELLER_PRODUCT,
+    partnerSector: mode === "MANUAL_ADMIN" ? null : "PRODUCT",
+    partnerId: mode === "MANUAL_ADMIN" ? null : sellerId,
+    category: ActivityCategory.DELIVERY,
+    action: "DELIVERY_ASSIGNED_MANUAL",
+    status: ActivityStatus.SUCCESS,
+    channel: mode === "MANUAL_ADMIN" ? ActivityChannel.ADMIN_PANEL : ActivityChannel.WEB,
+    entityType: "ORDER",
+    entityId: order.id,
+    entityRef: order.orderNumber,
+    summary: `${mode === "MANUAL_ADMIN" ? "Admin" : "Seller"} manually assigned rider ${rider.user?.name || riderId} to Order #${order.orderNumber}`,
+    details: { assignmentId: assignment.id, riderId, sellerId, mode },
+  })
+
   return {
     success: true,
     assignment,
@@ -1747,6 +1906,21 @@ export async function cancelAcceptedRiderAssignment(
     }).catch(() => null)
   }
 
+  scheduleActivityLog({
+    actorGroup: cancelledBy === "ADMIN" ? ActivityActorGroup.ADMIN : ActivityActorGroup.PARTNER,
+    actorRole: cancelledBy === "ADMIN" ? UserRole.ADMIN : UserRole.SELLER_PRODUCT,
+    partnerSector: cancelledBy === "ADMIN" ? null : "PRODUCT",
+    partnerId: targetSellerId || null,
+    category: ActivityCategory.DELIVERY,
+    action: "DELIVERY_REASSIGNED",
+    status: ActivityStatus.INFO,
+    channel: cancelledBy === "ADMIN" ? ActivityChannel.ADMIN_PANEL : ActivityChannel.WEB,
+    entityType: "ORDER",
+    entityId: orderId,
+    summary: `${cancelledBy} cancelled/reassigned active rider assignment (${fullReason})`,
+    details: { cancelledCount: activeAssignments.length, reason },
+  })
+
   return {
     success: true,
     cancelledCount: activeAssignments.length,
@@ -1773,6 +1947,21 @@ export async function processStaleAssignmentsAndNoShows() {
     await prisma.riderDeliveryAssignment.update({
       where: { id: offer.id },
       data: { status: DeliveryAssignmentStatus.TIMED_OUT },
+    })
+
+    scheduleActivityLog({
+      actorGroup: ActivityActorGroup.RIDER,
+      actorRole: UserRole.RIDER,
+      partnerSector: "RIDER",
+      partnerId: offer.riderId,
+      category: ActivityCategory.DELIVERY,
+      action: "DELIVERY_TIMED_OUT",
+      status: ActivityStatus.FAILED,
+      channel: ActivityChannel.SYSTEM,
+      entityType: "ORDER",
+      entityId: offer.orderId,
+      summary: `Delivery offer ${offer.id} timed out after 60s without rider response`,
+      details: { assignmentId: offer.id, sellerId: offer.sellerId },
     })
 
     // Guard: Check if order is terminal or another assignment is already active/accepted
@@ -1855,6 +2044,24 @@ export async function processStaleAssignmentsAndNoShows() {
         }).catch(() => null)
       }
       console.log(`[Sweeper] ${reason} for assignment ${noShow.id} (Seller: ${noShow.sellerId}). Re-dispatching...`)
+      scheduleActivityLog({
+        actorGroup: ActivityActorGroup.RIDER,
+        actorRole: UserRole.RIDER,
+        actorUserId: noShow.rider?.userId || null,
+        actorName: noShow.rider?.user?.name || null,
+        partnerSector: "RIDER",
+        partnerId: noShow.riderId,
+        partnerDisplayName: noShow.rider?.user?.name || "Rider",
+        category: ActivityCategory.DELIVERY,
+        action: "DELIVERY_NO_SHOW_CANCELLED",
+        status: ActivityStatus.FAILED,
+        channel: ActivityChannel.SYSTEM,
+        entityType: "ORDER",
+        entityId: noShow.orderId,
+        entityRef: noShow.order?.orderNumber || null,
+        summary: `No-show timeout for rider ${noShow.rider?.user?.name || noShow.riderId} on Order #${noShow.order?.orderNumber || noShow.orderId}`,
+        details: { assignmentId: noShow.id, reason },
+      })
       await triggerOrderAutoDispatch(noShow.orderId, noShow.sellerId || undefined)
     }
   }

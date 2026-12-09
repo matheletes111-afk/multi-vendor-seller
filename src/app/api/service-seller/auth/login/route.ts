@@ -1,7 +1,8 @@
 import { checkIpRateLimit } from "@/lib/ip-rate-limit"
 import { NextResponse, NextRequest } from "next/server"
-import { UserRole } from "@prisma/client"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import bcrypt from "bcryptjs"
 import { POST as nextAuthPost } from "@/app/api/nextauth/[...nextauth]/route"
 import { getSafeRedirectUrl } from "@/lib/safe-redirect"
@@ -212,22 +213,64 @@ export async function POST(request: Request) {
       } catch {
         /* use default */
       }
+      scheduleActivityLog({
+        request,
+        actorGroup: ActivityActorGroup.PARTNER,
+        actorRole: UserRole.SELLER_SERVICE,
+        actorUserId: user?.id || null,
+        actorName: user?.name || null,
+        actorEmail: user?.email || (isEmail ? rawIdentifier.toLowerCase() : null),
+        actorPhone: user?.phone || (isEmail ? null : rawIdentifier),
+        partnerSector: "SERVICE",
+        channel: ActivityChannel.WEB,
+        category: ActivityCategory.AUTH,
+        action: "LOGIN_FAILED",
+        status: ActivityStatus.FAILED,
+        entityType: "USER",
+        entityId: user?.id || null,
+        entityRef: rawIdentifier,
+        summary: `Failed Service Seller login attempt (${rawIdentifier})`,
+      })
       return NextResponse.json({ error: msg }, { status: 401 })
     }
 
     let url = getSafeRedirectUrl(nextAuthUrl || callbackUrl, "/service-seller", origin)
+    let sellerIdForLog: string | null = null
     try {
       if (user?.role === UserRole.SELLER_SERVICE) {
         const s = await prisma.seller.findUnique({
           where: { userId: user.id },
-          select: { onboardingCompleted: true },
+          select: { id: true, onboardingCompleted: true },
         })
+        sellerIdForLog = s?.id || null
         if (s && !s.onboardingCompleted) {
           url = "/service-seller/onboarding"
         }
       }
     } catch {
       /* ignore */
+    }
+
+    if (user?.id && hasOtpLoginToken) {
+      scheduleActivityLog({
+        request,
+        actorGroup: ActivityActorGroup.PARTNER,
+        actorRole: UserRole.SELLER_SERVICE,
+        actorUserId: user.id,
+        actorName: user.name,
+        actorEmail: user.email,
+        actorPhone: user.phone,
+        partnerSector: "SERVICE",
+        partnerId: sellerIdForLog,
+        channel: ActivityChannel.WEB,
+        category: ActivityCategory.AUTH,
+        action: "PARTNER_LOGIN",
+        status: ActivityStatus.SUCCESS,
+        entityType: "USER",
+        entityId: user.id,
+        entityRef: user.email || user.phone || rawIdentifier,
+        summary: `Service Seller ${user.name || user.email || rawIdentifier} signed in via OTP`,
+      })
     }
 
     const headers = new Headers()

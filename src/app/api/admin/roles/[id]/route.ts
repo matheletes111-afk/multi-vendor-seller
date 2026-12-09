@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import { isSuperAdmin } from "@/lib/rbac"
 import { BACKOFFICE_MODULES } from "@/lib/permissions"
 
@@ -65,6 +67,24 @@ export async function PUT(
       },
     })
 
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.ADMIN,
+      actorRole: UserRole.ADMIN,
+      actorUserId: session.user.id,
+      actorName: session.user.name,
+      actorEmail: session.user.email,
+      channel: ActivityChannel.ADMIN_PANEL,
+      category: ActivityCategory.ADMIN_GOVERNANCE,
+      action: "BACKOFFICE_ROLE_UPDATED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "BACKOFFICE_ROLE",
+      entityId: updatedRole.id,
+      entityRef: updatedRole.name,
+      summary: `Super Admin updated backoffice role "${updatedRole.name}"`,
+      details: { permissionsCount: cleanPermissions.length, isActive: updatedRole.isActive },
+    })
+
     return NextResponse.json({
       success: true,
       role: updatedRole,
@@ -118,6 +138,22 @@ export async function DELETE(
 
     await prisma.backofficeRole.delete({
       where: { id },
+    })
+
+    scheduleActivityLog({
+      actorGroup: ActivityActorGroup.ADMIN,
+      actorRole: UserRole.ADMIN,
+      actorUserId: session.user.id,
+      actorName: session.user.name,
+      actorEmail: session.user.email,
+      channel: ActivityChannel.ADMIN_PANEL,
+      category: ActivityCategory.ADMIN_GOVERNANCE,
+      action: "BACKOFFICE_ROLE_DELETED",
+      status: ActivityStatus.INFO,
+      entityType: "BACKOFFICE_ROLE",
+      entityId: id,
+      entityRef: role.name,
+      summary: `Super Admin deleted backoffice role "${role.name}"`,
     })
 
     return NextResponse.json({

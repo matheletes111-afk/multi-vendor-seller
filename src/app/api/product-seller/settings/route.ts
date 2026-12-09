@@ -19,7 +19,8 @@ import {
   preflightSellerBankUpdate,
 } from "@/lib/payment-lock"
 import { finalizePartnerPaymentUnlock } from "@/lib/payment-request-service"
-import { PaymentPartnerType } from "@prisma/client"
+import { PaymentPartnerType, ActivityActorGroup, ActivityCategory, ActivityChannel, UserRole } from "@prisma/client"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import {
   parseOptionalCoordNumber,
   resolveSellerBusinessCoords,
@@ -678,6 +679,32 @@ export async function PUT(request: NextRequest) {
       })
     }
 
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.PARTNER,
+      actorRole: UserRole.SELLER_PRODUCT,
+      actorUserId: session.user.id,
+      actorName: userData.name || session.user.name,
+      actorEmail: userData.email || session.user.email,
+      actorPhone: userData.phone || seller.user?.phone,
+      partnerSector: "PRODUCT",
+      partnerId: seller.id,
+      partnerDisplayName:
+        (fd.get("storeName") as string | null)?.trim() ||
+        seller.store?.name ||
+        seller.businessInfo?.businessName ||
+        userData.name ||
+        session.user.name,
+      category: ActivityCategory.ACCOUNT,
+      action: userData.password ? "PASSWORD_CHANGED" : "SETTINGS_UPDATED",
+      channel: ActivityChannel.WEB,
+      entityType: "Seller",
+      entityId: seller.id,
+      summary: userData.password
+        ? "Product seller changed account password (multipart settings)"
+        : "Product seller updated profile or store settings",
+    })
+
     return NextResponse.json({ success: true })
   }
 
@@ -939,6 +966,32 @@ export async function PUT(request: NextRequest) {
       })
     }
   }
+
+  const passwordChanged = typeof body?.user?.password === "string" && body.user.password.trim().length > 0
+  scheduleActivityLog({
+    request,
+    actorGroup: ActivityActorGroup.PARTNER,
+    actorRole: UserRole.SELLER_PRODUCT,
+    actorUserId: session.user.id,
+    actorName: (typeof body?.user?.name === "string" ? body.user.name.trim() : null) || session.user.name,
+    actorEmail: (typeof body?.user?.email === "string" ? body.user.email.trim().toLowerCase() : null) || session.user.email,
+    actorPhone: seller.user?.phone,
+    partnerSector: "PRODUCT",
+    partnerId: seller.id,
+    partnerDisplayName:
+      (typeof body?.store?.name === "string" ? body.store.name.trim() : null) ||
+      seller.store?.name ||
+      seller.businessInfo?.businessName ||
+      session.user.name,
+    category: ActivityCategory.ACCOUNT,
+    action: passwordChanged ? "PASSWORD_CHANGED" : "SETTINGS_UPDATED",
+    channel: ActivityChannel.WEB,
+    entityType: "Seller",
+    entityId: seller.id,
+    summary: passwordChanged
+      ? "Product seller changed account password"
+      : "Product seller updated store/account settings",
+  })
 
   return NextResponse.json({ success: true })
 }

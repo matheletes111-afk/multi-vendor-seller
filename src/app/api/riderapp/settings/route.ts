@@ -2,7 +2,8 @@ import path from "path"
 import { NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
-import { PaymentPartnerType, UserRole } from "@prisma/client"
+import { PaymentPartnerType, UserRole, ActivityActorGroup, ActivityCategory, ActivityChannel } from "@prisma/client"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import bcrypt from "bcryptjs"
 import { uploadPublicFile } from "@/lib/upload-public-file"
 import { validateAndCheckUniqueSettingsPhone } from "@/lib/phone-otp-lookup"
@@ -564,6 +565,27 @@ export async function POST(request: Request) {
     if (shouldApplyPaymentUpdate && activePaymentUnlockId) {
       await finalizePartnerPaymentUnlock(activePaymentUnlockId, parsedPayment)
     }
+
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.RIDER,
+      actorRole: UserRole.RIDER,
+      actorUserId: userId,
+      actorName: userUpdates.name || user.name,
+      actorEmail: userUpdates.email !== undefined ? userUpdates.email : user.email,
+      actorPhone: userUpdates.phone || user.phone,
+      partnerSector: "RIDER",
+      partnerId: updatedRider.id,
+      partnerDisplayName: userUpdates.name || user.name,
+      category: ActivityCategory.ACCOUNT,
+      action: userUpdates.password ? "PASSWORD_CHANGED" : "SETTINGS_UPDATED",
+      channel: ActivityChannel.WEB,
+      entityType: "Rider",
+      entityId: updatedRider.id,
+      summary: userUpdates.password
+        ? "Rider changed account password via web settings"
+        : "Rider updated profile, vehicle, documents or zone settings",
+    })
 
     return NextResponse.json({
       success: true,

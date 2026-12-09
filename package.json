@@ -13,6 +13,7 @@
     "db:migrate": "prisma migrate dev",
     "db:generate": "prisma generate",
     "db:seed": "tsx prisma/seed.ts",
+    "db:backfill-activity-logs": "tsx scripts/backfill-activity-logs.ts",
     "db:link-apple-plans": "tsx scripts/link-apple-iap-plans.ts",
     "cron:onboarding-reminders": "tsx scripts/send-onboarding-reminders.ts",
     "cron:daily-drip": "tsx scripts/send-daily-drip.ts",

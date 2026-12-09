@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
-import { UserRole, PaymentPartnerType } from "@prisma/client"
+import { UserRole, PaymentPartnerType, ActivityActorGroup, ActivityCategory, ActivityChannel } from "@prisma/client"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import path from "path"
 import bcrypt from "bcryptjs"
 import { uploadPublicFile } from "@/lib/upload-public-file"
@@ -563,6 +564,29 @@ export async function PUT(request: NextRequest) {
   if (!hasUser && !hasBusiness && !hasKyc && !hasBank && !hasProperty) {
     return NextResponse.json({ error: "Invalid section or empty request" }, { status: 400 })
   }
+
+  const passwordRaw = fd ? fd.get("password") : (body?.user?.password ?? getVal("password"))
+  const passwordChanged = typeof passwordRaw === "string" && passwordRaw.trim().length > 0
+  scheduleActivityLog({
+    request,
+    actorGroup: ActivityActorGroup.PARTNER,
+    actorRole: UserRole.SELLER_RESTAURANT,
+    actorUserId: session.user.id,
+    actorName: session.user.name || seller.user?.name,
+    actorEmail: session.user.email || seller.user?.email,
+    actorPhone: seller.user?.phone,
+    partnerSector: "RESTAURANT",
+    partnerId: seller.id,
+    partnerDisplayName: seller.businessInfo?.businessName || seller.user?.name || session.user.name,
+    category: ActivityCategory.ACCOUNT,
+    action: passwordChanged ? "PASSWORD_CHANGED" : "SETTINGS_UPDATED",
+    channel: ActivityChannel.WEB,
+    entityType: "RestaurantSeller",
+    entityId: seller.id,
+    summary: passwordChanged
+      ? "Restaurant seller changed account password"
+      : `Restaurant seller updated settings (${[hasUser && "user", hasBusiness && "business", hasKyc && "kyc", hasBank && "bank", hasProperty && "property"].filter(Boolean).join(", ")})`,
+  })
 
   return NextResponse.json({ success: true })
 }

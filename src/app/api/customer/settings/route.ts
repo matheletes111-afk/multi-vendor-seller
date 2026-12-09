@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import { isCustomer } from "@/lib/rbac"
 import path from "path"
 import bcrypt from "bcryptjs"
@@ -258,6 +260,24 @@ export async function PUT(request: NextRequest) {
     where: { id: session.user.id },
     data: userData,
     select: { id: true, name: true, email: true, image: true, phone: true, phoneCountryCode: true },
+  })
+  scheduleActivityLog({
+    request,
+    actorGroup: ActivityActorGroup.CUSTOMER,
+    actorRole: UserRole.CUSTOMER,
+    actorUserId: session.user.id,
+    actorName: updatedUser.name,
+    actorEmail: updatedUser.email,
+    actorPhone: updatedUser.phone,
+    channel: ActivityChannel.WEB,
+    category: ActivityCategory.ACCOUNT,
+    action: userData.password ? "PASSWORD_CHANGED" : "PROFILE_UPDATED",
+    status: ActivityStatus.SUCCESS,
+    entityType: "USER",
+    entityId: session.user.id,
+    entityRef: updatedUser.email || updatedUser.phone || updatedUser.name,
+    summary: `Customer ${updatedUser.name || updatedUser.email || session.user.id} updated profile settings via Web`,
+    details: { updatedFields: Object.keys(userData).filter((k) => k !== "password"), passwordChanged: Boolean(userData.password) },
   })
   return NextResponse.json({ success: true, user: updatedUser })
 }

@@ -3,7 +3,8 @@ import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { isSuperAdmin } from "@/lib/rbac"
 import bcrypt from "bcryptjs"
-import { UserRole } from "@prisma/client"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import { generateSecurePassword } from "@/lib/password-utils"
 import { sendBackofficeStaffCredentialsEmail } from "@/lib/email"
 import { findDuplicateUserByPhone } from "@/lib/phone-otp-lookup"
@@ -194,6 +195,24 @@ export async function POST(request: NextRequest) {
       console.error("Failed to send staff credentials email:", e)
       emailError = e.message || "Failed to dispatch email."
     }
+
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.ADMIN,
+      actorRole: UserRole.ADMIN,
+      actorUserId: session.user.id,
+      actorName: session.user.name,
+      actorEmail: session.user.email,
+      channel: ActivityChannel.ADMIN_PANEL,
+      category: ActivityCategory.ADMIN_GOVERNANCE,
+      action: "BACKOFFICE_USER_CREATED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "USER",
+      entityId: newUser.id,
+      entityRef: newUser.email || newUser.name,
+      summary: `Super Admin created backoffice user ${cleanName} (${cleanEmail}) with role "${role.name}"`,
+      details: { roleId, roleName: role.name },
+    })
 
     return NextResponse.json({
       success: true,

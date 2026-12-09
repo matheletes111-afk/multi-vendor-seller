@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
-import { UserRole } from "@prisma/client"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import { generateMobileTokens } from "@/lib/mobile-jwt"
 import { verifySocialToken } from "@/lib/social-auth"
 import { recordRegistrationLog } from "@/lib/registration-log"
@@ -296,6 +297,25 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
       phone: user.phone,
       role: user.role,
       passwordHash,
+    })
+
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.CUSTOMER,
+      actorRole: UserRole.CUSTOMER,
+      actorUserId: user.id,
+      actorName: user.name,
+      actorEmail: user.email,
+      actorPhone: user.phone,
+      channel: ActivityChannel.MOBILE_APP,
+      category: ActivityCategory.AUTH,
+      action: "USER_SOCIAL_LOGIN",
+      status: ActivityStatus.SUCCESS,
+      entityType: "USER",
+      entityId: user.id,
+      entityRef: user.email || user.phone || user.id,
+      summary: `Customer ${user.name || user.email || user.id} signed in via Mobile Social (${provider})`,
+      details: { provider },
     })
 
     return NextResponse.json<SuccessResponse>(

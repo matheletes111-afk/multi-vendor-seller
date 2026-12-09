@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
 import { verifyMobileAccessToken } from "@/lib/mobile-jwt"
 import { getRequestPublicOrigin, toPublicMediaUrl, toPublicMediaUrlList } from "@/lib/media-url"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 
 export const dynamic = "force-dynamic"
 
@@ -144,6 +146,25 @@ export async function POST(
       }
     })
 
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.CUSTOMER,
+      actorRole: UserRole.CUSTOMER,
+      actorUserId: userId,
+      partnerSector: "RESTAURANT",
+      partnerId: food.restaurantSellerId,
+      channel: ActivityChannel.MOBILE_APP,
+      category: ActivityCategory.REVIEW,
+      action: "FOOD_REVIEW_SUBMITTED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "FOOD_REVIEW",
+      entityId: review.id,
+      entityRef: food.name,
+      summary: `Customer left ${review.rating}★ mobile review on "${food.name}"${comment ? `: "${String(comment).slice(0, 100)}"` : ""}`,
+      rating: review.rating,
+      details: { foodItemId, foodName: food.name, comment: comment || null },
+    })
+
     return NextResponse.json(
       {
         success: true,
@@ -205,6 +226,23 @@ export async function PUT(
         comment: comment !== undefined ? comment : existingReview.comment,
         images: imageUrls !== undefined ? finalImages : existingReview.images as any
       }
+    })
+
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.CUSTOMER,
+      actorRole: UserRole.CUSTOMER,
+      actorUserId: userId,
+      partnerSector: "RESTAURANT",
+      channel: ActivityChannel.MOBILE_APP,
+      category: ActivityCategory.REVIEW,
+      action: "FOOD_REVIEW_UPDATED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "FOOD_REVIEW",
+      entityId: updated.id,
+      summary: `Customer updated mobile food review to ${updated.rating}★`,
+      rating: updated.rating,
+      details: { foodItemId, comment: updated.comment || null },
     })
 
     return NextResponse.json({

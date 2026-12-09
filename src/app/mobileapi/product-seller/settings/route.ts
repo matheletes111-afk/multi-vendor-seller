@@ -18,7 +18,8 @@ import {
   preflightSellerBankUpdate,
 } from "@/lib/payment-lock"
 import { finalizePartnerPaymentUnlock } from "@/lib/payment-request-service"
-import { PaymentPartnerType } from "@prisma/client"
+import { PaymentPartnerType, ActivityActorGroup, ActivityCategory, ActivityChannel } from "@prisma/client"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import {
   parseOptionalCoordNumber,
   resolveSellerBusinessCoords,
@@ -129,7 +130,7 @@ export async function PUT(request: NextRequest) {
       businessInfo: true,
       kyc: true,
       bankDetails: true,
-      user: { select: { email: true, phone: true, phoneCountryCode: true } },
+      user: { select: { name: true, email: true, phone: true, phoneCountryCode: true } },
     },
   })
 
@@ -664,6 +665,32 @@ export async function PUT(request: NextRequest) {
         })
       }
 
+      const multipartPasswordChanged = Boolean((fd.get("password") as string | null)?.trim())
+      scheduleActivityLog({
+        request,
+        actorGroup: ActivityActorGroup.PARTNER,
+        actorRole: UserRole.SELLER_PRODUCT,
+        actorUserId: userId,
+        actorName: (fd.get("name") as string | null)?.trim() || seller.user?.name,
+        actorEmail: seller.user?.email,
+        actorPhone: seller.user?.phone,
+        partnerSector: "PRODUCT",
+        partnerId: seller.id,
+        partnerDisplayName:
+          (fd.get("storeName") as string | null)?.trim() ||
+          seller.store?.name ||
+          seller.businessInfo?.businessName ||
+          seller.user?.name,
+        category: ActivityCategory.ACCOUNT,
+        action: multipartPasswordChanged ? "PASSWORD_CHANGED" : "SETTINGS_UPDATED",
+        channel: ActivityChannel.MOBILE_APP,
+        entityType: "Seller",
+        entityId: seller.id,
+        summary: multipartPasswordChanged
+          ? "Product seller changed password via mobile settings"
+          : "Product seller updated profile or store settings via mobile",
+      })
+
       return NextResponse.json({ success: true, message: "Settings updated successfully" })
     }
 
@@ -922,6 +949,32 @@ export async function PUT(request: NextRequest) {
         await finalizePartnerPaymentUnlock(jsonPaymentUnlockId, jsonBankSnapshot)
       }
     }
+
+    const jsonPasswordChanged = typeof user?.password === "string" && user.password.trim().length > 0
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.PARTNER,
+      actorRole: UserRole.SELLER_PRODUCT,
+      actorUserId: userId,
+      actorName: (typeof user?.name === "string" ? user.name.trim() : null) || seller.user?.name,
+      actorEmail: (typeof user?.email === "string" ? user.email.trim().toLowerCase() : null) || seller.user?.email,
+      actorPhone: seller.user?.phone,
+      partnerSector: "PRODUCT",
+      partnerId: seller.id,
+      partnerDisplayName:
+        (typeof store?.name === "string" ? store.name.trim() : null) ||
+        seller.store?.name ||
+        seller.businessInfo?.businessName ||
+        seller.user?.name,
+      category: ActivityCategory.ACCOUNT,
+      action: jsonPasswordChanged ? "PASSWORD_CHANGED" : "SETTINGS_UPDATED",
+      channel: ActivityChannel.MOBILE_APP,
+      entityType: "Seller",
+      entityId: seller.id,
+      summary: jsonPasswordChanged
+        ? "Product seller changed password via mobile settings"
+        : "Product seller updated store/account settings via mobile",
+    })
 
     return NextResponse.json({ success: true, message: "Settings updated successfully" })
 

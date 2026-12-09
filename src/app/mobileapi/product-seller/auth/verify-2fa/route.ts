@@ -15,7 +15,7 @@ export async function POST(request: Request) {
       )
     }
 
-    const verification = await verifyLogin2faOtp({ preAuthToken, otp })
+    const verification = await verifyLogin2faOtp({ preAuthToken, otp, request })
     if (!verification.success || !verification.user) {
       return NextResponse.json(
         {

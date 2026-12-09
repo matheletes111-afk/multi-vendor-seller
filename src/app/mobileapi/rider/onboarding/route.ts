@@ -13,7 +13,8 @@ import {
   isRiderAccepted,
 } from "@/lib/payment-lock"
 import { finalizePartnerPaymentUnlock } from "@/lib/payment-request-service"
-import { PaymentPartnerType } from "@prisma/client"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, PaymentPartnerType, UserRole } from "@prisma/client"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 
 function getSafeFileExt(file: File, fallbackExt: string): string {
   const ext = path.extname(file.name || "").toLowerCase()
@@ -438,6 +439,28 @@ export async function POST(request: NextRequest) {
       email: user.email,
       role: user.role,
       passwordHash: finalPasswordHash,
+    })
+
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.RIDER,
+      actorRole: UserRole.RIDER,
+      actorUserId: userId,
+      actorName: name?.trim() || user.name,
+      actorEmail: user.email,
+      actorPhone: userUpdates.phone || user.phone,
+      partnerSector: "RIDER",
+      partnerId: updatedRider.id,
+      partnerDisplayName: name?.trim() || user.name || updatedRider.vehicleNumber || "Rider",
+      channel: ActivityChannel.MOBILE_APP,
+      category: ActivityCategory.ONBOARDING,
+      action: "RIDER_ONBOARDING_COMPLETED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "RIDER",
+      entityId: updatedRider.id,
+      entityRef: name?.trim() || user.name || updatedRider.vehicleNumber,
+      summary: `Rider ${name?.trim() || user.name || updatedRider.id} completed onboarding via Mobile App`,
+      details: { vehicleTypes, zonesCount: selectedZones.length },
     })
 
     return NextResponse.json({

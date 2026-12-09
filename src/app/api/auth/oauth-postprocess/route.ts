@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import type { NextRequest } from "next/server"
-import { SellerType, UserRole } from "@prisma/client"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, SellerType, UserRole } from "@prisma/client"
+import { resolveActorGroupFromRole, resolvePartnerSectorFromRole, scheduleActivityLog } from "@/lib/activity-logger"
 import { prisma } from "@/lib/prisma"
 import { auth } from "@/lib/auth"
 import { encode, getToken } from "next-auth/jwt"
@@ -193,6 +194,26 @@ export async function GET(request: NextRequest) {
       })
     }
   }
+
+  scheduleActivityLog({
+    request,
+    actorGroup: resolveActorGroupFromRole(intendedRole),
+    actorRole: intendedRole,
+    actorUserId: userId,
+    actorName: existingUser.name,
+    actorEmail: existingUser.email,
+    actorPhone: existingUser.phone,
+    partnerSector: resolvePartnerSectorFromRole(intendedRole),
+    channel: ActivityChannel.WEB,
+    category: ActivityCategory.AUTH,
+    action: intendedRole === UserRole.CUSTOMER ? "USER_OAUTH_LOGIN" : "PARTNER_OAUTH_LOGIN",
+    status: ActivityStatus.SUCCESS,
+    entityType: "USER",
+    entityId: userId,
+    entityRef: existingUser.email || existingUser.phone || userId,
+    summary: `${existingUser.name || existingUser.email || intendedRole} authenticated via Web OAuth`,
+    details: { role: intendedRole },
+  })
 
   // Update NextAuth JWT cookie immediately so edge middleware sees the new role.
   // This avoids querying Prisma inside `callbacks.jwt` (which runs in Edge).

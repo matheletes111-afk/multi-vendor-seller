@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { isAdmin } from "@/lib/rbac"
-import { UserRole } from "@prisma/client"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import bcrypt from "bcryptjs"
 import crypto from "crypto"
 import { validateRegistrationPhoneAndCountryCode, getEquivalentPhoneVariants } from "@/lib/phone-validation"
@@ -369,6 +370,26 @@ export async function POST(request: NextRequest) {
       name: name.trim(),
       temporaryPassword,
       loginUrl,
+    })
+
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.ADMIN,
+      actorRole: UserRole.ADMIN,
+      actorUserId: session.user.id,
+      actorName: session.user.name,
+      actorEmail: session.user.email,
+      partnerSector: "RIDER",
+      partnerId: user.rider?.id || null,
+      partnerDisplayName: user.name || cleanEmail,
+      channel: ActivityChannel.ADMIN_PANEL,
+      category: ActivityCategory.ONBOARDING,
+      action: "RIDER_CREATED_BY_ADMIN",
+      status: ActivityStatus.SUCCESS,
+      entityType: "RIDER",
+      entityId: user.rider?.id || user.id,
+      entityRef: user.name || cleanEmail,
+      summary: `Admin created rider account for ${name.trim()} (${cleanEmail})`,
     })
 
     return NextResponse.json({
