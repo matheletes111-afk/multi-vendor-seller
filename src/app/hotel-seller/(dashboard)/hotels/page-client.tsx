@@ -23,20 +23,13 @@ import {
   TableHeader,
   TableRow,
 } from "@/ui/table"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/ui/dialog"
 import { cn } from "@/lib/utils"
 import { PageLoader } from "@/components/ui/page-loader"
-import { Plus, Building2, Pencil, Trash2, Search, X, Star, MapPin, Filter } from "lucide-react"
+import { Plus, Building2, Pencil, Search, X, Star, MapPin, Filter } from "lucide-react"
 import { AdminPagination } from "@/components/admin/admin-pagination"
 import { buildAdminPageUrl } from "@/lib/admin-pagination"
+import Checkbox from "@/ui/checkbox-v2"
+import { TwoStepDeleteButton, DeleteResultAlert, type TwoStepDeleteResult } from "@/components/seller/two-step-delete-dialog"
 
 type Hotel = {
   id: string
@@ -47,7 +40,7 @@ type Hotel = {
   isActive: boolean
   images: string[]
   createdAt: string
-  _count: { rooms: number }
+  _count: { rooms: number; bookings?: number }
 }
 
 export function HotelsPageClient() {
@@ -65,9 +58,10 @@ export function HotelsPageClient() {
 
   const [hotels, setHotels] = useState<Hotel[]>([])
   const [loading, setLoading] = useState(true)
-  const [deletingId, setDeletingId] = useState<string | null>(null)
   const [totalCount, setTotalCount] = useState(0)
   const [totalPages, setTotalPages] = useState(1)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [deleteResult, setDeleteResult] = useState<TwoStepDeleteResult | null>(null)
 
   const [q, setQ] = useState(qStr)
   const [city, setCity] = useState(cityStr)
@@ -76,8 +70,8 @@ export function HotelsPageClient() {
   const [maxPrice, setMaxPrice] = useState(maxPriceStr)
   const [capacity, setCapacity] = useState(capacityStr)
 
-  const loadHotels = useCallback(() => {
-    setLoading(true)
+  const loadHotels = useCallback((silent = false) => {
+    if (!silent) setLoading(true)
     const params = new URLSearchParams()
     params.set("page", page.toString())
     params.set("perPage", perPage.toString())
@@ -103,6 +97,7 @@ export function HotelsPageClient() {
 
   useEffect(() => {
     loadHotels()
+    setSelectedIds(new Set())
   }, [loadHotels])
 
   const handleSearch = () => {
@@ -127,16 +122,30 @@ export function HotelsPageClient() {
     router.push("/hotel-seller/hotels")
   }
 
-  const handleDelete = async (id: string) => {
-    setDeletingId(id)
-    try {
-      const res = await fetch(`/api/hotel-seller/hotels/${id}`, { method: "DELETE" })
-      if (res.ok) {
-        loadHotels()
-        router.refresh()
-      }
-    } finally {
-      setDeletingId(null)
+  const toggleSelectAll = () => {
+    if (selectedIds.size === hotels.length && hotels.length > 0) {
+      setSelectedIds(new Set())
+    } else {
+      setSelectedIds(new Set(hotels.map((h) => h.id)))
+    }
+  }
+
+  const toggleSelectOne = (id: string) => {
+    const next = new Set(selectedIds)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    setSelectedIds(next)
+  }
+
+  const handleCompletedDelete = async (res: TwoStepDeleteResult) => {
+    setDeleteResult(res)
+    setSelectedIds(new Set())
+    const wasLastOnPage = res.deletedCount >= hotels.length
+    if (wasLastOnPage && page > 1) {
+      router.replace(`/hotel-seller/hotels?page=${page - 1}`)
+    } else {
+      loadHotels(true)
+      router.refresh()
     }
   }
 
@@ -248,24 +257,66 @@ export function HotelsPageClient() {
         </CardContent>
       </Card>
 
+      <DeleteResultAlert result={deleteResult} onDismiss={() => setDeleteResult(null)} />
+
+      {selectedIds.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 bg-primary/5 border border-primary/20 rounded-2xl">
+          <div className="flex items-center gap-3">
+            <Badge className="rounded-full px-3 bg-primary text-primary-foreground">
+              {selectedIds.size} Selected
+            </Badge>
+            <p className="text-sm font-medium text-muted-foreground">
+              hotels ready (hotels with customer bookings will be skipped automatically)
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="rounded-xl"
+              onClick={() => setSelectedIds(new Set())}
+            >
+              Deselect All
+            </Button>
+            <TwoStepDeleteButton
+              endpoint="/api/hotel-seller/hotels"
+              ids={Array.from(selectedIds)}
+              entityLabel="Hotel"
+              entityLabelPlural="Hotels"
+              extraNote="All rooms belonging to deleted hotels will also be soft-deleted."
+              triggerText={`Delete Selected (${selectedIds.size})`}
+              triggerClassName="rounded-xl shadow-lg shadow-destructive/10"
+              onSuccess={handleCompletedDelete}
+            />
+          </div>
+        </div>
+      )}
+
       <Card className="rounded-3xl shadow-2xl border-none overflow-hidden">
         <CardContent className="p-0">
           <Table>
             <TableHeader className="bg-muted/40">
               <TableRow className="hover:bg-transparent border-b-muted/20">
+                <TableHead className="w-[46px] pl-6 py-5">
+                  <Checkbox
+                    checked={hotels.length > 0 && selectedIds.size === hotels.length}
+                    onChange={toggleSelectAll}
+                  />
+                </TableHead>
                 <TableHead className="py-5">Preview</TableHead>
                 <TableHead>Name</TableHead>
                 <TableHead>Location</TableHead>
                 <TableHead>Rating</TableHead>
                 <TableHead>Rooms</TableHead>
                 <TableHead>Status</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
+                <TableHead className="text-right pr-6">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {hotels.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={7} className="h-80 text-center">
+                  <TableCell colSpan={8} className="h-80 text-center">
                     <div className="flex flex-col items-center justify-center text-muted-foreground animate-in fade-in duration-500">
                       <Building2 className="h-16 w-16 mb-4 opacity-10" />
                       <p className="font-semibold text-xl">No hotels found</p>
@@ -278,7 +329,13 @@ export function HotelsPageClient() {
                 </TableRow>
               ) : (
                 hotels.map((hotel) => (
-                  <TableRow key={hotel.id} className="hover:bg-muted/10 transition-all border-b-muted/10">
+                  <TableRow key={hotel.id} className={cn("hover:bg-muted/10 transition-all border-b-muted/10", selectedIds.has(hotel.id) && "bg-primary/5")}>
+                    <TableCell className="pl-6 py-4">
+                      <Checkbox
+                        checked={selectedIds.has(hotel.id)}
+                        onChange={() => toggleSelectOne(hotel.id)}
+                      />
+                    </TableCell>
                     <TableCell className="py-4">
                       {hotel.images?.[0] ? (
                         <div className="relative w-24 h-14 rounded-xl overflow-hidden border border-muted/20 shadow-sm">
@@ -311,17 +368,21 @@ export function HotelsPageClient() {
                         {hotel.isActive ? "Active" : "Inactive"}
                       </Badge>
                     </TableCell>
-                    <TableCell className="text-right">
+                    <TableCell className="text-right pr-6">
                       <div className="flex justify-end gap-2">
                         <Button asChild variant="outline" size="sm" className="rounded-xl border-muted hover:bg-muted/50">
                           <Link href={`/hotel-seller/hotels/${hotel.id}`}>
                             <Pencil className="h-4 w-4 mr-2" /> Edit
                           </Link>
                         </Button>
-                        <DeleteHotelDialog 
-                          name={hotel.name} 
-                          onConfirm={() => handleDelete(hotel.id)} 
-                          loading={deletingId === hotel.id} 
+                        <TwoStepDeleteButton
+                          endpoint={`/api/hotel-seller/hotels/${hotel.id}`}
+                          ids={[hotel.id]}
+                          entityLabel="Hotel"
+                          entityLabelPlural="Hotels"
+                          extraNote={`All ${hotel._count.rooms} room(s) inside this hotel will also be soft-deleted.`}
+                          triggerClassName="rounded-xl shadow-lg shadow-destructive/10"
+                          onSuccess={handleCompletedDelete}
                         />
                       </div>
                     </TableCell>
@@ -345,40 +406,5 @@ export function HotelsPageClient() {
         )}
       </Card>
     </div>
-  )
-}
-
-function DeleteHotelDialog({ name, onConfirm, loading }: { name: string; onConfirm: () => void; loading: boolean }) {
-  const [open, setOpen] = useState(false)
-
-  const handleConfirm = async () => {
-    await onConfirm()
-    setOpen(false)
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button variant="destructive" size="sm" className="rounded-xl shadow-lg shadow-destructive/10">
-          <Trash2 className="h-4 w-4 mr-2" /> Delete
-        </Button>
-      </DialogTrigger>
-      <DialogContent className="rounded-3xl border-none">
-        <DialogHeader>
-          <DialogTitle className="text-2xl font-bold">Delete Hotel</DialogTitle>
-          <DialogDescription className="text-muted-foreground pt-2">
-            Are you sure you want to delete <span className="font-bold text-foreground underline decoration-destructive/30 underline-offset-4">&quot;{name}&quot;</span>? 
-            <br /><br />
-            This action will soft-delete the property and all its rooms. It can be restored by Admin if needed.
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter className="pt-6 gap-2">
-          <Button variant="outline" className="rounded-xl" onClick={() => setOpen(false)} disabled={loading}>Cancel</Button>
-          <Button variant="destructive" className="rounded-xl font-bold" onClick={handleConfirm} disabled={loading}>
-            {loading ? "Deleting..." : "Confirm Delete"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   )
 }

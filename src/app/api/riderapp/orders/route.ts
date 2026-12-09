@@ -6,6 +6,11 @@ import {
   buildEnrichedAssignmentPayload,
   resolveManyAssignmentLocations,
 } from "@/lib/order-location"
+import {
+  buildRiderAssignmentDateWhere,
+  getRiderDeliveryStats,
+  parseRiderDateRange,
+} from "@/lib/rider-delivery-stats"
 
 export async function GET(req: NextRequest) {
   try {
@@ -65,37 +70,16 @@ export async function GET(req: NextRequest) {
       statusConstraint = { in: cancelledStatuses }
     }
 
-    // 2. Build Date Filter
-    const now = new Date()
-    let dateFilter: { gte?: Date; lte?: Date } | undefined = undefined
-
-    if (period === "today") {
-      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0)
-      dateFilter = { gte: start }
-    } else if (period === "yesterday") {
-      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0, 0)
-      const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 23, 59, 59, 999)
-      dateFilter = { gte: start, lte: end }
-    } else if (period === "week") {
-      const start = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000)
-      dateFilter = { gte: start }
-    } else if (period === "month") {
-      const start = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000)
-      dateFilter = { gte: start }
-    } else if (startDate || endDate) {
-      dateFilter = {}
-      if (startDate) {
-        const s = new Date(startDate)
-        if (!isNaN(s.getTime())) dateFilter.gte = s
-      }
-      if (endDate) {
-        const e = new Date(endDate)
-        if (!isNaN(e.getTime())) {
-          e.setHours(23, 59, 59, 999)
-          dateFilter.lte = e
-        }
-      }
+    // 2. Build Date Filter (supports daily/weekly/monthly presets and custom startDate/endDate)
+    const parsedRange = parseRiderDateRange({
+      period,
+      startDate,
+      endDate,
+    })
+    if (!parsedRange.ok) {
+      return NextResponse.json({ error: parsedRange.error }, { status: 400 })
     }
+    const dateFilter = parsedRange.prismaFilter
 
     // 3. Build Nested Order Constraints
     const orderConstraints: Prisma.OrderWhereInput = {}
@@ -116,28 +100,43 @@ export async function GET(req: NextRequest) {
       orderConstraints.shippingCity = { equals: city, mode: "insensitive" }
     }
 
-    // 4. Assemble Base WHERE Query
-    const where: Prisma.RiderDeliveryAssignmentWhereInput = {
-      riderId: rider.id,
-      ...(statusConstraint ? { status: statusConstraint } : {}),
-      ...(dateFilter && (dateFilter.gte || dateFilter.lte) ? { offeredAt: dateFilter } : {}),
-      ...(Object.keys(orderConstraints).length > 0 ? { order: orderConstraints } : {}),
+    // 4. Assemble Base WHERE Query (keep dateConstraint & search separate via AND)
+    const andClauses: Prisma.RiderDeliveryAssignmentWhereInput[] = []
+
+    const dateScope =
+      tab === "completed" || specificStatus === "DELIVERED"
+        ? "completed"
+        : tab === "all" && (!specificStatus || specificStatus === "ALL")
+          ? "all"
+          : "offered_only"
+    const dateWhere = buildRiderAssignmentDateWhere(dateFilter, dateScope)
+    if (dateWhere) {
+      andClauses.push(dateWhere as Prisma.RiderDeliveryAssignmentWhereInput)
     }
 
     // 5. Build Search Constraint
     if (search) {
-      where.OR = [
-        { order: { orderNumber: { contains: search, mode: "insensitive" } } },
-        { order: { shippingFullName: { contains: search, mode: "insensitive" } } },
-        { order: { shippingPhone: { contains: search, mode: "insensitive" } } },
-        { order: { shippingCity: { contains: search, mode: "insensitive" } } },
-        { order: { shippingAddressLine1: { contains: search, mode: "insensitive" } } },
-        { order: { customer: { name: { contains: search, mode: "insensitive" } } } },
-        { order: { customer: { phone: { contains: search, mode: "insensitive" } } } },
-        { seller: { store: { name: { contains: search, mode: "insensitive" } } } },
-        { seller: { businessInfo: { businessName: { contains: search, mode: "insensitive" } } } },
-        { deliveryOtp: { contains: search, mode: "insensitive" } },
-      ]
+      andClauses.push({
+        OR: [
+          { order: { orderNumber: { contains: search, mode: "insensitive" } } },
+          { order: { shippingFullName: { contains: search, mode: "insensitive" } } },
+          { order: { shippingPhone: { contains: search, mode: "insensitive" } } },
+          { order: { shippingCity: { contains: search, mode: "insensitive" } } },
+          { order: { shippingAddressLine1: { contains: search, mode: "insensitive" } } },
+          { order: { customer: { name: { contains: search, mode: "insensitive" } } } },
+          { order: { customer: { phone: { contains: search, mode: "insensitive" } } } },
+          { seller: { store: { name: { contains: search, mode: "insensitive" } } } },
+          { seller: { businessInfo: { businessName: { contains: search, mode: "insensitive" } } } },
+          { deliveryOtp: { contains: search, mode: "insensitive" } },
+        ],
+      })
+    }
+
+    const where: Prisma.RiderDeliveryAssignmentWhereInput = {
+      riderId: rider.id,
+      ...(statusConstraint ? { status: statusConstraint } : {}),
+      ...(Object.keys(orderConstraints).length > 0 ? { order: orderConstraints } : {}),
+      ...(andClauses.length > 0 ? { AND: andClauses } : {}),
     }
 
     // 6. Sorting
@@ -150,8 +149,8 @@ export async function GET(req: NextRequest) {
       orderBy = { distanceKm: "asc" }
     }
 
-    // 7. Parallel fetch: tab counts for rider + filtered assignments
-    const [statusCounts, assignments] = await Promise.all([
+    // 7. Parallel fetch: tab counts for rider + filtered assignments + daily/weekly/monthly stats
+    const [statusCounts, assignments, deliveryStats] = await Promise.all([
       prisma.riderDeliveryAssignment.groupBy({
         by: ["status"],
         where: { riderId: rider.id },
@@ -200,6 +199,10 @@ export async function GET(req: NextRequest) {
           },
         },
         orderBy,
+      }),
+      getRiderDeliveryStats(rider.id, {
+        selectedRange: parsedRange,
+        includeBreakdown: true,
       }),
     ])
 
@@ -260,6 +263,12 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       success: true,
       tab,
+      filters: {
+        period: parsedRange.period,
+        startDate: parsedRange.startDate ? parsedRange.startDate.toISOString() : null,
+        endDate: parsedRange.endDate ? parsedRange.endDate.toISOString() : null,
+        isCustom: parsedRange.isCustom,
+      },
       counts: {
         all: allCount,
         active: activeCount,
@@ -267,6 +276,17 @@ export async function GET(req: NextRequest) {
         completed: completedCount,
         cancelled: cancelledCount,
       },
+      deliveryStats: {
+        daily: deliveryStats.daily,
+        weekly: deliveryStats.weekly,
+        thisWeek: deliveryStats.thisWeek,
+        monthly: deliveryStats.monthly,
+        last30Days: deliveryStats.last30Days,
+        allTime: deliveryStats.allTime,
+        custom: deliveryStats.custom,
+        selectedRange: deliveryStats.selectedRange,
+      },
+      dailyBreakdown: deliveryStats.dailyBreakdown,
       filteredCount: annotatedAssignments.length,
       totalEarnings,
       assignments: annotatedAssignments,

@@ -4,6 +4,7 @@ import { UserRole } from "@prisma/client"
 import { getMobileSellerAuth } from "../../../_helpers/seller-auth"
 import { processHybridServiceRequest } from "../../../_helpers/service-upload"
 import { sanitizeInput } from "@/lib/html-sanitization"
+import { handleSellerCatalogDelete, parseDeleteRequestPayload } from "@/lib/seller-bulk-delete"
 
 export const dynamic = 'force-dynamic'
 
@@ -139,7 +140,7 @@ export async function PUT(
 
 /**
  * DELETE /mobileapi/service-seller/service/[id]
- * Soft-delete a single service.
+ * Soft-delete a single service (protects customer-booked services; supports 2-step confirm).
  */
 export async function DELETE(
   request: NextRequest,
@@ -158,22 +159,14 @@ export async function DELETE(
     const seller = await prisma.seller.findUnique({ where: { userId } })
     if (!seller) return NextResponse.json({ success: false, error: "Seller not found" }, { status: 404 })
 
-    const service = await prisma.service.findFirst({
-      where: { id, sellerId: seller.id, isDeleted: false },
+    const parsed = await parseDeleteRequestPayload(request, id)
+    return await handleSellerCatalogDelete({
+      entity: "SERVICE",
+      sellerId: seller.id,
+      isSuspended: seller.isSuspended,
+      ...parsed,
+      isSingle: true,
     })
-    if (!service) return NextResponse.json({ success: false, error: "Service not found" }, { status: 404 })
-
-    const deletedSlug = `${service.slug}-deleted-${Date.now()}`
-    await prisma.service.update({
-      where: { id },
-      data: {
-        isDeleted: true,
-        isActive: false,
-        slug: deletedSlug
-      }
-    })
-
-    return NextResponse.json({ success: true, message: "Service deleted successfully" })
   } catch (error) {
     console.error("Mobile delete service error:", error)
     return NextResponse.json({ success: false, error: "Internal server error" }, { status: 500 })

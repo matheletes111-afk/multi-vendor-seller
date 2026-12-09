@@ -15,6 +15,7 @@ import {
   isRiderAccepted,
 } from "@/lib/payment-lock"
 import { finalizePartnerPaymentUnlock } from "@/lib/payment-request-service"
+import { getRiderDeliveryStats } from "@/lib/rider-delivery-stats"
 
 function getSafeFileExt(file: File, fallbackExt: string): string {
   const ext = path.extname(file.name || "").toLowerCase()
@@ -82,44 +83,21 @@ export async function GET() {
     let completedDeliveriesCount = 0
     let totalEarnings = 0
     let activeDeliveriesCount = 0
+    let dailyDeliveriesCount = 0
+    let weeklyDeliveriesCount = 0
+    let monthlyDeliveriesCount = 0
+    let deliveryStats: Awaited<ReturnType<typeof getRiderDeliveryStats>> | null = null
 
     if (user.rider?.id) {
-      const completedAssignments = await prisma.riderDeliveryAssignment.findMany({
-        where: {
-          riderId: user.rider.id,
-          status: "DELIVERED",
-        },
-        include: {
-          order: {
-            select: {
-              shipping: true,
-              items: {
-                select: { id: true, sellerId: true, shippingAmount: true },
-              },
-            },
-          },
-        },
+      deliveryStats = await getRiderDeliveryStats(user.rider.id, {
+        includeBreakdown: true,
       })
-
-      completedDeliveriesCount = completedAssignments.length
-      totalEarnings = completedAssignments.reduce((sum, a) => {
-        const assignedItems = (a.order?.items || []).filter(
-          (item) => (a.orderItemId ? item.id === a.orderItemId : !a.sellerId || item.sellerId === a.sellerId)
-        )
-        const itemsShippingSum = assignedItems.reduce(
-          (s: number, i: any) => s + (Number(i.shippingAmount) || 0),
-          0
-        )
-        const fee = itemsShippingSum > 0 ? itemsShippingSum : Number(a.order?.shipping || 0)
-        return sum + fee
-      }, 0)
-
-      activeDeliveriesCount = await prisma.riderDeliveryAssignment.count({
-        where: {
-          riderId: user.rider.id,
-          status: { in: ["ACCEPTED", "AT_PICKUP", "PICKED_UP", "OUT_FOR_DELIVERY"] },
-        },
-      })
+      completedDeliveriesCount = deliveryStats.allTime.deliveredCount
+      totalEarnings = deliveryStats.allTime.earnings
+      activeDeliveriesCount = deliveryStats.allTime.inProgressCount
+      dailyDeliveriesCount = deliveryStats.daily.deliveredCount
+      weeklyDeliveriesCount = deliveryStats.weekly.deliveredCount
+      monthlyDeliveriesCount = deliveryStats.monthly.deliveredCount
     }
 
     const paymentLock = user.rider
@@ -139,7 +117,12 @@ export async function GET() {
         completedDeliveriesCount,
         totalEarnings,
         activeDeliveriesCount,
+        dailyDeliveriesCount,
+        weeklyDeliveriesCount,
+        monthlyDeliveriesCount,
+        deliveryStats,
       },
+      deliveryStats,
     })
   } catch (error) {
     console.error("Rider settings GET error:", error)

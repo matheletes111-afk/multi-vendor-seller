@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { isProductSeller } from "@/lib/rbac"
 import { sanitizeInput } from "@/lib/html-sanitization"
+import { handleSellerCatalogDelete, parseDeleteRequestPayload } from "@/lib/seller-bulk-delete"
 
 export async function GET(
   _request: NextRequest,
@@ -220,7 +221,7 @@ export async function PUT(
 }
 
 export async function DELETE(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const session = await auth()
@@ -236,21 +237,17 @@ export async function DELETE(
     return NextResponse.json({ error: "Seller not found" }, { status: 404 })
   }
 
-  const product = await prisma.product.findFirst({
-    where: { id, sellerId: seller.id },
-  })
-  if (!product) {
-    return NextResponse.json({ error: "Product not found" }, { status: 404 })
+  try {
+    const parsed = await parseDeleteRequestPayload(request, id)
+    return await handleSellerCatalogDelete({
+      entity: "PRODUCT",
+      sellerId: seller.id,
+      isSuspended: seller.isSuspended,
+      ...parsed,
+      isSingle: true,
+    })
+  } catch (error) {
+    console.error("Delete product error:", error)
+    return NextResponse.json({ error: "Failed to delete product" }, { status: 500 })
   }
-
-  const deletedSlug = `${product.slug}-deleted-${Date.now()}`
-  await prisma.product.update({
-    where: { id },
-    data: {
-      isDeleted: true,
-      isActive: false,
-      slug: deletedSlug
-    }
-  })
-  return NextResponse.json({ success: true })
 }

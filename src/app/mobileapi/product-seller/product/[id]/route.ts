@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma"
 import { UserRole } from "@prisma/client"
 import { getMobileSellerAuth } from "../../../_helpers/seller-auth"
 import { processHybridProductRequest } from "../../../_helpers/product-upload"
+import { handleSellerCatalogDelete, parseDeleteRequestPayload } from "@/lib/seller-bulk-delete"
 
 export const dynamic = 'force-dynamic'
 
@@ -216,7 +217,7 @@ export async function PUT(
 
 /**
  * DELETE /mobileapi/product-seller/product/[id]
- * Soft-delete a single product.
+ * Soft-delete a single product (protects customer-ordered products; supports 2-step confirm).
  */
 export async function DELETE(
   request: NextRequest,
@@ -235,22 +236,14 @@ export async function DELETE(
     const seller = await prisma.seller.findUnique({ where: { userId } })
     if (!seller) return NextResponse.json({ success: false, error: "Seller not found" }, { status: 404 })
 
-    const product = await prisma.product.findFirst({
-      where: { id, sellerId: seller.id, isDeleted: false },
+    const parsed = await parseDeleteRequestPayload(request, id)
+    return await handleSellerCatalogDelete({
+      entity: "PRODUCT",
+      sellerId: seller.id,
+      isSuspended: seller.isSuspended,
+      ...parsed,
+      isSingle: true,
     })
-    if (!product) return NextResponse.json({ success: false, error: "Product not found" }, { status: 404 })
-
-    const deletedSlug = `${product.slug}-deleted-${Date.now()}`
-    await prisma.product.update({
-      where: { id },
-      data: {
-        isDeleted: true,
-        isActive: false,
-        slug: deletedSlug
-      }
-    })
-
-    return NextResponse.json({ success: true, message: "Product deleted successfully" })
   } catch (error) {
     console.error("Mobile delete product error:", error)
     return NextResponse.json({ success: false, error: "Internal server error" }, { status: 500 })

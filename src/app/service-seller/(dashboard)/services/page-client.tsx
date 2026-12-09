@@ -15,20 +15,13 @@ import {
   TableHeader,
   TableRow,
 } from "@/ui/table"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/ui/dialog"
-import { formatCurrency } from "@/lib/utils"
+import { cn, formatCurrency } from "@/lib/utils"
 import { PageLoader } from "@/components/ui/page-loader"
-import { Edit, Trash2, Briefcase, Megaphone, CheckCircle2 } from "lucide-react"
+import { Edit, Briefcase, Megaphone, CheckCircle2 } from "lucide-react"
 import { AdminPagination } from "@/components/admin/admin-pagination"
 import { getServiceDisplayImageUrls } from "@/lib/service-images"
+import Checkbox from "@/ui/checkbox-v2"
+import { TwoStepDeleteButton, DeleteResultAlert, type TwoStepDeleteResult } from "@/components/seller/two-step-delete-dialog"
 
 type Service = {
   id: string
@@ -56,9 +49,11 @@ export function ServicesPageClient() {
   const [loading, setLoading] = useState(true)
   const [totalCount, setTotalCount] = useState(0)
   const [totalPages, setTotalPages] = useState(1)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [deleteResult, setDeleteResult] = useState<TwoStepDeleteResult | null>(null)
 
-  const loadServices = useCallback(() => {
-    setLoading(true)
+  const loadServices = useCallback((silent = false) => {
+    if (!silent) setLoading(true)
     return fetch(`/api/service-seller/services?page=${page}&perPage=${perPage}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((json) => {
@@ -82,6 +77,7 @@ export function ServicesPageClient() {
 
   useEffect(() => {
     loadServices()
+    setSelectedIds(new Set())
   }, [loadServices])
 
   const paramsError = searchParams.get("error")
@@ -91,19 +87,30 @@ export function ServicesPageClient() {
     success: paramsSuccess ?? undefined,
   }
 
-  async function handleDelete(serviceId: string) {
-    const wasLastOnPage = services.length === 1
-    const res = await fetch(`/api/service-seller/services/${serviceId}`, { method: "DELETE" })
-    if (res.ok) {
-      if (wasLastOnPage && page > 1) {
-        router.replace(`/service-seller/services?page=${page - 1}&success=Service+deleted+permanently`)
-      } else {
-        await loadServices()
-        router.replace("/service-seller/services?success=Service+deleted+permanently")
-      }
+  const toggleSelectAll = () => {
+    if (selectedIds.size === services.length && services.length > 0) {
+      setSelectedIds(new Set())
     } else {
-      const data = await res.json().catch(() => ({}))
-      router.replace(`/service-seller/services?error=${encodeURIComponent(data.error || "Delete failed")}`)
+      setSelectedIds(new Set(services.map((s) => s.id)))
+    }
+  }
+
+  const toggleSelectOne = (id: string) => {
+    const next = new Set(selectedIds)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    setSelectedIds(next)
+  }
+
+  async function handleCompletedDelete(res: TwoStepDeleteResult) {
+    setDeleteResult(res)
+    setSelectedIds(new Set())
+    const wasLastOnPage = res.deletedCount >= services.length
+    if (wasLastOnPage && page > 1) {
+      router.replace(`/service-seller/services?page=${page - 1}`)
+    } else {
+      await loadServices(true)
+      router.refresh()
     }
   }
 
@@ -139,6 +146,42 @@ export function ServicesPageClient() {
         </Alert>
       )}
 
+      <DeleteResultAlert result={deleteResult} onDismiss={() => setDeleteResult(null)} />
+
+      {selectedIds.size > 0 && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 px-6 py-4 bg-primary/5 border border-primary/20 rounded-2xl">
+          <div className="flex items-center gap-3">
+            <Badge className="rounded-full px-3 bg-primary text-primary-foreground">
+              {selectedIds.size} Selected
+            </Badge>
+            <p className="text-sm font-medium text-muted-foreground">
+              services ready (services with customer bookings are automatically skipped)
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="rounded-xl"
+              onClick={() => setSelectedIds(new Set())}
+            >
+              Deselect All
+            </Button>
+            <TwoStepDeleteButton
+              endpoint="/api/service-seller/services"
+              ids={Array.from(selectedIds)}
+              entityLabel="Service"
+              entityLabelPlural="Services"
+              extraNote="Any service with existing customer orders/bookings will be skipped automatically."
+              triggerText={`Delete Selected (${selectedIds.size})`}
+              triggerClassName="rounded-xl"
+              onSuccess={handleCompletedDelete}
+            />
+          </div>
+        </div>
+      )}
+
       {services.length === 0 ? (
         <Card>
           <CardContent className="py-12 text-center">
@@ -154,6 +197,12 @@ export function ServicesPageClient() {
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-[46px]">
+                    <Checkbox
+                      checked={services.length > 0 && selectedIds.size === services.length}
+                      onChange={toggleSelectAll}
+                    />
+                  </TableHead>
                   <TableHead className="w-16 shrink-0">Image</TableHead>
                   <TableHead>Name</TableHead>
                   <TableHead className="hidden sm:table-cell">Category</TableHead>
@@ -175,7 +224,13 @@ export function ServicesPageClient() {
                     ? formatCurrency(Math.max(0, service.basePrice - service.discount))
                     : "On request"
                   return (
-                    <TableRow key={service.id}>
+                    <TableRow key={service.id} className={cn(selectedIds.has(service.id) && "bg-primary/5")}>
+                      <TableCell>
+                        <Checkbox
+                          checked={selectedIds.has(service.id)}
+                          onChange={() => toggleSelectOne(service.id)}
+                        />
+                      </TableCell>
                       <TableCell>
                         <Link href={`/service-seller/services/${service.id}`} className="block w-12 h-12 rounded overflow-hidden bg-muted shrink-0">
                           {firstImage ? (
@@ -216,11 +271,12 @@ export function ServicesPageClient() {
                               Edit
                             </Link>
                           </Button>
-                          <DeleteServiceButton
-                            serviceId={service.id}
-                            serviceName={service.name}
-                            orderItemsCount={service._count.orderItems}
-                            onDelete={handleDelete}
+                          <TwoStepDeleteButton
+                            endpoint={`/api/service-seller/services/${service.id}`}
+                            ids={[service.id]}
+                            entityLabel="Service"
+                            entityLabelPlural="Services"
+                            onSuccess={handleCompletedDelete}
                           />
                         </div>
                       </TableCell>
@@ -243,52 +299,5 @@ export function ServicesPageClient() {
         </Card>
       )}
     </div>
-  )
-}
-
-function DeleteServiceButton({
-  serviceId,
-  serviceName,
-  orderItemsCount,
-  onDelete,
-}: {
-  serviceId: string
-  serviceName: string
-  orderItemsCount: number
-  onDelete: (serviceId: string) => Promise<void>
-}) {
-  const [open, setOpen] = useState(false)
-  const [isDeleting, setIsDeleting] = useState(false)
-  async function handleDelete() {
-    setIsDeleting(true)
-    await onDelete(serviceId)
-    setOpen(false)
-    setIsDeleting(false)
-  }
-  return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button variant="destructive" size="sm">
-          <Trash2 className="mr-2 h-4 w-4" />
-          Delete
-        </Button>
-      </DialogTrigger>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Delete Service</DialogTitle>
-          <DialogDescription>
-            {orderItemsCount > 0 ? (
-              <>Warning: This service &quot;{serviceName}&quot; has {orderItemsCount} booking(s). Deleting will remove it and all slots/packages. Are you sure?</>
-            ) : (
-              <>Are you sure you want to permanently delete &quot;{serviceName}&quot;? This cannot be undone.</>
-            )}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button variant="outline" onClick={() => setOpen(false)} disabled={isDeleting}>Cancel</Button>
-          <Button variant="destructive" onClick={handleDelete} disabled={isDeleting}>{isDeleting ? "Deleting..." : "Yes, Delete Permanently"}</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   )
 }

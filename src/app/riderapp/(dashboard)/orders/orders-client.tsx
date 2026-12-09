@@ -31,16 +31,40 @@ import { Badge } from "@/ui/badge"
 import { Input } from "@/ui/input"
 import { cn, formatCurrency } from "@/lib/utils"
 
-export function RiderOrdersClient() {
-  const [tab, setTab] = useState<"active" | "offered" | "completed" | "cancelled" | "all">("active")
+const VALID_TABS = ["active", "offered", "completed", "cancelled", "all"] as const
+type OrdersTab = (typeof VALID_TABS)[number]
+
+interface RiderOrdersClientProps {
+  initialTab?: string
+  initialPeriod?: string
+  initialStartDate?: string
+  initialEndDate?: string
+}
+
+export function RiderOrdersClient({
+  initialTab = "active",
+  initialPeriod = "all",
+  initialStartDate = "",
+  initialEndDate = "",
+}: RiderOrdersClientProps = {}) {
+  const normalizedInitialTab: OrdersTab = VALID_TABS.includes(initialTab as OrdersTab)
+    ? (initialTab as OrdersTab)
+    : "active"
+
+  const [tab, setTab] = useState<OrdersTab>(normalizedInitialTab)
   const [statusFilter, setStatusFilter] = useState<string>("ALL")
-  const [periodFilter, setPeriodFilter] = useState<string>("all")
+  const [periodFilter, setPeriodFilter] = useState<string>(initialPeriod || "all")
+  const [startDate, setStartDate] = useState<string>(initialStartDate || "")
+  const [endDate, setEndDate] = useState<string>(initialEndDate || "")
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<string>("ALL")
   const [sortBy, setSortBy] = useState<string>("newest")
   const [searchQuery, setSearchQuery] = useState<string>("")
-  const [showFilters, setShowFilters] = useState<boolean>(false)
+  const [showFilters, setShowFilters] = useState<boolean>(
+    Boolean(initialPeriod === "custom" || initialStartDate || initialEndDate)
+  )
 
   const [assignments, setAssignments] = useState<any[]>([])
+  const [deliveryStats, setDeliveryStats] = useState<any>(null)
   const [counts, setCounts] = useState<{
     all: number
     active: number
@@ -60,6 +84,19 @@ export function RiderOrdersClient() {
   const [error, setError] = useState<string | null>(null)
 
   const fetchOrders = useCallback(async () => {
+    if (periodFilter === "custom") {
+      if (!startDate && !endDate) {
+        setError(null)
+        setLoading(false)
+        return
+      }
+      if (startDate && endDate && startDate > endDate) {
+        setError("From Date cannot be later than To Date.")
+        setLoading(false)
+        return
+      }
+    }
+
     try {
       setLoading(true)
       setError(null)
@@ -68,6 +105,10 @@ export function RiderOrdersClient() {
       params.set("tab", tab)
       if (statusFilter && statusFilter !== "ALL") params.set("status", statusFilter)
       if (periodFilter && periodFilter !== "all") params.set("period", periodFilter)
+      if (periodFilter === "custom" || startDate || endDate) {
+        if (startDate) params.set("startDate", startDate)
+        if (endDate) params.set("endDate", endDate)
+      }
       if (paymentMethodFilter && paymentMethodFilter !== "ALL") params.set("paymentMethod", paymentMethodFilter)
       if (sortBy && sortBy !== "newest") params.set("sortBy", sortBy)
       if (searchQuery.trim()) params.set("search", searchQuery.trim())
@@ -78,6 +119,7 @@ export function RiderOrdersClient() {
       if (res.ok) {
         setAssignments(data.assignments || [])
         if (data.counts) setCounts(data.counts)
+        if (data.deliveryStats) setDeliveryStats(data.deliveryStats)
         if (typeof data.totalEarnings === "number") setTotalEarnings(data.totalEarnings)
       } else {
         setError(data.error || "Failed to load orders")
@@ -87,7 +129,7 @@ export function RiderOrdersClient() {
     } finally {
       setLoading(false)
     }
-  }, [tab, statusFilter, periodFilter, paymentMethodFilter, sortBy, searchQuery])
+  }, [tab, statusFilter, periodFilter, startDate, endDate, paymentMethodFilter, sortBy, searchQuery])
 
   useEffect(() => {
     const handler = setTimeout(() => {
@@ -151,6 +193,8 @@ export function RiderOrdersClient() {
   const hasActiveFilters =
     statusFilter !== "ALL" ||
     periodFilter !== "all" ||
+    startDate.length > 0 ||
+    endDate.length > 0 ||
     paymentMethodFilter !== "ALL" ||
     sortBy !== "newest" ||
     searchQuery.trim().length > 0
@@ -158,6 +202,8 @@ export function RiderOrdersClient() {
   const clearAllFilters = () => {
     setStatusFilter("ALL")
     setPeriodFilter("all")
+    setStartDate("")
+    setEndDate("")
     setPaymentMethodFilter("ALL")
     setSortBy("newest")
     setSearchQuery("")
@@ -206,6 +252,78 @@ export function RiderOrdersClient() {
             </Button>
           </Link>
         </div>
+      </div>
+
+      {/* Quick Daily, Weekly & Monthly Delivery Counter Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        {[
+          {
+            id: "today",
+            title: "Daily Deliveries (Today)",
+            count: deliveryStats?.daily?.deliveredCount ?? 0,
+            earnings: deliveryStats?.daily?.earnings ?? 0,
+            tone: "border-blue-500/25 bg-blue-500/5 text-blue-700 dark:text-blue-400",
+          },
+          {
+            id: "week",
+            title: "Weekly Deliveries (7D)",
+            count: deliveryStats?.weekly?.deliveredCount ?? 0,
+            earnings: deliveryStats?.weekly?.earnings ?? 0,
+            tone: "border-emerald-500/25 bg-emerald-500/5 text-emerald-700 dark:text-emerald-400",
+          },
+          {
+            id: "month",
+            title: "Monthly (This Month)",
+            count: deliveryStats?.monthly?.deliveredCount ?? 0,
+            earnings: deliveryStats?.monthly?.earnings ?? 0,
+            tone: "border-violet-500/25 bg-violet-500/5 text-violet-700 dark:text-violet-400",
+          },
+          {
+            id: "custom",
+            title: "Custom Date Range",
+            count: deliveryStats?.custom?.deliveredCount ?? counts.completed,
+            earnings: deliveryStats?.custom?.earnings ?? 0,
+            isCustomButton: true,
+            tone: "border-amber-500/25 bg-amber-500/5 text-amber-700 dark:text-amber-400",
+          },
+        ].map((card) => {
+          const isActivePeriod = tab === "completed" && periodFilter === card.id
+          return (
+            <button
+              key={card.id}
+              type="button"
+              onClick={() => {
+                setTab("completed")
+                setStatusFilter("ALL")
+                setPeriodFilter(card.id)
+                if (card.id === "custom") {
+                  setShowFilters(true)
+                }
+              }}
+              className={cn(
+                "p-3.5 rounded-2xl border text-left transition-all cursor-pointer space-y-1",
+                card.tone,
+                isActivePeriod && "ring-2 ring-blue-500/50 shadow-xs"
+              )}
+            >
+              <div className="text-[11px] font-bold uppercase tracking-wider truncate">
+                {card.title}
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-xl font-black text-foreground tabular-nums">
+                  {card.isCustomButton && !deliveryStats?.custom
+                    ? "Pick Dates"
+                    : `${card.count} delivered`}
+                </span>
+                <span className="text-[11px] font-bold tabular-nums">
+                  {card.isCustomButton && !deliveryStats?.custom
+                    ? "Filter →"
+                    : formatCurrency(card.earnings)}
+                </span>
+              </div>
+            </button>
+          )
+        })}
       </div>
 
       {/* Tabs with Dynamic Real-time Counters */}
@@ -317,14 +435,24 @@ export function RiderOrdersClient() {
               <label className="text-[11px] font-semibold text-muted-foreground">Date Offered / Completed</label>
               <select
                 value={periodFilter}
-                onChange={(e) => setPeriodFilter(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value
+                  setPeriodFilter(val)
+                  if (val !== "custom") {
+                    setStartDate("")
+                    setEndDate("")
+                  }
+                }}
                 className="w-full h-9 px-3 rounded-xl border bg-background text-xs font-medium text-foreground focus:outline-none"
               >
                 <option value="all">All Time</option>
-                <option value="today">Today</option>
+                <option value="today">Daily (Today)</option>
                 <option value="yesterday">Yesterday</option>
-                <option value="week">Past 7 Days</option>
-                <option value="month">Past 30 Days</option>
+                <option value="week">Weekly (Past 7 Days)</option>
+                <option value="this_week">This Week (Mon–Today)</option>
+                <option value="month">Monthly (This Month)</option>
+                <option value="last_30_days">Past 30 Days</option>
+                <option value="custom">Custom Time Range</option>
               </select>
             </div>
 
@@ -355,6 +483,38 @@ export function RiderOrdersClient() {
                 Reset All Filters
               </Button>
             </div>
+
+            {periodFilter === "custom" && (
+              <div className="sm:col-span-2 lg:col-span-4 grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-border/60">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-muted-foreground block">
+                    Custom From Date
+                  </label>
+                  <Input
+                    type="date"
+                    value={startDate}
+                    onChange={(e) => setStartDate(e.target.value)}
+                    className="h-9 text-xs rounded-xl bg-background"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-muted-foreground block">
+                    Custom To Date
+                  </label>
+                  <Input
+                    type="date"
+                    value={endDate}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    className="h-9 text-xs rounded-xl bg-background"
+                  />
+                </div>
+                {!startDate && !endDate && (
+                  <p className="sm:col-span-2 text-[11px] text-muted-foreground">
+                    Select a From Date and/or To Date above to filter delivery orders by custom range.
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -376,8 +536,15 @@ export function RiderOrdersClient() {
             )}
             {periodFilter !== "all" && (
               <Badge variant="secondary" className="gap-1 rounded-lg px-2 py-0.5 capitalize">
-                Period: {periodFilter}
-                <X className="w-3 h-3 cursor-pointer" onClick={() => setPeriodFilter("all")} />
+                Period: {periodFilter === "custom" ? `${startDate || "..."} to ${endDate || "..."}` : periodFilter.replace(/_/g, " ")}
+                <X
+                  className="w-3 h-3 cursor-pointer"
+                  onClick={() => {
+                    setPeriodFilter("all")
+                    setStartDate("")
+                    setEndDate("")
+                  }}
+                />
               </Badge>
             )}
             {paymentMethodFilter !== "ALL" && (

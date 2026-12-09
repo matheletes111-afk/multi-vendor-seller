@@ -136,6 +136,8 @@ interface RiderPerfRow {
   vehicleName: string | null
   vehicleNumber: string | null
   isOnline: boolean
+  operationalStatus?: "FREE" | "ON_DELIVERY" | "OFFLINE"
+  lastLocationUpdate?: string | null
   isApproved: boolean
   isSuspended: boolean
   offeredCount: number
@@ -1376,10 +1378,24 @@ export function ActivityLogsClient({ isSuperAdmin }: { isSuperAdmin: boolean }) 
                         <TableCell className="text-center">
                           {r.isSuspended ? (
                             <Badge variant="destructive" className="text-[10px]">Suspended</Badge>
+                          ) : !r.isApproved ? (
+                            <Badge variant="secondary" className="text-[10px]">Pending</Badge>
+                          ) : r.operationalStatus === "ON_DELIVERY" ? (
+                            <Badge className="text-[10px] bg-blue-600">On Delivery</Badge>
                           ) : r.isOnline ? (
                             <Badge className="text-[10px] bg-emerald-600">Online</Badge>
                           ) : (
-                            <Badge variant="outline" className="text-[10px]">Offline</Badge>
+                            <Badge
+                              variant="outline"
+                              className="text-[10px]"
+                              title={
+                                r.lastLocationUpdate
+                                  ? `Last GPS ping: ${new Date(r.lastLocationUpdate).toLocaleString()}`
+                                  : "Offline (no recent GPS heartbeat)"
+                              }
+                            >
+                              Offline
+                            </Badge>
                           )}
                         </TableCell>
                         <TableCell className="text-right text-xs">{r.offeredCount}</TableCell>

@@ -11,9 +11,24 @@ export type RecordClickOptions = {
 export async function recordAdClick({ adId, userId, sessionId }: RecordClickOptions) {
   const ad = await prisma.sellerAd.findUnique({
     where: { id: adId },
+    include: {
+      product: { select: { isDeleted: true, isActive: true } },
+      service: { select: { isDeleted: true, isActive: true } },
+      foodItem: { select: { isDeleted: true, isActive: true } },
+      hotel: { select: { isDeleted: true, isActive: true } },
+    },
   })
 
   if (!ad) return { success: false, error: "Ad not found" }
+
+  if (
+    (ad.product && (ad.product.isDeleted || !ad.product.isActive)) ||
+    (ad.service && (ad.service.isDeleted || !ad.service.isActive)) ||
+    (ad.foodItem && (ad.foodItem.isDeleted || !ad.foodItem.isActive)) ||
+    (ad.hotel && (ad.hotel.isDeleted || !ad.hotel.isActive))
+  ) {
+    return { success: false, error: "Ad target item is deleted or inactive" }
+  }
 
   const now = new Date()
   const startAt = new Date(ad.startAt)

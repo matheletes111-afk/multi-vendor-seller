@@ -5,6 +5,7 @@ import { uploadPublicFile } from "@/lib/upload-public-file"
 import path from "path"
 import { UserRole } from "@prisma/client"
 import { sanitizeInput } from "@/lib/html-sanitization"
+import { handleSellerCatalogDelete, parseDeleteRequestPayload } from "@/lib/seller-bulk-delete"
 
 const MAX_BYTES = 10 * 1024 * 1024 // 10 MB limit for incoming images (auto-compressed down to 1-2MB WebP)
 const ALLOWED_IMAGE_TYPES = [
@@ -150,6 +151,30 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       r.amenities = r.amenities.map((a: string) => sanitizeInput(a))
     }
   }
+  const roomsToDeleteIds = roomsList
+    .filter((r: any) => typeof r?.id === "string" && r.id && r.isDeleted)
+    .map((r: any) => r.id as string)
+  if (roomsToDeleteIds.length > 0) {
+    const bookedRooms = await prisma.room.findMany({
+      where: {
+        id: { in: roomsToDeleteIds },
+        hotelId: id,
+        bookings: { some: {} },
+      },
+      select: { id: true, name: true, _count: { select: { bookings: true } } },
+    })
+    if (bookedRooms.length > 0) {
+      return NextResponse.json(
+        {
+          error: `Cannot remove room(s) because customer bookings exist: ${bookedRooms
+            .map((r) => `${r.name} (${r._count.bookings} booking${r._count.bookings === 1 ? "" : "s"})`)
+            .join(", ")}`,
+        },
+        { status: 409 }
+      )
+    }
+  }
+
   const newRooms = roomsList.filter((r: any) => !r.id && !r.isDeleted)
 
   if (newRooms.length > 0) {
@@ -249,8 +274,8 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         const { action, roomData, roomImageUrls } = item
         if (action === "delete") {
           await tx.room.update({
-            where: { id: roomData.id },
-            data: { isDeleted: true }
+            where: { id: roomData.id, hotelId: id },
+            data: { isDeleted: true, isActive: false }
           })
         } else if (action === "update") {
           await tx.room.update({
@@ -294,7 +319,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 }
 
 export async function DELETE(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
+  const { id } = await params
   const session = await auth()
   if (!session?.user || session.user.role !== UserRole.SELLER_HOTEL) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
@@ -309,13 +334,16 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
   }
 
   try {
-    await prisma.hotel.update({
-      where: { id: id, hotelSellerId: seller.id },
-      data: { isDeleted: true }
+    const parsed = await parseDeleteRequestPayload(request, id)
+    return await handleSellerCatalogDelete({
+      entity: "HOTEL",
+      sellerId: seller.id,
+      isSuspended: seller.isSuspended,
+      ...parsed,
+      isSingle: true,
     })
-
-    return NextResponse.json({ success: true })
   } catch (error: any) {
+    console.error("Delete hotel error:", error)
     return NextResponse.json({ error: "Failed to delete hotel" }, { status: 500 })
   }
 }

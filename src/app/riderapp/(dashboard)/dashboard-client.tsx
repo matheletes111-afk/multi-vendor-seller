@@ -22,6 +22,7 @@ import {
 import { Button } from "@/ui/button"
 import { Badge } from "@/ui/badge"
 import { cn, formatCurrency } from "@/lib/utils"
+import { RiderDeliveryStatsSection } from "@/components/rider/RiderDeliveryStatsSection"
 
 export function RiderDashboardClient({ user: initialUser }: { user: any }) {
   const [data, setData] = useState<any>(null)
@@ -274,6 +275,11 @@ export function RiderDashboardClient({ user: initialUser }: { user: any }) {
           </p>
         </div>
       </div>
+
+      {/* Daily, Weekly, Monthly & Custom Date Range Delivery Breakdown */}
+      <RiderDeliveryStatsSection
+        initialStats={data?.stats?.deliveryStats || data?.deliveryStats || null}
+      />
 
       {/* Main Action Grid */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">

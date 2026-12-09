@@ -5,6 +5,7 @@ import { isProductSeller } from "@/lib/rbac"
 import { checkProductLimit } from "@/lib/subscriptions"
 import { getPaginationFromSearchParams } from "@/lib/admin-pagination"
 import { sanitizeInput } from "@/lib/html-sanitization"
+import { handleSellerCatalogDelete, parseDeleteRequestPayload } from "@/lib/seller-bulk-delete"
 import {
   parseVariantInput,
   sellerHasSelectedCategory,
@@ -244,28 +245,13 @@ export async function DELETE(request: NextRequest) {
   const seller = await prisma.seller.findUnique({ where: { userId: session.user.id } })
   if (!seller) return NextResponse.json({ error: "Seller not found" }, { status: 404 })
 
-  const body = await request.json().catch(() => ({}))
-  const { ids } = body
-
-  if (!Array.isArray(ids) || ids.length === 0) {
-    return NextResponse.json({ error: "No product IDs provided" }, { status: 400 })
-  }
-
   try {
-    const result = await prisma.product.updateMany({
-      where: {
-        id: { in: ids },
-        sellerId: seller.id,
-        isDeleted: false,
-      },
-      data: {
-        isDeleted: true,
-      },
-    })
-
-    return NextResponse.json({
-      message: `Successfully deleted ${result.count} product(s)`,
-      count: result.count,
+    const parsed = await parseDeleteRequestPayload(request)
+    return await handleSellerCatalogDelete({
+      entity: "PRODUCT",
+      sellerId: seller.id,
+      isSuspended: seller.isSuspended,
+      ...parsed,
     })
   } catch (error) {
     console.error("Bulk delete error:", error)

@@ -4,10 +4,8 @@ import { useState, useEffect, useCallback } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import Link from "next/link"
 import { Button } from "@/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@/ui/card"
+import { Card, CardContent } from "@/ui/card"
 import { Badge } from "@/ui/badge"
-import { Input } from "@/ui/input"
-import { Label } from "@/ui/label"
 import { Alert, AlertDescription } from "@/ui/alert"
 import {
   Table,
@@ -17,18 +15,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/ui/table"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/ui/dialog"
 import { PageLoader } from "@/components/ui/page-loader"
-import { Plus, Pencil, Trash2, Check, X, Utensils, AlertTriangle, Megaphone, Image as ImageIcon } from "lucide-react"
-import { formatCurrency } from "@/lib/utils"
+import { Plus, Pencil, Check, Utensils, Megaphone, Image as ImageIcon } from "lucide-react"
+import { cn, formatCurrency } from "@/lib/utils"
 import { RestaurantBulkUploadDialog } from "./bulk-upload-dialog"
+import Checkbox from "@/ui/checkbox-v2"
+import { TwoStepDeleteButton, DeleteResultAlert, type TwoStepDeleteResult } from "@/components/seller/two-step-delete-dialog"
 
 type FoodItem = {
   id: string
@@ -40,6 +32,7 @@ type FoodItem = {
   category: string
   isVeg: boolean
   isActive: boolean
+  _count?: { orderItems: number }
 }
 
 export function RestaurantFoodsClient() {
@@ -47,52 +40,54 @@ export function RestaurantFoodsClient() {
   const searchParams = useSearchParams()
   const [foods, setFoods] = useState<FoodItem[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [deleteResult, setDeleteResult] = useState<TwoStepDeleteResult | null>(null)
 
-  // Dialog states
-  const [deleteOpen, setDeleteOpen] = useState(false)
-  const [selectedFood, setSelectedFood] = useState<FoodItem | null>(null)
-  const [submitting, setSubmitting] = useState(false)
-
-  const loadFoods = useCallback(() => {
-    setLoading(true)
+  const loadFoods = useCallback((silent = false) => {
+    if (!silent) setLoading(true)
+    setLoadError(null)
     fetch("/api/restaurant-seller/foods")
       .then((r) => r.json())
       .then((json) => {
         if (json?.success) {
           setFoods(json.data)
+        } else {
+          setLoadError(json?.error || "Failed to load food menu.")
         }
       })
-      .catch(console.error)
+      .catch((err) => {
+        console.error(err)
+        setLoadError("Network error while loading food menu.")
+      })
       .finally(() => setLoading(false))
   }, [])
 
   useEffect(() => {
     loadFoods()
+    setSelectedIds(new Set())
   }, [loadFoods])
 
-  const handleDeleteClick = (food: FoodItem) => {
-    setSelectedFood(food)
-    setDeleteOpen(true)
+  const toggleSelectAll = () => {
+    if (selectedIds.size === foods.length && foods.length > 0) {
+      setSelectedIds(new Set())
+    } else {
+      setSelectedIds(new Set(foods.map((f) => f.id)))
+    }
   }
 
-  const handleDeleteConfirm = async () => {
-    if (!selectedFood) return
-    setSubmitting(true)
-    try {
-      const res = await fetch(`/api/restaurant-seller/foods/${selectedFood.id}`, {
-        method: "DELETE",
-      })
-      const data = await res.json()
-      if (data.success) {
-        setDeleteOpen(false)
-        setSelectedFood(null)
-        loadFoods()
-      }
-    } catch (err) {
-      console.error(err)
-    } finally {
-      setSubmitting(false)
-    }
+  const toggleSelectOne = (id: string) => {
+    const next = new Set(selectedIds)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    setSelectedIds(next)
+  }
+
+  const handleCompletedDelete = async (res: TwoStepDeleteResult) => {
+    setDeleteResult(res)
+    setSelectedIds(new Set())
+    loadFoods(true)
+    router.refresh()
   }
 
   if (loading) return <PageLoader message="Loading menu items..." />
@@ -129,12 +124,59 @@ export function RestaurantFoodsClient() {
         </div>
       </div>
 
+      {loadError && (
+        <Alert variant="destructive" className="rounded-2xl">
+          <AlertDescription>{loadError}</AlertDescription>
+        </Alert>
+      )}
+      <DeleteResultAlert result={deleteResult} onDismiss={() => setDeleteResult(null)} />
+
+      {selectedIds.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900 rounded-2xl">
+          <div className="flex items-center gap-3">
+            <Badge className="rounded-full px-3 bg-emerald-600 text-white">
+              {selectedIds.size} Selected
+            </Badge>
+            <p className="text-sm font-medium text-muted-foreground">
+              dishes ready (dishes with customer orders will be skipped automatically)
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="rounded-xl"
+              onClick={() => setSelectedIds(new Set())}
+            >
+              Deselect All
+            </Button>
+            <TwoStepDeleteButton
+              endpoint="/api/restaurant-seller/foods"
+              ids={Array.from(selectedIds)}
+              entityLabel="Food Item"
+              entityLabelPlural="Food Items"
+              extraNote="Any dish that customers have already ordered will stay safe and will not be deleted."
+              triggerText={`Delete Selected (${selectedIds.size})`}
+              triggerClassName="rounded-xl shadow-lg shadow-destructive/10"
+              onSuccess={handleCompletedDelete}
+            />
+          </div>
+        </div>
+      )}
+
       <Card className="rounded-3xl shadow-2xl border-none overflow-hidden bg-background">
         <CardContent className="p-0">
           <Table>
             <TableHeader className="bg-muted/40">
               <TableRow className="hover:bg-transparent border-b-muted/20">
-                <TableHead className="py-5 pl-6">Preview</TableHead>
+                <TableHead className="w-[48px] pl-6 py-5">
+                  <Checkbox
+                    checked={foods.length > 0 && selectedIds.size === foods.length}
+                    onChange={toggleSelectAll}
+                  />
+                </TableHead>
+                <TableHead className="py-5">Preview</TableHead>
                 <TableHead>Name</TableHead>
                 <TableHead>Category</TableHead>
                 <TableHead>Type</TableHead>
@@ -145,7 +187,7 @@ export function RestaurantFoodsClient() {
             <TableBody>
               {foods.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={6} className="h-80 text-center">
+                  <TableCell colSpan={7} className="h-80 text-center">
                     <div className="flex flex-col items-center justify-center text-muted-foreground">
                       <Utensils className="h-16 w-16 mb-4 opacity-10" />
                       <p className="font-semibold text-xl">Your menu is empty</p>
@@ -158,8 +200,14 @@ export function RestaurantFoodsClient() {
                 </TableRow>
               ) : (
                 foods.map((food) => (
-                  <TableRow key={food.id} className="hover:bg-muted/10 transition-all border-b-muted/10">
+                  <TableRow key={food.id} className={cn("hover:bg-muted/10 transition-all border-b-muted/10", selectedIds.has(food.id) && "bg-emerald-50/40 dark:bg-emerald-950/15")}>
                     <TableCell className="py-4 pl-6">
+                      <Checkbox
+                        checked={selectedIds.has(food.id)}
+                        onChange={() => toggleSelectOne(food.id)}
+                      />
+                    </TableCell>
+                    <TableCell className="py-4">
                       {(() => {
                         let imageUrl: string | null = null;
                         if (Array.isArray(food.images) && food.images.length > 0) {
@@ -221,9 +269,14 @@ export function RestaurantFoodsClient() {
                             <Pencil className="h-4 w-4 mr-1.5" /> Edit
                           </Link>
                         </Button>
-                        <Button onClick={() => handleDeleteClick(food)} variant="destructive" size="sm" className="rounded-xl shadow-lg shadow-destructive/10">
-                          <Trash2 className="h-4 w-4 mr-1.5" /> Delete
-                        </Button>
+                        <TwoStepDeleteButton
+                          endpoint={`/api/restaurant-seller/foods/${food.id}`}
+                          ids={[food.id]}
+                          entityLabel="Food Item"
+                          entityLabelPlural="Food Items"
+                          triggerClassName="rounded-xl shadow-lg shadow-destructive/10"
+                          onSuccess={handleCompletedDelete}
+                        />
                       </div>
                     </TableCell>
                   </TableRow>
@@ -233,29 +286,6 @@ export function RestaurantFoodsClient() {
           </Table>
         </CardContent>
       </Card>
-
-      {/* Delete Confirmation Dialog */}
-      <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-        <DialogContent className="rounded-3xl border-none bg-white">
-          <DialogHeader>
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-rose-100 mb-2">
-              <AlertTriangle className="h-6 w-6 text-rose-600" />
-            </div>
-            <DialogTitle className="text-2xl font-black text-center">Delete Dish</DialogTitle>
-            <DialogDescription className="text-center pt-2">
-              Are you sure you want to delete <span className="font-bold text-slate-900">&quot;{selectedFood?.name}&quot;</span>?
-              <br /><br />
-              This will remove the item from active menu listings. This action cannot be undone.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter className="pt-4 gap-2 justify-center">
-            <Button variant="outline" className="rounded-xl" onClick={() => setDeleteOpen(false)} disabled={submitting}>Cancel</Button>
-            <Button variant="destructive" className="rounded-xl font-bold" onClick={handleDeleteConfirm} disabled={submitting}>
-              {submitting ? "Deleting..." : "Confirm Delete"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   )
 }

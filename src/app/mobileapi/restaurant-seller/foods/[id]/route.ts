@@ -6,6 +6,7 @@ import { uploadPublicFile } from "@/lib/upload-public-file"
 import path from "path"
 import { sanitizeInput } from "@/lib/html-sanitization"
 import { computeFoodDiscount, readSellingPriceField, readImageUrlsField } from "@/lib/food-pricing"
+import { handleSellerCatalogDelete, parseDeleteRequestPayload } from "@/lib/seller-bulk-delete"
 
 export const dynamic = "force-dynamic"
 
@@ -238,7 +239,7 @@ export async function PUT(
   }
 }
 
-// DELETE: Delete a food item (soft delete)
+// DELETE: Soft-delete a food item (protects customer-ordered dishes; supports 2-step confirm)
 export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -263,22 +264,13 @@ export async function DELETE(
       return NextResponse.json({ success: false, error: "Seller profile not found" }, { status: 404 })
     }
 
-    const foodItem = await prisma.foodItem.findFirst({
-      where: { id, restaurantSellerId: seller.id, isDeleted: false }
-    })
-
-    if (!foodItem) {
-      return NextResponse.json({ success: false, error: "Food item not found" }, { status: 404 })
-    }
-
-    await prisma.foodItem.update({
-      where: { id },
-      data: { isDeleted: true }
-    })
-
-    return NextResponse.json({
-      success: true,
-      message: "Food item deleted successfully"
+    const parsed = await parseDeleteRequestPayload(request, id)
+    return await handleSellerCatalogDelete({
+      entity: "FOOD",
+      sellerId: seller.id,
+      isSuspended: seller.isSuspended,
+      ...parsed,
+      isSingle: true,
     })
   } catch (error: any) {
     console.error("Mobile delete food item error:", error)

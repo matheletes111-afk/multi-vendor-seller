@@ -15,7 +15,13 @@ export async function GET(request: NextRequest) {
     let whereClause: any = {
       status: "ACTIVE",
       startAt: { lte: now },
-      endAt: { gte: now }
+      endAt: { gte: now },
+      AND: [
+        { OR: [{ productId: null }, { product: { isDeleted: false, isActive: true } }] },
+        { OR: [{ serviceId: null }, { service: { isDeleted: false, isActive: true } }] },
+        { OR: [{ foodItemId: null }, { foodItem: { isDeleted: false, isActive: true } }] },
+        { OR: [{ hotelId: null }, { hotel: { isDeleted: false, isActive: true } }] },
+      ],
     };
 
     if (type === "restaurant") {

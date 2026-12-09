@@ -220,18 +220,35 @@ export async function DELETE(
       return NextResponse.json({ success: false, error: "Seller profile not found" }, { status: 404 })
     }
 
+    if (seller.isSuspended) {
+      return NextResponse.json({ success: false, error: "Your seller account has been suspended." }, { status: 403 })
+    }
+
     const room = await prisma.room.findUnique({
       where: { id: id, isDeleted: false },
-      include: { hotel: true }
+      include: {
+        hotel: true,
+        _count: { select: { bookings: true } },
+      }
     })
 
     if (!room || room.hotel.hotelSellerId !== seller.id || room.hotel.isDeleted) {
       return NextResponse.json({ success: false, error: "Room not found or unauthorized" }, { status: 404 })
     }
 
+    if (room._count.bookings > 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Cannot delete room "${room.name}" because ${room._count.bookings} customer booking(s) exist for it.`,
+        },
+        { status: 409 }
+      )
+    }
+
     await prisma.room.update({
       where: { id: id },
-      data: { isDeleted: true }
+      data: { isDeleted: true, isActive: false }
     })
 
     return NextResponse.json({ success: true, message: "Room deleted successfully" })
