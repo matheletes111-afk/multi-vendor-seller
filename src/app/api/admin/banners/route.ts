@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { auth } from "@/lib/auth";
+import { scheduleActivityLog } from "@/lib/activity-logger";
 import { isAdmin } from "@/lib/rbac";
 
 import { getPaginationFromSearchParams } from "@/lib/admin-pagination";
@@ -197,6 +199,24 @@ export async function POST(request: NextRequest) {
         subcategory: true,
         serviceCategory: true,
       },
+    });
+
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.ADMIN,
+      actorRole: UserRole.ADMIN,
+      actorUserId: session.user.id,
+      actorName: session.user.name,
+      actorEmail: session.user.email,
+      channel: ActivityChannel.ADMIN_PANEL,
+      category: ActivityCategory.ADMIN_GOVERNANCE,
+      action: "BANNER_CREATED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "BANNER",
+      entityId: banner.id,
+      entityRef: banner.bannerHeading,
+      summary: `Admin created homepage banner "${banner.bannerHeading}"`,
+      details: { targetType, isActive },
     });
 
     return NextResponse.json(

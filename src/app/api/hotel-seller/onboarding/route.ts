@@ -3,7 +3,8 @@ import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { uploadPublicFile } from "@/lib/upload-public-file"
 import path from "path"
-import { UserRole, PaymentPartnerType } from "@prisma/client"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole, PaymentPartnerType } from "@prisma/client"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import { activateHotelFreePlan } from "@/lib/subscriptions"
 import { sendSellerWelcomeEmail, sendAdminNewSellerAlertEmail } from "@/lib/email"
 import { formatHearAboutUs } from "@/lib/onboarding-constants"
@@ -598,6 +599,26 @@ export async function POST(request: NextRequest) {
         console.error("Failed to send seller onboarding completion emails:", emailErr)
       }
 
+      scheduleActivityLog({
+        request,
+        actorGroup: ActivityActorGroup.PARTNER,
+        actorRole: UserRole.SELLER_HOTEL,
+        actorUserId: session.user.id,
+        actorName: session.user.name,
+        actorEmail: session.user.email,
+        partnerSector: "HOTEL",
+        partnerId: seller.id,
+        partnerDisplayName: verifySeller?.businessInfo?.businessName || session.user.name,
+        channel: ActivityChannel.WEB,
+        category: ActivityCategory.ONBOARDING,
+        action: "PARTNER_ONBOARDING_COMPLETED",
+        status: ActivityStatus.SUCCESS,
+        entityType: "SELLER",
+        entityId: seller.id,
+        entityRef: verifySeller?.businessInfo?.businessName || seller.id,
+        summary: `Hotel Partner ${verifySeller?.businessInfo?.businessName || session.user.name || seller.id} completed onboarding`,
+      })
+
       return NextResponse.json({ success: true, completed: true })
     }
 
@@ -606,6 +627,26 @@ export async function POST(request: NextRequest) {
     await prisma.hotelSeller.update({
       where: { id: seller.id },
       data: { onboardingStep: Math.max(currentOnboardingStep, step + 1) },
+    })
+
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.PARTNER,
+      actorRole: UserRole.SELLER_HOTEL,
+      actorUserId: session.user.id,
+      actorName: session.user.name,
+      actorEmail: session.user.email,
+      partnerSector: "HOTEL",
+      partnerId: seller.id,
+      partnerDisplayName: seller.businessInfo?.businessName || session.user.name,
+      channel: ActivityChannel.WEB,
+      category: ActivityCategory.ONBOARDING,
+      action: "ONBOARDING_STEP_SAVED",
+      status: ActivityStatus.INFO,
+      entityType: "SELLER",
+      entityId: seller.id,
+      summary: `Hotel Partner ${seller.businessInfo?.businessName || session.user.name || seller.id} saved onboarding step ${step}`,
+      details: { step },
     })
 
     return NextResponse.json({ success: true })

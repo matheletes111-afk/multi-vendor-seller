@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server"
-import { UserRole } from "@prisma/client"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { getSellerSubscription, canReceiveReviews } from "@/lib/subscriptions"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 
 type ReviewPayload = {
   rating?: number
@@ -83,6 +84,26 @@ export async function POST(
     select: { id: true },
   })
 
+  scheduleActivityLog({
+    request,
+    actorGroup: ActivityActorGroup.CUSTOMER,
+    actorRole: UserRole.CUSTOMER,
+    actorUserId: session.user.id,
+    actorName: session.user.name,
+    actorEmail: session.user.email,
+    partnerSector: item.serviceId ? "SERVICE" : "PRODUCT",
+    partnerId: item.sellerId,
+    channel: ActivityChannel.WEB,
+    category: ActivityCategory.REVIEW,
+    action: "REVIEW_SUBMITTED",
+    status: ActivityStatus.SUCCESS,
+    entityType: "REVIEW",
+    entityId: review.id,
+    summary: `Customer ${session.user.name || "Customer"} left a ${rating}★ review${comment ? `: "${comment.slice(0, 100)}"` : ""}`,
+    rating,
+    details: { productId: item.productId, serviceId: item.serviceId, orderItemId: item.id, comment: comment || null },
+  })
+
   return NextResponse.json({ success: true, reviewId: review.id })
 }
 
@@ -151,6 +172,24 @@ export async function PATCH(
       isVerified: true,
     },
     select: { id: true },
+  })
+
+  scheduleActivityLog({
+    request,
+    actorGroup: ActivityActorGroup.CUSTOMER,
+    actorRole: UserRole.CUSTOMER,
+    actorUserId: session.user.id,
+    actorName: session.user.name,
+    actorEmail: session.user.email,
+    channel: ActivityChannel.WEB,
+    category: ActivityCategory.REVIEW,
+    action: "REVIEW_UPDATED",
+    status: ActivityStatus.SUCCESS,
+    entityType: "REVIEW",
+    entityId: updated.id,
+    summary: `Customer ${session.user.name || "Customer"} updated review to ${rating}★${comment ? `: "${comment.slice(0, 100)}"` : ""}`,
+    rating,
+    details: { orderItemId: item.id, comment: comment || null },
   })
 
   return NextResponse.json({ success: true, reviewId: updated.id })

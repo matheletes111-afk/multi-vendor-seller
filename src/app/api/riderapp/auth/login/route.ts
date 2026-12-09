@@ -1,7 +1,8 @@
 import { checkIpRateLimit } from "@/lib/ip-rate-limit"
 import { NextResponse } from "next/server"
-import { UserRole } from "@prisma/client"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import bcrypt from "bcryptjs"
 import { verifyOtpLoginToken } from "@/lib/web-otp-login"
 import { completeWebNextAuthLogin } from "@/lib/login-2fa"
@@ -110,7 +111,7 @@ export async function POST(request: Request) {
         )
       }
 
-      return completeWebNextAuthLogin({
+      const loginResponse = await completeWebNextAuthLogin({
         request,
         user: { ...otpUser, rider: riderProfile },
         role: UserRole.RIDER,
@@ -118,6 +119,31 @@ export async function POST(request: Request) {
         defaultPath: "/riderapp",
         csrfToken,
       })
+
+      if (loginResponse.status === 200) {
+        scheduleActivityLog({
+          request,
+          actorGroup: ActivityActorGroup.RIDER,
+          actorRole: UserRole.RIDER,
+          actorUserId: otpUser.id,
+          actorName: otpUser.name,
+          actorEmail: otpUser.email,
+          actorPhone: otpUser.phone,
+          partnerSector: "RIDER",
+          partnerId: riderProfile.id,
+          partnerDisplayName: otpUser.name || riderProfile.vehicleNumber || "Rider",
+          channel: ActivityChannel.WEB,
+          category: ActivityCategory.AUTH,
+          action: "RIDER_LOGIN",
+          status: ActivityStatus.SUCCESS,
+          entityType: "USER",
+          entityId: otpUser.id,
+          entityRef: otpUser.email || otpUser.phone || otpUser.name,
+          summary: `Rider ${otpUser.name || otpUser.email || otpUser.phone} signed in via OTP`,
+        })
+      }
+
+      return loginResponse
     }
 
     // ── Flow 2: Email / Mobile Number + Password (+ 2FA OTP challenge) ─────────
@@ -151,11 +177,47 @@ export async function POST(request: Request) {
     }
 
     if (!user || !user.password) {
+      scheduleActivityLog({
+        request,
+        actorGroup: ActivityActorGroup.RIDER,
+        actorRole: UserRole.RIDER,
+        actorUserId: user?.id || null,
+        actorEmail: user?.email || (isEmailFormat ? rawIdentifier.toLowerCase() : null),
+        actorPhone: user?.phone || (isEmailFormat ? null : rawIdentifier),
+        partnerSector: "RIDER",
+        channel: ActivityChannel.WEB,
+        category: ActivityCategory.AUTH,
+        action: "LOGIN_FAILED",
+        status: ActivityStatus.FAILED,
+        entityType: "USER",
+        entityId: user?.id || null,
+        entityRef: rawIdentifier,
+        summary: `Failed Rider login attempt (${rawIdentifier})`,
+      })
       return NextResponse.json({ error: "Invalid credentials" }, { status: 401 })
     }
 
     const isPasswordValid = await bcrypt.compare(password as string, user.password)
     if (!isPasswordValid) {
+      scheduleActivityLog({
+        request,
+        actorGroup: ActivityActorGroup.RIDER,
+        actorRole: UserRole.RIDER,
+        actorUserId: user.id,
+        actorName: user.name,
+        actorEmail: user.email,
+        actorPhone: user.phone,
+        partnerSector: "RIDER",
+        partnerId: user.rider?.id || null,
+        channel: ActivityChannel.WEB,
+        category: ActivityCategory.AUTH,
+        action: "LOGIN_FAILED",
+        status: ActivityStatus.FAILED,
+        entityType: "USER",
+        entityId: user.id,
+        entityRef: user.email || user.phone || rawIdentifier,
+        summary: `Failed Rider password attempt (${rawIdentifier})`,
+      })
       return NextResponse.json({ error: "Invalid credentials" }, { status: 401 })
     }
 

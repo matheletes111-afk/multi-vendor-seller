@@ -1,7 +1,8 @@
 import { randomInt } from "crypto"
 import jwt from "jsonwebtoken"
-import { UserRole } from "@prisma/client"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
+import { resolvePartnerSectorFromRole, scheduleActivityLog } from "@/lib/activity-logger"
 import { sendLogin2faSms } from "@/lib/twilio-sms"
 import { sendLogin2faEmail } from "@/lib/email"
 import { checkPhoneOtpLimit } from "@/lib/phone-rate-limit"
@@ -342,9 +343,13 @@ export async function generateAndSendLogin2faOtp(
 export async function verifyLogin2faOtp({
   preAuthToken,
   otp,
+  request,
+  channel,
 }: {
   preAuthToken: string
   otp: string
+  request?: Request | null
+  channel?: ActivityChannel
 }): Promise<Login2faVerifyResult> {
   const payload = verifyPreAuthToken(preAuthToken)
   if (!payload) {
@@ -366,9 +371,18 @@ export async function verifyLogin2faOtp({
   const user = await prisma.user.findUnique({
     where: { id: payload.userId },
     include: {
-      seller: true,
-      hotelSeller: true,
-      restaurantSeller: true,
+      seller: {
+        include: {
+          store: { select: { name: true } },
+          businessInfo: { select: { businessName: true } },
+        },
+      },
+      hotelSeller: {
+        include: { businessInfo: { select: { businessName: true } } },
+      },
+      restaurantSeller: {
+        include: { businessInfo: { select: { businessName: true } } },
+      },
       rider: true,
     },
   })
@@ -382,12 +396,45 @@ export async function verifyLogin2faOtp({
   }
 
   const isSeller = isSellerRole(payload.role)
+  const partnerProfile = user.seller || user.hotelSeller || user.restaurantSeller || user.rider
+  const partnerDisplayName =
+    user.seller?.store?.name ||
+    user.seller?.businessInfo?.businessName ||
+    user.hotelSeller?.businessInfo?.businessName ||
+    user.restaurantSeller?.businessInfo?.businessName ||
+    (user.role === UserRole.RIDER ? user.name || user.rider?.vehicleNumber || "Rider" : user.name)
+  const partnerSector =
+    user.role === UserRole.RIDER
+      ? "RIDER"
+      : user.seller?.type === "SERVICE"
+      ? "SERVICE"
+      : resolvePartnerSectorFromRole(user.role)
 
   if (user.loginOtpAttempts >= MAX_ATTEMPTS && !(isSeller && cleanOtp === "123456")) {
     // Invalidate OTP on too many attempts
     await prisma.user.update({
       where: { id: user.id },
       data: { loginOtp: null, loginOtpExpires: null },
+    })
+    scheduleActivityLog({
+      request,
+      channel,
+      actorUserId: user.id,
+      actorName: user.name,
+      actorEmail: user.email,
+      actorPhone: user.phone,
+      actorRole: user.role,
+      partnerSector,
+      partnerId: partnerProfile?.id || null,
+      partnerDisplayName,
+      category: ActivityCategory.AUTH,
+      action: "LOGIN_2FA_BLOCKED",
+      status: ActivityStatus.BLOCKED,
+      entityType: "USER",
+      entityId: user.id,
+      entityRef: user.email || user.phone || user.name,
+      summary: `Blocked 2FA login verification after max attempts for ${partnerDisplayName || user.email || user.role}`,
+      details: { role: user.role, attempts: user.loginOtpAttempts },
     })
     return {
       success: false,
@@ -420,6 +467,26 @@ export async function verifyLogin2faOtp({
       },
     })
     const remaining = MAX_ATTEMPTS - newAttempts
+    scheduleActivityLog({
+      request,
+      channel,
+      actorUserId: user.id,
+      actorName: user.name,
+      actorEmail: user.email,
+      actorPhone: user.phone,
+      actorRole: user.role,
+      partnerSector,
+      partnerId: partnerProfile?.id || null,
+      partnerDisplayName,
+      category: ActivityCategory.AUTH,
+      action: "LOGIN_2FA_FAILED",
+      status: ActivityStatus.FAILED,
+      entityType: "USER",
+      entityId: user.id,
+      entityRef: user.email || user.phone || user.name,
+      summary: `Failed 2FA login verification for ${partnerDisplayName || user.email || user.phone || user.role} (${remaining} attempt(s) left)`,
+      details: { role: user.role, attempts: newAttempts },
+    })
     return {
       success: false,
       error:
@@ -440,6 +507,27 @@ export async function verifyLogin2faOtp({
       loginOtpSentAt: null,
       loginOtpAttempts: 0,
     },
+  })
+
+  scheduleActivityLog({
+    request,
+    channel,
+    actorUserId: user.id,
+    actorName: user.name,
+    actorEmail: user.email,
+    actorPhone: user.phone,
+    actorRole: user.role,
+    partnerSector,
+    partnerId: partnerProfile?.id || null,
+    partnerDisplayName,
+    category: ActivityCategory.AUTH,
+    action: user.role === UserRole.RIDER ? "RIDER_LOGIN" : "PARTNER_LOGIN",
+    status: ActivityStatus.SUCCESS,
+    entityType: "USER",
+    entityId: user.id,
+    entityRef: user.email || user.phone || user.name,
+    summary: `${partnerDisplayName || user.email || user.phone || user.role} signed in via 2FA`,
+    details: { role: user.role },
   })
 
   return {

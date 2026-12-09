@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { verifyMobileHotelRestaurantAuth } from "@/lib/mobile-hotel-restaurant-auth-server";
 import { uploadPublicFile } from "@/lib/upload-public-file";
-import { UserRole, PaymentPartnerType } from "@prisma/client";
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole, PaymentPartnerType } from "@prisma/client";
+import { scheduleActivityLog } from "@/lib/activity-logger";
 import path from "path";
 import { activateHotelFreePlan } from "@/lib/subscriptions";
 import { HEAR_ABOUT_US_OPTIONS, formatHearAboutUs } from "@/lib/onboarding-constants";
@@ -646,6 +647,27 @@ export async function POST(request: NextRequest) {
                 console.error("Failed to send seller onboarding completion emails:", emailErr);
             }
 
+            scheduleActivityLog({
+                request,
+                actorGroup: ActivityActorGroup.PARTNER,
+                actorRole: UserRole.SELLER_HOTEL,
+                actorUserId: user.id,
+                actorName: user.name,
+                actorEmail: user.email,
+                actorPhone: user.phone,
+                partnerSector: "HOTEL",
+                partnerId: seller.id,
+                partnerDisplayName: verifySeller?.businessInfo?.businessName || user.name,
+                channel: ActivityChannel.MOBILE_APP,
+                category: ActivityCategory.ONBOARDING,
+                action: "PARTNER_ONBOARDING_COMPLETED",
+                status: ActivityStatus.SUCCESS,
+                entityType: "SELLER",
+                entityId: seller.id,
+                entityRef: verifySeller?.businessInfo?.businessName || seller.id,
+                summary: `Mobile Hotel Partner ${verifySeller?.businessInfo?.businessName || user.name || seller.id} completed onboarding`,
+            });
+
             return NextResponse.json({
                 success: true,
                 message: "Registration completed successfully",
@@ -655,6 +677,27 @@ export async function POST(request: NextRequest) {
                 },
             });
         }
+
+        scheduleActivityLog({
+            request,
+            actorGroup: ActivityActorGroup.PARTNER,
+            actorRole: UserRole.SELLER_HOTEL,
+            actorUserId: user.id,
+            actorName: user.name,
+            actorEmail: user.email,
+            actorPhone: user.phone,
+            partnerSector: "HOTEL",
+            partnerId: seller.id,
+            partnerDisplayName: seller.businessInfo?.businessName || user.name,
+            channel: ActivityChannel.MOBILE_APP,
+            category: ActivityCategory.ONBOARDING,
+            action: "ONBOARDING_STEP_SAVED",
+            status: ActivityStatus.INFO,
+            entityType: "SELLER",
+            entityId: seller.id,
+            summary: `Mobile Hotel Partner ${seller.businessInfo?.businessName || user.name || seller.id} saved onboarding step ${step}`,
+            details: { step },
+        });
 
         return NextResponse.json({
             success: true,

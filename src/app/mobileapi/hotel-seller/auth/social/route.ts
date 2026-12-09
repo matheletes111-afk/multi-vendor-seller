@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
-import { UserRole } from "@prisma/client"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import { generateMobileTokens } from "@/lib/mobile-jwt"
 import { verifySocialToken } from "@/lib/social-auth"
 import { activateHotelFreePlan } from "@/lib/subscriptions"
@@ -107,7 +108,7 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
             isEmailVerified: true,
             createdAt: true,
             updatedAt: true,
-            hotelSeller: { select: { isApproved: true, isSuspended: true, onboardingCompleted: true, onboardingStep: true } },
+            hotelSeller: { select: { id: true, isApproved: true, isSuspended: true, onboardingCompleted: true, onboardingStep: true } },
           },
         },
       },
@@ -154,6 +155,26 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
         phone: u.phone,
         role: u.role,
         passwordHash: u.password,
+      })
+      scheduleActivityLog({
+        request,
+        actorGroup: ActivityActorGroup.PARTNER,
+        actorRole: UserRole.SELLER_HOTEL,
+        actorUserId: u.id,
+        actorName: u.name,
+        actorEmail: u.email,
+        actorPhone: u.phone,
+        partnerSector: "HOTEL",
+        partnerId: u.hotelSeller.id,
+        channel: ActivityChannel.MOBILE_APP,
+        category: ActivityCategory.AUTH,
+        action: "PARTNER_SOCIAL_LOGIN",
+        status: ActivityStatus.SUCCESS,
+        entityType: "USER",
+        entityId: u.id,
+        entityRef: u.email || u.phone || u.id,
+        summary: `Hotel Seller ${u.name || u.email || u.id} signed in via Mobile Social (${provider})`,
+        details: { provider },
       })
       return NextResponse.json<SuccessResponse>(
         {
@@ -248,6 +269,26 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
         phone: existingUser.phone,
         role: existingUser.role,
         passwordHash: existingUser.password,
+      })
+      scheduleActivityLog({
+        request,
+        actorGroup: ActivityActorGroup.PARTNER,
+        actorRole: UserRole.SELLER_HOTEL,
+        actorUserId: existingUser.id,
+        actorName: existingUser.name,
+        actorEmail: existingUser.email,
+        actorPhone: existingUser.phone,
+        partnerSector: "HOTEL",
+        partnerId: hotelSeller.id,
+        channel: ActivityChannel.MOBILE_APP,
+        category: ActivityCategory.AUTH,
+        action: "PARTNER_SOCIAL_LOGIN",
+        status: ActivityStatus.SUCCESS,
+        entityType: "USER",
+        entityId: existingUser.id,
+        entityRef: existingUser.email || existingUser.phone || existingUser.id,
+        summary: `Hotel Seller ${existingUser.name || existingUser.email || existingUser.id} signed in via Mobile Social (${provider})`,
+        details: { provider },
       })
       return NextResponse.json<SuccessResponse>(
         {

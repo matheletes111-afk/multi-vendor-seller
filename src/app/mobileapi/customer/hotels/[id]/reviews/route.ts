@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
 import { verifyMobileAccessToken } from "@/lib/mobile-jwt"
 import { getRequestPublicOrigin, toPublicMediaUrl, toPublicMediaUrlList } from "@/lib/media-url"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 
 export const dynamic = "force-dynamic"
 
@@ -170,6 +172,26 @@ export async function POST(
       }
     })
 
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.CUSTOMER,
+      actorRole: UserRole.CUSTOMER,
+      actorUserId: userId,
+      partnerSector: "HOTEL",
+      partnerId: hotel.hotelSellerId,
+      partnerDisplayName: hotel.name,
+      channel: ActivityChannel.MOBILE_APP,
+      category: ActivityCategory.REVIEW,
+      action: "HOTEL_REVIEW_SUBMITTED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "HOTEL_REVIEW",
+      entityId: newReview.id,
+      entityRef: hotel.name,
+      summary: `Customer left ${numRating}★ mobile review on "${hotel.name}"${safeComment ? `: "${safeComment.slice(0, 100)}"` : ""}`,
+      rating: numRating,
+      details: { hotelId, hotelName: hotel.name, comment: safeComment },
+    })
+
     return NextResponse.json(
       {
         success: true,
@@ -239,6 +261,23 @@ export async function PUT(
         comment: safeComment,
         images: imageUrls !== undefined ? finalImages : existingReview.images as any
       }
+    })
+
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.CUSTOMER,
+      actorRole: UserRole.CUSTOMER,
+      actorUserId: userId,
+      partnerSector: "HOTEL",
+      channel: ActivityChannel.MOBILE_APP,
+      category: ActivityCategory.REVIEW,
+      action: "HOTEL_REVIEW_UPDATED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "HOTEL_REVIEW",
+      entityId: updatedReview.id,
+      summary: `Customer updated mobile hotel review to ${numRating}★`,
+      rating: numRating,
+      details: { hotelId, comment: safeComment },
     })
 
     return NextResponse.json({

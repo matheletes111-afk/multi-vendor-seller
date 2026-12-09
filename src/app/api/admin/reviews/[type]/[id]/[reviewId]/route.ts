@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { isAdmin } from "@/lib/rbac"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 
 type ReviewType = "product" | "service" | "hotel" | "food"
 
@@ -33,6 +35,23 @@ export async function DELETE(
       // product or service — both use the Review model
       await prisma.review.delete({ where: { id: reviewId } })
     }
+
+    scheduleActivityLog({
+      request: _request,
+      actorGroup: ActivityActorGroup.ADMIN,
+      actorRole: UserRole.ADMIN,
+      actorUserId: session.user.id,
+      actorName: session.user.name,
+      actorEmail: session.user.email,
+      channel: ActivityChannel.ADMIN_PANEL,
+      category: ActivityCategory.REVIEW,
+      action: "REVIEW_DELETED_BY_ADMIN",
+      status: ActivityStatus.INFO,
+      entityType: reviewType === "hotel" ? "HOTEL_REVIEW" : reviewType === "food" ? "FOOD_REVIEW" : "REVIEW",
+      entityId: reviewId,
+      summary: `Admin deleted a ${reviewType} review (${reviewId})`,
+      details: { reviewType, reviewId },
+    })
 
     return NextResponse.json({ success: true })
   } catch {

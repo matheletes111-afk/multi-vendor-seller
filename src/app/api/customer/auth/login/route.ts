@@ -1,7 +1,8 @@
 import { checkIpRateLimit } from "@/lib/ip-rate-limit"
 import { NextResponse, NextRequest } from "next/server"
-import { UserRole } from "@prisma/client"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import { mergeGuestCartForUser } from "@/app/api/customer/cart/merge-logic"
 import type { GuestCartItemForMerge } from "@/app/api/customer/cart/types"
 import { POST as nextAuthPost } from "@/app/api/nextauth/[...nextauth]/route"
@@ -108,6 +109,20 @@ export async function POST(request: Request) {
       } catch {
         /* use default msg */
       }
+      scheduleActivityLog({
+        request,
+        actorGroup: ActivityActorGroup.CUSTOMER,
+        actorRole: UserRole.CUSTOMER,
+        actorEmail: rawIdentifier.includes("@") ? rawIdentifier.toLowerCase() : null,
+        actorPhone: rawIdentifier.includes("@") ? null : rawIdentifier,
+        channel: ActivityChannel.WEB,
+        category: ActivityCategory.AUTH,
+        action: "LOGIN_FAILED",
+        status: ActivityStatus.FAILED,
+        entityType: "USER",
+        entityRef: rawIdentifier,
+        summary: `Failed web customer login attempt (${rawIdentifier})`,
+      })
       return NextResponse.json({ error: msg }, { status: 401 })
     }
 
@@ -147,6 +162,24 @@ export async function POST(request: Request) {
       if (items.length > 0) await mergeGuestCartForUser(user.id, items)
     }
     if (res.status === 302) {
+      if (user?.id) {
+        scheduleActivityLog({
+          request,
+          actorGroup: ActivityActorGroup.CUSTOMER,
+          actorRole: UserRole.CUSTOMER,
+          actorUserId: user.id,
+          actorEmail: user.email,
+          actorPhone: user.phone,
+          channel: ActivityChannel.WEB,
+          category: ActivityCategory.AUTH,
+          action: "USER_LOGIN",
+          status: ActivityStatus.SUCCESS,
+          entityType: "USER",
+          entityId: user.id,
+          entityRef: user.email || user.phone,
+          summary: `Customer signed in via Web (${user.email || user.phone})`,
+        })
+      }
       const headers = new Headers()
       const safeLocation = location ? getSafeRedirectUrl(location, "/", origin) : "/"
       const normalizedLocation = safeLocation !== "/customer" ? safeLocation : normalizedCallbackUrl
@@ -172,11 +205,45 @@ export async function POST(request: Request) {
       } catch {
         /* use default msg */
       }
+      scheduleActivityLog({
+        request,
+        actorGroup: ActivityActorGroup.CUSTOMER,
+        actorRole: UserRole.CUSTOMER,
+        actorUserId: user?.id || null,
+        actorEmail: user?.email || (rawIdentifier.includes("@") ? rawIdentifier.toLowerCase() : null),
+        actorPhone: user?.phone || (rawIdentifier.includes("@") ? null : rawIdentifier),
+        channel: ActivityChannel.WEB,
+        category: ActivityCategory.AUTH,
+        action: "LOGIN_FAILED",
+        status: ActivityStatus.FAILED,
+        entityType: "USER",
+        entityId: user?.id || null,
+        entityRef: rawIdentifier,
+        summary: `Failed web customer login attempt (${rawIdentifier})`,
+      })
       return NextResponse.json({ error: msg }, { status: 401 })
     }
     const url = normalizedCallbackUrl
     const headers = new Headers()
     res.headers.getSetCookie?.().forEach((c) => headers.append("Set-Cookie", c))
+    if (user?.id) {
+      scheduleActivityLog({
+        request,
+        actorGroup: ActivityActorGroup.CUSTOMER,
+        actorRole: UserRole.CUSTOMER,
+        actorUserId: user.id,
+        actorEmail: user.email,
+        actorPhone: user.phone,
+        channel: ActivityChannel.WEB,
+        category: ActivityCategory.AUTH,
+        action: "USER_LOGIN",
+        status: ActivityStatus.SUCCESS,
+        entityType: "USER",
+        entityId: user.id,
+        entityRef: user.email || user.phone,
+        summary: `Customer signed in via Web (${user.email || user.phone})`,
+      })
+    }
     return NextResponse.json({ ...data, url }, { status: res.status, headers })
   } catch (error) {
     console.error("Customer login error:", error)

@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
-import { PaymentPartnerType, UserRole } from "@prisma/client"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, PaymentPartnerType, UserRole } from "@prisma/client"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import bcrypt from "bcryptjs"
 import path from "path"
 import { uploadPublicFile } from "@/lib/upload-public-file"
@@ -430,6 +431,28 @@ export async function POST(request: Request) {
     if (shouldApplyPaymentUpdate && activePaymentUnlockId) {
       await finalizePartnerPaymentUnlock(activePaymentUnlockId, parsedPayment)
     }
+
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.RIDER,
+      actorRole: UserRole.RIDER,
+      actorUserId: userId,
+      actorName: name?.trim() || user.name,
+      actorEmail: user.email,
+      actorPhone: userUpdates.phone || user.phone,
+      partnerSector: "RIDER",
+      partnerId: rider.id,
+      partnerDisplayName: name?.trim() || user.name || rider.vehicleNumber || "Rider",
+      channel: ActivityChannel.WEB,
+      category: ActivityCategory.ONBOARDING,
+      action: "RIDER_ONBOARDING_COMPLETED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "RIDER",
+      entityId: rider.id,
+      entityRef: name?.trim() || user.name || rider.vehicleNumber,
+      summary: `Rider ${name?.trim() || user.name || rider.id} submitted onboarding via Web`,
+      details: { vehicleTypes, zonesCount: selectedZones.length },
+    })
 
     return NextResponse.json({
       success: true,

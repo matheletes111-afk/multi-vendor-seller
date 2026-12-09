@@ -1,7 +1,8 @@
 import { checkIpRateLimit } from "@/lib/ip-rate-limit"
 import { NextResponse, NextRequest } from "next/server"
-import { UserRole } from "@prisma/client"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import { POST as nextAuthPost } from "@/app/api/nextauth/[...nextauth]/route"
 import { getFirstAllowedPath } from "@/lib/permissions"
 import { buildPhoneLookupOrFilters } from "@/lib/phone-otp-lookup"
@@ -59,6 +60,20 @@ export async function POST(request: Request) {
     }
 
     if (!user) {
+      scheduleActivityLog({
+        request,
+        actorGroup: ActivityActorGroup.ADMIN,
+        actorRole: UserRole.ADMIN,
+        actorEmail: isEmail ? rawIdentifier.toLowerCase() : null,
+        actorPhone: isEmail ? null : rawIdentifier,
+        channel: ActivityChannel.ADMIN_PANEL,
+        category: ActivityCategory.AUTH,
+        action: "LOGIN_FAILED",
+        status: ActivityStatus.FAILED,
+        entityType: "USER",
+        entityRef: rawIdentifier,
+        summary: `Failed Backoffice login attempt (${rawIdentifier})`,
+      })
       return NextResponse.json(
         { error: "Invalid email/phone or password." },
         { status: 401 }
@@ -176,11 +191,47 @@ export async function POST(request: Request) {
       } catch {
         /* use default */
       }
+      scheduleActivityLog({
+        request,
+        actorGroup: ActivityActorGroup.ADMIN,
+        actorRole: UserRole.ADMIN,
+        actorUserId: user.id,
+        actorName: user.name,
+        actorEmail: user.email,
+        actorPhone: user.phone,
+        channel: ActivityChannel.ADMIN_PANEL,
+        category: ActivityCategory.AUTH,
+        action: "LOGIN_FAILED",
+        status: ActivityStatus.FAILED,
+        entityType: "USER",
+        entityId: user.id,
+        entityRef: user.email || user.phone || rawIdentifier,
+        summary: `Failed Backoffice login for ${user.name || user.email || rawIdentifier}`,
+      })
       return NextResponse.json({ error: msg }, { status: 401 })
     }
 
     const headers = new Headers()
     res.headers.getSetCookie?.().forEach((c) => headers.append("Set-Cookie", c))
+
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.ADMIN,
+      actorRole: UserRole.ADMIN,
+      actorUserId: user.id,
+      actorName: user.name,
+      actorEmail: user.email,
+      actorPhone: user.phone,
+      channel: ActivityChannel.ADMIN_PANEL,
+      category: ActivityCategory.AUTH,
+      action: "BACKOFFICE_LOGIN",
+      status: ActivityStatus.SUCCESS,
+      entityType: "USER",
+      entityId: user.id,
+      entityRef: user.email || user.phone || user.name,
+      summary: `Backoffice staff ${user.name || user.email} signed in (${user.backofficeRole?.name || "Admin"})`,
+      details: { roleName: user.backofficeRole?.name || null },
+    })
 
     return NextResponse.json(
       {

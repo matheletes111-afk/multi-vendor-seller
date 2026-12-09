@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import path from "path"
 import bcrypt from "bcryptjs"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import { isAdmin } from "@/lib/rbac"
 import { uploadPublicFile } from "@/lib/upload-public-file"
 import { sanitizeInput } from "@/lib/html-sanitization"
@@ -599,6 +601,26 @@ export async function PUT(request: NextRequest) {
       })
     }
   }
+
+  scheduleActivityLog({
+    request,
+    actorGroup: ActivityActorGroup.ADMIN,
+    actorRole: UserRole.ADMIN,
+    actorUserId: session.user.id,
+    actorName: session.user.name,
+    actorEmail: session.user.email,
+    channel: ActivityChannel.ADMIN_PANEL,
+    category: ActivityCategory.ADMIN_GOVERNANCE,
+    action: "ADMIN_SETTINGS_UPDATED",
+    status: ActivityStatus.SUCCESS,
+    entityType: "GLOBAL_SETTING",
+    summary: `Admin ${session.user.name || session.user.email} updated admin profile / global platform settings`,
+    details: {
+      updatedProfileFields: Object.keys(userData).filter((k) => k !== "password"),
+      updatedCommissionSettings: baseCommission !== undefined || productBaseCommission !== undefined || restaurantBaseCommission !== undefined || hotelBaseCommission !== undefined || serviceBaseCommission !== undefined,
+      updatedDeliveryRanges: validatedRanges !== undefined || validatedDimensionRanges !== undefined || validatedRegionCharges !== undefined,
+    },
+  })
 
   return NextResponse.json({ success: true })
 }

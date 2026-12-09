@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import path from "path"
 import bcrypt from "bcryptjs"
 import { prisma } from "@/lib/prisma"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import { uploadPublicFile } from "@/lib/upload-public-file"
 import { getMobileCustomerAuth } from "@/app/mobileapi/_helpers/customer-auth"
 import { validatePassword } from "@/lib/password-validation"
@@ -365,6 +367,24 @@ export async function PUT(request: NextRequest) {
   })
 
   const origin = getRequestPublicOrigin(request)
+  scheduleActivityLog({
+    request,
+    actorGroup: ActivityActorGroup.CUSTOMER,
+    actorRole: UserRole.CUSTOMER,
+    actorUserId: auth.userId,
+    actorName: updatedUser?.name || null,
+    actorEmail: updatedUser?.email || null,
+    actorPhone: updatedUser?.phone || null,
+    channel: ActivityChannel.MOBILE_APP,
+    category: ActivityCategory.ACCOUNT,
+    action: userData.password ? "PASSWORD_CHANGED" : "PROFILE_UPDATED",
+    status: ActivityStatus.SUCCESS,
+    entityType: "USER",
+    entityId: auth.userId,
+    entityRef: updatedUser?.email || updatedUser?.phone || updatedUser?.name,
+    summary: `Customer ${updatedUser?.name || updatedUser?.email || auth.userId} updated profile settings via Mobile App`,
+    details: { updatedFields: Object.keys(userData).filter((k) => k !== "password"), passwordChanged: Boolean(userData.password) },
+  })
   return NextResponse.json({
     success: true,
     message: "Profile updated successfully",

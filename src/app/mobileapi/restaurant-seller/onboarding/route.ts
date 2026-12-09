@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { verifyMobileHotelRestaurantAuth } from "@/lib/mobile-hotel-restaurant-auth-server";
 import { uploadPublicFile } from "@/lib/upload-public-file";
-import { UserRole, PaymentPartnerType } from "@prisma/client";
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole, PaymentPartnerType } from "@prisma/client";
+import { scheduleActivityLog } from "@/lib/activity-logger";
 import path from "path";
 import { activateRestaurantFreePlan } from "@/lib/subscriptions";
 import { HEAR_ABOUT_US_OPTIONS, formatHearAboutUs } from "@/lib/onboarding-constants";
@@ -647,6 +648,27 @@ export async function POST(request: NextRequest) {
 
             await activateRestaurantFreePlan(seller.id);
 
+            scheduleActivityLog({
+                request,
+                actorGroup: ActivityActorGroup.PARTNER,
+                actorRole: UserRole.SELLER_RESTAURANT,
+                actorUserId: user.id,
+                actorName: user.name,
+                actorEmail: user.email,
+                actorPhone: user.phone,
+                partnerSector: "RESTAURANT",
+                partnerId: seller.id,
+                partnerDisplayName: verifySeller?.businessInfo?.businessName || user.name,
+                channel: ActivityChannel.MOBILE_APP,
+                category: ActivityCategory.ONBOARDING,
+                action: "PARTNER_ONBOARDING_COMPLETED",
+                status: ActivityStatus.SUCCESS,
+                entityType: "SELLER",
+                entityId: seller.id,
+                entityRef: verifySeller?.businessInfo?.businessName || seller.id,
+                summary: `Mobile Restaurant Partner ${verifySeller?.businessInfo?.businessName || user.name || seller.id} completed onboarding`,
+            });
+
             return NextResponse.json({
                 success: true,
                 message: "Registration completed successfully",
@@ -656,6 +678,27 @@ export async function POST(request: NextRequest) {
                 },
             });
         }
+
+        scheduleActivityLog({
+            request,
+            actorGroup: ActivityActorGroup.PARTNER,
+            actorRole: UserRole.SELLER_RESTAURANT,
+            actorUserId: user.id,
+            actorName: user.name,
+            actorEmail: user.email,
+            actorPhone: user.phone,
+            partnerSector: "RESTAURANT",
+            partnerId: seller.id,
+            partnerDisplayName: seller.businessInfo?.businessName || user.name,
+            channel: ActivityChannel.MOBILE_APP,
+            category: ActivityCategory.ONBOARDING,
+            action: "ONBOARDING_STEP_SAVED",
+            status: ActivityStatus.INFO,
+            entityType: "SELLER",
+            entityId: seller.id,
+            summary: `Mobile Restaurant Partner ${seller.businessInfo?.businessName || user.name || seller.id} saved onboarding step ${step}`,
+            details: { step },
+        });
 
         return NextResponse.json({
             success: true,

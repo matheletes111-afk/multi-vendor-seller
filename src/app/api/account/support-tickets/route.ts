@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ActivityCategory, ActivityChannel, ActivityStatus } from "@prisma/client"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
@@ -141,6 +143,24 @@ export async function POST(req: NextRequest) {
         replies: [],
       }
     }
+
+    scheduleActivityLog({
+      request: req,
+      actorUserId: session.user.id,
+      actorName: senderName,
+      actorEmail: senderEmail,
+      actorPhone: senderMobile || null,
+      actorRole: (session.user as any).role || null,
+      channel: ActivityChannel.WEB,
+      category: ActivityCategory.SUPPORT,
+      action: "SUPPORT_TICKET_CREATED",
+      status: ActivityStatus.INFO,
+      entityType: "SUPPORT_TICKET",
+      entityId: ticket.id,
+      entityRef: ticket.ticketId,
+      summary: `${senderName} (${normalizedUserType}) opened support ticket [${ticket.ticketId}]`,
+      details: { ticketId: ticket.ticketId, subject: ticket.subject, userType: normalizedUserType },
+    })
 
     return NextResponse.json({
       success: true,

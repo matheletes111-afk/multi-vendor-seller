@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { verifyMobileAuth } from "@/lib/mobile-auth-server";
 import { uploadPublicFile } from "@/lib/upload-public-file";
-import { UserRole, PaymentPartnerType } from "@prisma/client";
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole, PaymentPartnerType } from "@prisma/client";
+import { scheduleActivityLog } from "@/lib/activity-logger";
 import path from "path";
 import { generateSlug } from "@/lib/utils";
 import { HEAR_ABOUT_US_OPTIONS, formatHearAboutUs } from "@/lib/onboarding-constants";
@@ -757,6 +758,31 @@ export async function POST(request: NextRequest) {
                 },
             });
         }
+
+        scheduleActivityLog({
+            request,
+            actorGroup: ActivityActorGroup.PARTNER,
+            actorRole: UserRole.SELLER_SERVICE,
+            actorUserId: user.id,
+            actorName: user.name,
+            actorEmail: user.email,
+            actorPhone: user.phone,
+            partnerSector: "SERVICE",
+            partnerId: seller.id,
+            partnerDisplayName: seller.store?.name || seller.businessInfo?.businessName || user.name,
+            channel: ActivityChannel.MOBILE_APP,
+            category: ActivityCategory.ONBOARDING,
+            action: mobileStep === 5 ? "PARTNER_ONBOARDING_COMPLETED" : "ONBOARDING_STEP_SAVED",
+            status: mobileStep === 5 ? ActivityStatus.SUCCESS : ActivityStatus.INFO,
+            entityType: "SELLER",
+            entityId: seller.id,
+            entityRef: seller.store?.name || seller.id,
+            summary:
+                mobileStep === 5
+                    ? `Mobile Service Seller ${seller.store?.name || user.name || seller.id} completed onboarding`
+                    : `Mobile Service Seller ${seller.store?.name || user.name || seller.id} saved onboarding step ${mobileStep}`,
+            details: { mobileStep, onboardingCompleted: mobileStep === 5 },
+        });
 
         return NextResponse.json({
             success: true,

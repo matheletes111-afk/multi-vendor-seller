@@ -16,7 +16,8 @@ import {
   preflightSellerBankUpdate,
 } from "@/lib/payment-lock"
 import { finalizePartnerPaymentUnlock } from "@/lib/payment-request-service"
-import { PaymentPartnerType } from "@prisma/client"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, PaymentPartnerType, UserRole } from "@prisma/client"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 
 
 export async function GET() {
@@ -744,6 +745,27 @@ export async function POST(request: NextRequest) {
         console.error("Failed to send seller onboarding completion emails:", emailErr)
       }
 
+      const verified = verifySeller as any
+      scheduleActivityLog({
+        request,
+        actorGroup: ActivityActorGroup.PARTNER,
+        actorRole: UserRole.SELLER_PRODUCT,
+        actorUserId: session.user.id,
+        actorName: session.user.name,
+        actorEmail: session.user.email,
+        partnerSector: "PRODUCT",
+        partnerId: seller.id,
+        partnerDisplayName: verified?.store?.name || verified?.businessInfo?.businessName || session.user.name,
+        channel: ActivityChannel.WEB,
+        category: ActivityCategory.ONBOARDING,
+        action: "PARTNER_ONBOARDING_COMPLETED",
+        status: ActivityStatus.SUCCESS,
+        entityType: "SELLER",
+        entityId: seller.id,
+        entityRef: verified?.store?.name || seller.id,
+        summary: `Product Seller ${verified?.store?.name || session.user.name || seller.id} completed onboarding and submitted for approval`,
+      })
+
       return NextResponse.json({ success: true, completed: true })
     }
 
@@ -751,6 +773,26 @@ export async function POST(request: NextRequest) {
     await (prisma as any).seller.update({
       where: { id: seller.id },
       data: { onboardingStep: Math.max(seller.onboardingStep, step + 1) } as any,
+    })
+
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.PARTNER,
+      actorRole: UserRole.SELLER_PRODUCT,
+      actorUserId: session.user.id,
+      actorName: session.user.name,
+      actorEmail: session.user.email,
+      partnerSector: "PRODUCT",
+      partnerId: seller.id,
+      partnerDisplayName: seller.store?.name || seller.businessInfo?.businessName || session.user.name,
+      channel: ActivityChannel.WEB,
+      category: ActivityCategory.ONBOARDING,
+      action: "ONBOARDING_STEP_SAVED",
+      status: ActivityStatus.INFO,
+      entityType: "SELLER",
+      entityId: seller.id,
+      summary: `Product Seller ${seller.store?.name || session.user.name || seller.id} saved onboarding step ${step}`,
+      details: { step },
     })
 
     return NextResponse.json({ success: true })

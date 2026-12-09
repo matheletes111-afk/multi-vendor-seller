@@ -102,3 +102,40 @@ export function buildDateRangeFilter(params: DateFilterParams): PrismaDateFilter
 
   return undefined
 }
+
+/**
+ * Resolves extended Admin Activity Log timeframe presets (including 90days, 365days,
+ * specific date, custom range, and all-time) from query parameters.
+ */
+export function resolveExtendedDateFilter(searchParams: URLSearchParams): PrismaDateFilter | undefined {
+  const timeframe = searchParams.get("timeframe")?.trim().toLowerCase() || "monthly"
+  const specificDate = searchParams.get("specificDate")?.trim() || null
+  const startDate = searchParams.get("startDate")?.trim() || null
+  const endDate = searchParams.get("endDate")?.trim() || null
+
+  if (specificDate || startDate || endDate) {
+    return buildDateRangeFilter({ specificDate, startDate, endDate })
+  }
+
+  if (timeframe === "all") {
+    return undefined
+  }
+  if (timeframe === "90days" || timeframe === "quarterly") {
+    const now = new Date()
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 90, 0, 0, 0, 0)
+    return { gte: start, lte: now }
+  }
+  if (timeframe === "365days" || timeframe === "yearly") {
+    const now = new Date()
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 365, 0, 0, 0, 0)
+    return { gte: start, lte: now }
+  }
+  if (timeframe === "specific") {
+    return buildDateRangeFilter({ timeframe: "today" })
+  }
+  if (timeframe === "custom") {
+    return buildDateRangeFilter({ timeframe: "monthly" })
+  }
+
+  return buildDateRangeFilter({ timeframe })
+}

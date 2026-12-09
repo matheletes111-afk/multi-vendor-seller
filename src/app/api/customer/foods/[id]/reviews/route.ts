@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
 import { auth } from "@/lib/auth"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 
 // POST: Add a new food review
 export async function POST(
@@ -70,6 +72,27 @@ export async function POST(
       }
     })
 
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.CUSTOMER,
+      actorRole: UserRole.CUSTOMER,
+      actorUserId: session.user.id,
+      actorName: session.user.name,
+      actorEmail: session.user.email,
+      partnerSector: "RESTAURANT",
+      partnerId: food.restaurantSellerId,
+      channel: ActivityChannel.WEB,
+      category: ActivityCategory.REVIEW,
+      action: "FOOD_REVIEW_SUBMITTED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "FOOD_REVIEW",
+      entityId: review.id,
+      entityRef: food.name,
+      summary: `Customer reviewed food "${food.name}" (${review.rating}★)${comment ? `: "${String(comment).slice(0, 100)}"` : ""}`,
+      rating: review.rating,
+      details: { foodItemId, foodName: food.name, comment: comment || null },
+    })
+
     return NextResponse.json({ success: true, data: review }, { status: 201 })
   } catch (error) {
     console.error("Web add food review error:", error)
@@ -117,6 +140,25 @@ export async function PUT(
         comment: comment !== undefined ? comment : existingReview.comment,
         images: imageUrls !== undefined ? finalImages : existingReview.images as any
       }
+    })
+
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.CUSTOMER,
+      actorRole: UserRole.CUSTOMER,
+      actorUserId: session.user.id,
+      actorName: session.user.name,
+      actorEmail: session.user.email,
+      partnerSector: "RESTAURANT",
+      channel: ActivityChannel.WEB,
+      category: ActivityCategory.REVIEW,
+      action: "FOOD_REVIEW_UPDATED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "FOOD_REVIEW",
+      entityId: updated.id,
+      summary: `Customer updated food review to ${updated.rating}★`,
+      rating: updated.rating,
+      details: { foodItemId, comment: updated.comment || null },
     })
 
     return NextResponse.json({ success: true, data: updated })

@@ -1,7 +1,8 @@
 import { checkIpRateLimit } from "@/lib/ip-rate-limit"
 import { NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
-import { UserRole } from "@prisma/client"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import bcrypt from "bcryptjs"
 import { generateMobileTokens } from "@/lib/mobile-jwt"
 import { getEquivalentPhoneVariants } from "@/lib/phone-validation"
@@ -221,6 +222,24 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     const isPasswordValid = await bcrypt.compare(password, user.password)
     if (!isPasswordValid) {
+      scheduleActivityLog({
+        request,
+        actorGroup: ActivityActorGroup.PARTNER,
+        actorRole: UserRole.SELLER_HOTEL,
+        actorUserId: user.id,
+        actorName: user.name,
+        actorEmail: user.email,
+        actorPhone: user.phone,
+        partnerSector: "HOTEL",
+        channel: ActivityChannel.MOBILE_APP,
+        category: ActivityCategory.AUTH,
+        action: "LOGIN_FAILED",
+        status: ActivityStatus.FAILED,
+        entityType: "USER",
+        entityId: user.id,
+        entityRef: user.email || user.phone || identifier,
+        summary: `Failed mobile Hotel Seller password attempt (${identifier})`,
+      })
       return NextResponse.json<ErrorResponse>(
         { 
           success: false,

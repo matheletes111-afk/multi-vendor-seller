@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
+import { resolveActorGroupFromRole, resolvePartnerSectorFromRole, scheduleActivityLog } from "@/lib/activity-logger"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
@@ -85,6 +87,26 @@ export async function POST(req: NextRequest) {
         replies: [],
       }
     }
+
+    const supportRole = validUserTypes.includes(normalizedUserType) ? (normalizedUserType as UserRole) : UserRole.CUSTOMER
+    scheduleActivityLog({
+      request: req,
+      actorGroup: resolveActorGroupFromRole(supportRole),
+      actorRole: supportRole,
+      actorName: name.trim(),
+      actorEmail: email.trim().toLowerCase(),
+      actorPhone: mobile.trim(),
+      partnerSector: resolvePartnerSectorFromRole(supportRole),
+      channel: ActivityChannel.MOBILE_APP,
+      category: ActivityCategory.SUPPORT,
+      action: "SUPPORT_TICKET_CREATED",
+      status: ActivityStatus.INFO,
+      entityType: "SUPPORT_TICKET",
+      entityId: createdTicket.id || ticketId,
+      entityRef: createdTicket.ticketId || ticketId,
+      summary: `${name.trim()} submitted mobile support inquiry [${createdTicket.ticketId}]`,
+      details: { userType: normalizedUserType, source: "PUBLIC" },
+    })
 
     return NextResponse.json({
       success: true,

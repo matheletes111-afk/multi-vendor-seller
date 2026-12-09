@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import { isSuperAdmin } from "@/lib/rbac"
 import bcrypt from "bcryptjs"
 import { generateSecurePassword } from "@/lib/password-utils"
@@ -145,6 +147,24 @@ export async function PATCH(
       },
     })
 
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.ADMIN,
+      actorRole: UserRole.ADMIN,
+      actorUserId: session.user.id,
+      actorName: session.user.name,
+      actorEmail: session.user.email,
+      channel: ActivityChannel.ADMIN_PANEL,
+      category: ActivityCategory.ADMIN_GOVERNANCE,
+      action: resetPassword ? "BACKOFFICE_USER_PASSWORD_RESET" : "BACKOFFICE_USER_UPDATED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "USER",
+      entityId: updated.id,
+      entityRef: updated.email || updated.name,
+      summary: `Super Admin ${resetPassword ? "reset password for" : "updated"} staff account ${updated.email || updated.name}`,
+      details: { roleId: updated.backofficeRoleId, resetPassword: Boolean(resetPassword) },
+    })
+
     return NextResponse.json({
       success: true,
       user: updated,
@@ -197,6 +217,22 @@ export async function DELETE(
     // Delete user
     await prisma.user.delete({
       where: { id },
+    })
+
+    scheduleActivityLog({
+      actorGroup: ActivityActorGroup.ADMIN,
+      actorRole: UserRole.ADMIN,
+      actorUserId: session.user.id,
+      actorName: session.user.name,
+      actorEmail: session.user.email,
+      channel: ActivityChannel.ADMIN_PANEL,
+      category: ActivityCategory.ADMIN_GOVERNANCE,
+      action: "BACKOFFICE_USER_DELETED",
+      status: ActivityStatus.INFO,
+      entityType: "USER",
+      entityId: id,
+      entityRef: user.email || user.name,
+      summary: `Super Admin removed staff account ${user.email || user.name}`,
     })
 
     return NextResponse.json({

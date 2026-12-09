@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { getMobileRiderAuth } from "@/app/mobileapi/_helpers/rider-auth"
 import { prisma } from "@/lib/prisma"
 import { sendPushNotification } from "@/lib/firebase-messaging"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 
 const SOCKET_SERVER_URL =
   process.env.SOCKET_SERVER_INTERNAL_URL ||
@@ -121,7 +123,7 @@ async function handleUpdateStatus(request: NextRequest) {
 
     const currentRider = await prisma.rider.findUnique({
       where: { id: authResult.rider.id },
-      select: { id: true, deviceTokens: true },
+      select: { id: true, isOnline: true, deviceTokens: true },
     })
 
     let existingDevices: any[] = Array.isArray(currentRider?.deviceTokens)
@@ -245,6 +247,24 @@ async function handleUpdateStatus(request: NextRequest) {
           timestamp: Date.now(),
         }),
       }).catch(() => {})
+    }
+
+    if (currentRider && currentRider.isOnline !== updatedRider.isOnline) {
+      scheduleActivityLog({
+        request,
+        actorGroup: ActivityActorGroup.RIDER,
+        actorRole: UserRole.RIDER,
+        actorUserId: authResult.userId,
+        partnerSector: "RIDER",
+        partnerId: updatedRider.id,
+        channel: ActivityChannel.MOBILE_APP,
+        category: ActivityCategory.DELIVERY,
+        action: updatedRider.isOnline ? "RIDER_WENT_ONLINE" : "RIDER_WENT_OFFLINE",
+        status: ActivityStatus.INFO,
+        entityType: "RIDER",
+        entityId: updatedRider.id,
+        summary: `Rider went ${updatedRider.isOnline ? "ONLINE" : "OFFLINE"} on Mobile App`,
+      })
     }
 
     return NextResponse.json({

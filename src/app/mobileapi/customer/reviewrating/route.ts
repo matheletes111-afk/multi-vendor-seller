@@ -1,9 +1,11 @@
 import path from "path"
 import { NextRequest, NextResponse } from "next/server"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
 import { verifyMobileAccessToken } from "@/lib/mobile-jwt"
 import { getSellerSubscription, canReceiveReviews } from "@/lib/subscriptions"
 import { uploadPublicFile } from "@/lib/upload-public-file"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 
 const MAX_FILE_SIZE = 5 * 1024 * 1024 // 5MB
 const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"]
@@ -193,6 +195,24 @@ export async function POST(
       select: { id: true }
     })
 
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.CUSTOMER,
+      actorRole: UserRole.CUSTOMER,
+      actorUserId: userId,
+      partnerSector: orderItem.serviceId ? "SERVICE" : "PRODUCT",
+      partnerId: orderItem.sellerId,
+      channel: ActivityChannel.MOBILE_APP,
+      category: ActivityCategory.REVIEW,
+      action: "REVIEW_SUBMITTED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "REVIEW",
+      entityId: newReview.id,
+      summary: `Customer left a ${numRating}★ mobile review${safeComment ? `: "${safeComment.slice(0, 100)}"` : ""}`,
+      rating: numRating,
+      details: { productId: orderItem.productId, serviceId: orderItem.serviceId, orderItemId: orderItem.id, comment: safeComment || null },
+    })
+
     return NextResponse.json(
       { 
         success: true, 
@@ -362,6 +382,24 @@ export async function PATCH(
       where: { orderItemId: orderItem.id },
       data: updateData,
       select: { id: true }
+    })
+
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.CUSTOMER,
+      actorRole: UserRole.CUSTOMER,
+      actorUserId: userId,
+      partnerSector: orderItem.serviceId ? "SERVICE" : "PRODUCT",
+      partnerId: orderItem.sellerId,
+      channel: ActivityChannel.MOBILE_APP,
+      category: ActivityCategory.REVIEW,
+      action: "REVIEW_UPDATED",
+      status: ActivityStatus.SUCCESS,
+      entityType: "REVIEW",
+      entityId: updated.id,
+      summary: `Customer updated mobile review to ${numRating}★${safeComment ? `: "${safeComment.slice(0, 100)}"` : ""}`,
+      rating: numRating,
+      details: { orderItemId: orderItem.id, comment: safeComment || null },
     })
 
     return NextResponse.json({

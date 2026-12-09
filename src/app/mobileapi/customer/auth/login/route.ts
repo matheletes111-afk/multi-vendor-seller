@@ -1,7 +1,8 @@
 import { checkIpRateLimit } from "@/lib/ip-rate-limit"
 import { NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
-import { UserRole } from "@prisma/client"
+import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, UserRole } from "@prisma/client"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 import bcrypt from "bcryptjs"
 import { generateMobileTokens } from "@/lib/mobile-jwt"
 import { getEquivalentPhoneVariants } from "@/lib/phone-validation"
@@ -177,6 +178,23 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
     // Verify password
     const isValidPassword = await bcrypt.compare(password, user.password)
     if (!isValidPassword) {
+      scheduleActivityLog({
+        request,
+        actorGroup: ActivityActorGroup.CUSTOMER,
+        actorRole: UserRole.CUSTOMER,
+        actorUserId: user.id,
+        actorName: user.name,
+        actorEmail: user.email,
+        actorPhone: user.phone,
+        channel: ActivityChannel.MOBILE_APP,
+        category: ActivityCategory.AUTH,
+        action: "LOGIN_FAILED",
+        status: ActivityStatus.FAILED,
+        entityType: "USER",
+        entityId: user.id,
+        entityRef: user.email || user.phone,
+        summary: `Failed mobile login attempt for customer ${user.email || user.phone}`,
+      })
       return NextResponse.json<ErrorResponse>(
         { 
           success: false,
@@ -234,6 +252,24 @@ export async function POST(request: Request): Promise<NextResponse<ApiResponse>>
       },
     })
   
+
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.CUSTOMER,
+      actorRole: UserRole.CUSTOMER,
+      actorUserId: user.id,
+      actorName: user.name,
+      actorEmail: user.email,
+      actorPhone: user.phone,
+      channel: ActivityChannel.MOBILE_APP,
+      category: ActivityCategory.AUTH,
+      action: "USER_LOGIN",
+      status: ActivityStatus.SUCCESS,
+      entityType: "USER",
+      entityId: user.id,
+      entityRef: user.email || user.phone || user.name,
+      summary: `Customer ${user.name || user.email || user.phone} signed in via Mobile App`,
+    })
 
     // Return success response
     return NextResponse.json<SuccessResponse>(

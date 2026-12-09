@@ -14,7 +14,8 @@ import {
   isRiderAccepted,
 } from "@/lib/payment-lock"
 import { finalizePartnerPaymentUnlock } from "@/lib/payment-request-service"
-import { PaymentPartnerType } from "@prisma/client"
+import { PaymentPartnerType, ActivityActorGroup, ActivityCategory, ActivityChannel, UserRole } from "@prisma/client"
+import { scheduleActivityLog } from "@/lib/activity-logger"
 
 function getSafeFileExt(file: File, fallbackExt: string): string {
   const ext = path.extname(file.name || "").toLowerCase()
@@ -563,6 +564,27 @@ export async function POST(request: NextRequest) {
         passwordHash: finalPasswordHash,
       })
     }
+
+    scheduleActivityLog({
+      request,
+      actorGroup: ActivityActorGroup.RIDER,
+      actorRole: UserRole.RIDER,
+      actorUserId: userId,
+      actorName: userUpdates.name || user.name,
+      actorEmail: userUpdates.email !== undefined ? userUpdates.email : user.email,
+      actorPhone: userUpdates.phone !== undefined ? userUpdates.phone : user.phone,
+      partnerSector: "RIDER",
+      partnerId: updatedRider.id,
+      partnerDisplayName: userUpdates.name || user.name,
+      category: ActivityCategory.ACCOUNT,
+      action: userUpdates.password ? "PASSWORD_CHANGED" : "SETTINGS_UPDATED",
+      channel: ActivityChannel.MOBILE_APP,
+      entityType: "Rider",
+      entityId: updatedRider.id,
+      summary: userUpdates.password
+        ? "Rider changed password via mobile settings"
+        : "Rider updated profile, vehicle, documents or zone settings via mobile",
+    })
 
     return NextResponse.json({
       success: true,
