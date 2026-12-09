@@ -5,6 +5,7 @@ import { uploadPublicFile } from "@/lib/upload-public-file"
 import path from "path"
 import { sanitizeInput } from "@/lib/html-sanitization"
 import { computeFoodDiscount, readSellingPriceField, readImageUrlsField } from "@/lib/food-pricing"
+import { handleSellerCatalogDelete, parseDeleteRequestPayload } from "@/lib/seller-bulk-delete"
 
 const MAX_BYTES = 10 * 1024 * 1024 // 10 MB limit for incoming images (auto-compressed down to 1-2MB WebP)
 const ALLOWED_IMAGE_TYPES = [
@@ -235,19 +236,14 @@ export async function DELETE(
     }
 
     const { id } = await params
-    const foodItem = await prisma.foodItem.findFirst({
-      where: { id, restaurantSellerId: seller.id, isDeleted: false }
+    const parsed = await parseDeleteRequestPayload(request, id)
+    return await handleSellerCatalogDelete({
+      entity: "FOOD",
+      sellerId: seller.id,
+      isSuspended: seller.isSuspended,
+      ...parsed,
+      isSingle: true,
     })
-    if (!foodItem) {
-      return NextResponse.json({ success: false, error: "Food item not found" }, { status: 404 })
-    }
-
-    await prisma.foodItem.update({
-      where: { id },
-      data: { isDeleted: true }
-    })
-
-    return NextResponse.json({ success: true, message: "Food item deleted successfully" })
   } catch (error) {
     console.error("Web delete food item error:", error)
     return NextResponse.json({ success: false, error: "Internal server error" }, { status: 500 })

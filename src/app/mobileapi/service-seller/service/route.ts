@@ -5,6 +5,7 @@ import { getMobileSellerAuth } from "../../_helpers/seller-auth"
 import { checkServiceLimit } from "@/lib/subscriptions"
 import { processHybridServiceRequest } from "../../_helpers/service-upload"
 import { sanitizeInput } from "@/lib/html-sanitization"
+import { handleSellerCatalogDelete, parseDeleteRequestPayload } from "@/lib/seller-bulk-delete"
 
 export const dynamic = 'force-dynamic'
 
@@ -181,7 +182,7 @@ export async function POST(request: NextRequest) {
 
 /**
  * DELETE /mobileapi/service-seller/service
- * Bulk delete services.
+ * 2-step bulk soft-delete services (protects customer-booked services).
  */
 export async function DELETE(request: NextRequest) {
   const authStatus = await getMobileSellerAuth(request, UserRole.SELLER_SERVICE)
@@ -196,26 +197,12 @@ export async function DELETE(request: NextRequest) {
     const seller = await prisma.seller.findUnique({ where: { userId } })
     if (!seller) return NextResponse.json({ success: false, error: "Seller not found" }, { status: 404 })
 
-    const body = await request.json().catch(() => ({}))
-    const { ids } = body
-
-    if (!Array.isArray(ids) || ids.length === 0) {
-      return NextResponse.json({ success: false, error: "No service IDs provided" }, { status: 400 })
-    }
-
-    const result = await prisma.service.updateMany({
-      where: {
-        id: { in: ids },
-        sellerId: seller.id,
-        isDeleted: false,
-      },
-      data: { isDeleted: true },
-    })
-
-    return NextResponse.json({
-      success: true,
-      message: `Successfully deleted ${result.count} service(s)`,
-      data: { count: result.count }
+    const parsed = await parseDeleteRequestPayload(request)
+    return await handleSellerCatalogDelete({
+      entity: "SERVICE",
+      sellerId: seller.id,
+      isSuspended: seller.isSuspended,
+      ...parsed,
     })
   } catch (error) {
     console.error("Mobile bulk delete services error:", error)

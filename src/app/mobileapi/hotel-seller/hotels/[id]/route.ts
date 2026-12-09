@@ -5,6 +5,7 @@ import { getMobileHotelRestaurantSellerAuth } from "../../../_helpers/hotel-rest
 import { uploadPublicFile } from "@/lib/upload-public-file"
 import path from "path"
 import { sanitizeInput } from "@/lib/html-sanitization"
+import { handleSellerCatalogDelete, parseDeleteRequestPayload } from "@/lib/seller-bulk-delete"
 
 export const dynamic = 'force-dynamic'
 
@@ -144,6 +145,31 @@ export async function PUT(
       }
     }
 
+    const roomsToDeleteIds = roomsList
+      .filter((r: any) => typeof r?.id === "string" && r.id && r.isDeleted)
+      .map((r: any) => r.id as string)
+    if (roomsToDeleteIds.length > 0) {
+      const bookedRooms = await prisma.room.findMany({
+        where: {
+          id: { in: roomsToDeleteIds },
+          hotelId: id,
+          bookings: { some: {} },
+        },
+        select: { id: true, name: true, _count: { select: { bookings: true } } },
+      })
+      if (bookedRooms.length > 0) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Cannot remove room(s) because customer bookings exist: ${bookedRooms
+              .map((r) => `${r.name} (${r._count.bookings} booking${r._count.bookings === 1 ? "" : "s"})`)
+              .join(", ")}`,
+          },
+          { status: 409 }
+        )
+      }
+    }
+
     const amenities = amenitiesRaw ? JSON.parse(amenitiesRaw) : undefined
     const existingImages = existingImagesRaw ? JSON.parse(existingImagesRaw) : (existingHotel.images as string[])
 
@@ -256,8 +282,8 @@ export async function PUT(
         const { action, roomData, roomImageUrls } = item
         if (action === "delete") {
           await tx.room.update({
-            where: { id: roomData.id },
-            data: { isDeleted: true }
+            where: { id: roomData.id, hotelId: id },
+            data: { isDeleted: true, isActive: false }
           })
         } else if (action === "update") {
           await tx.room.update({
@@ -302,7 +328,7 @@ export async function PUT(
 
 /**
  * DELETE /mobileapi/hotel-seller/hotels/[id]
- * Soft-delete a hotel.
+ * Soft-delete a hotel (protects customer-booked hotels; supports 2-step confirm).
  */
 export async function DELETE(
   request: NextRequest,
@@ -328,20 +354,14 @@ export async function DELETE(
       return NextResponse.json({ success: false, error: "Seller profile not found" }, { status: 404 })
     }
 
-    const hotel = await prisma.hotel.findFirst({
-      where: { id: id, hotelSellerId: seller.id, isDeleted: false }
+    const parsed = await parseDeleteRequestPayload(request, id)
+    return await handleSellerCatalogDelete({
+      entity: "HOTEL",
+      sellerId: seller.id,
+      isSuspended: seller.isSuspended,
+      ...parsed,
+      isSingle: true,
     })
-
-    if (!hotel) {
-      return NextResponse.json({ success: false, error: "Hotel not found" }, { status: 404 })
-    }
-
-    await prisma.hotel.update({
-      where: { id: id },
-      data: { isDeleted: true }
-    })
-
-    return NextResponse.json({ success: true, message: "Hotel deleted successfully" })
   } catch (error) {
     console.error("Mobile delete hotel error:", error)
     return NextResponse.json({ success: false, error: "Failed to delete hotel" }, { status: 500 })

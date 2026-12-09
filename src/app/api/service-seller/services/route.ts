@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { isServiceSeller } from "@/lib/rbac"
 import { getPaginationFromSearchParams } from "@/lib/admin-pagination"
+import { handleSellerCatalogDelete, parseDeleteRequestPayload } from "@/lib/seller-bulk-delete"
 
 export async function GET(request: NextRequest) {
   const session = await auth()
@@ -180,6 +181,37 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Service with this name already exists" }, { status: 400 })
     }
     return NextResponse.json({ error: `Failed to create service: ${error.message || "Unknown error"}` }, { status: 500 })
+  }
+}
+
+/** DELETE multiple services (2-step bulk soft-delete with customer order protection). */
+export async function DELETE(request: NextRequest) {
+  const session = await auth()
+  if (!session?.user || !isServiceSeller(session.user)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  }
+
+  const seller = await prisma.seller.findUnique({ where: { userId: session.user.id } })
+  if (!seller) {
+    return NextResponse.json({ error: "Seller not found" }, { status: 404 })
+  }
+
+  try {
+    const parsed = await parseDeleteRequestPayload(request)
+    const response = await handleSellerCatalogDelete({
+      entity: "SERVICE",
+      sellerId: seller.id,
+      isSuspended: seller.isSuspended,
+      ...parsed,
+    })
+    if (parsed.confirmStep === 2 && response.status < 300) {
+      const { revalidatePath } = await import("next/cache")
+      revalidatePath("/service-seller/services")
+    }
+    return response
+  } catch (error) {
+    console.error("Bulk delete services error:", error)
+    return NextResponse.json({ error: "Failed to delete services" }, { status: 500 })
   }
 }
 

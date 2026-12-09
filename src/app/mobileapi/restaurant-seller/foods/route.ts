@@ -7,6 +7,7 @@ import path from "path"
 import { sanitizeInput } from "@/lib/html-sanitization"
 import { checkRestaurantFoodLimit } from "@/lib/subscriptions"
 import { computeFoodDiscount, readSellingPriceField, readImageUrlsField } from "@/lib/food-pricing"
+import { handleSellerCatalogDelete, parseDeleteRequestPayload } from "@/lib/seller-bulk-delete"
 
 export const dynamic = "force-dynamic"
 
@@ -84,18 +85,15 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ success: false, error: "Seller profile not found" }, { status: 404 })
     }
 
-    const limitCheck = await checkRestaurantFoodLimit(seller.id)
-    if (!limitCheck.allowed) {
-      return NextResponse.json(
-        { success: false, error: `Food item limit reached (${limitCheck.limit}). Please upgrade or recharge your plan.` },
-        { status: 403 }
-      )
-    }
-
     const foods = await prisma.foodItem.findMany({
       where: {
         restaurantSellerId: seller.id,
         isDeleted: false
+      },
+      include: {
+        _count: {
+          select: { orderItems: true }
+        }
       },
       orderBy: { createdAt: "desc" }
     })
@@ -136,6 +134,16 @@ export async function POST(request: NextRequest) {
 
     if (!seller) {
       return NextResponse.json({ success: false, error: "Seller profile not found" }, { status: 404 })
+    }
+    if (seller.isSuspended) {
+      return NextResponse.json({ success: false, error: "Your seller account has been suspended." }, { status: 403 })
+    }
+    const limitCheck = await checkRestaurantFoodLimit(seller.id)
+    if (!limitCheck.allowed) {
+      return NextResponse.json(
+        { success: false, error: `Food item limit reached (${limitCheck.limit}). Please upgrade or recharge your plan.` },
+        { status: 403 }
+      )
     }
 
     const formData = await request.formData()
@@ -214,5 +222,39 @@ export async function POST(request: NextRequest) {
   } catch (error: any) {
     console.error("Mobile create food item error:", error)
     return NextResponse.json({ success: false, error: error?.message || "Internal server error" }, { status: 500 })
+  }
+}
+
+/**
+ * DELETE /mobileapi/restaurant-seller/foods
+ * 2-step bulk soft-delete food items (protects customer-ordered dishes).
+ */
+export async function DELETE(request: NextRequest) {
+  const authStatus = getMobileHotelRestaurantSellerAuth(request, UserRole.SELLER_RESTAURANT)
+  if (!authStatus.ok) {
+    if (authStatus.error === "unauthorized") {
+      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 })
+    }
+    return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 })
+  }
+
+  try {
+    const seller = await prisma.restaurantSeller.findUnique({
+      where: { userId: authStatus.userId },
+    })
+    if (!seller) {
+      return NextResponse.json({ success: false, error: "Seller profile not found" }, { status: 404 })
+    }
+
+    const parsed = await parseDeleteRequestPayload(request)
+    return await handleSellerCatalogDelete({
+      entity: "FOOD",
+      sellerId: seller.id,
+      isSuspended: seller.isSuspended,
+      ...parsed,
+    })
+  } catch (error) {
+    console.error("Mobile bulk delete food items error:", error)
+    return NextResponse.json({ success: false, error: "Failed to delete food items" }, { status: 500 })
   }
 }

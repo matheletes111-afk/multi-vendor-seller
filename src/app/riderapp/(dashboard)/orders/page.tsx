@@ -7,11 +7,25 @@ export const metadata = {
   description: "View and manage active and completed order deliveries.",
 }
 
-export default async function RiderOrdersPage() {
+export default async function RiderOrdersPage({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>> | Record<string, string | string[] | undefined>
+}) {
   const session = await auth()
   if (!session?.user || session.user.role !== "RIDER") {
     redirect("/riderapp/login")
   }
 
-  return <RiderOrdersClient />
+  const sp = searchParams ? await Promise.resolve(searchParams) : {}
+  const pickStr = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) || ""
+
+  return (
+    <RiderOrdersClient
+      initialTab={pickStr(sp.tab) || "active"}
+      initialPeriod={pickStr(sp.period) || "all"}
+      initialStartDate={pickStr(sp.startDate)}
+      initialEndDate={pickStr(sp.endDate)}
+    />
+  )
 }

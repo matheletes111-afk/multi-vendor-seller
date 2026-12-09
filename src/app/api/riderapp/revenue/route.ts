@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
+import {
+  computeRiderDeliveryStatsFromAssignments,
+  parseRiderDateRange,
+} from "@/lib/rider-delivery-stats"
 
 export async function GET(req: NextRequest) {
   try {
@@ -30,23 +34,21 @@ export async function GET(req: NextRequest) {
 
     const { searchParams } = new URL(req.url)
     const statusParam = (searchParams.get("status") || "all").toLowerCase() // all, delivered, inprogress
-    const periodParam = (searchParams.get("period") || "all").toLowerCase() // all, today, week, month
+    const periodParam = (searchParams.get("period") || "all").toLowerCase() // all, today, yesterday, week, this_week, month, last_30_days, custom
+    const startDateParam = searchParams.get("startDate")
+    const endDateParam = searchParams.get("endDate")
     const searchQuery = (searchParams.get("search") || "").trim().toLowerCase()
 
-    // Build Date Filter based on period
-    let dateFilter: any = undefined
-    const now = new Date()
-    if (periodParam === "today") {
-      const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-      dateFilter = { gte: startOfDay }
-    } else if (periodParam === "week") {
-      const startOfWeek = new Date(now)
-      startOfWeek.setDate(now.getDate() - 7)
-      dateFilter = { gte: startOfWeek }
-    } else if (periodParam === "month") {
-      const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1)
-      dateFilter = { gte: startOfMonth }
+    // Build Date Filter based on period or custom range
+    const parsedRange = parseRiderDateRange({
+      period: periodParam,
+      startDate: startDateParam,
+      endDate: endDateParam,
+    })
+    if (!parsedRange.ok) {
+      return NextResponse.json({ success: false, error: parsedRange.error }, { status: 400 })
     }
+    const dateFilter = parsedRange.prismaFilter
 
     // Build Status Filter
     let statusFilter: any = undefined
@@ -65,13 +67,17 @@ export async function GET(req: NextRequest) {
 
     if (dateFilter) {
       if (statusParam === "delivered") {
-        whereClause.deliveredAt = dateFilter
+        whereClause.OR = [
+          { deliveredAt: dateFilter },
+          { AND: [{ deliveredAt: null }, { offeredAt: dateFilter }] },
+        ]
       } else if (statusParam === "inprogress") {
         whereClause.offeredAt = dateFilter
       } else {
         whereClause.OR = [
-          { deliveredAt: dateFilter },
-          { offeredAt: dateFilter },
+          { status: "DELIVERED", deliveredAt: dateFilter },
+          { status: "DELIVERED", deliveredAt: null, offeredAt: dateFilter },
+          { status: { not: "DELIVERED" }, offeredAt: dateFilter },
         ]
       }
     }
@@ -295,6 +301,11 @@ export async function GET(req: NextRequest) {
       }),
     ])
 
+    const deliveryStats = computeRiderDeliveryStatsFromAssignments(allRiderAssignments, {
+      selectedRange: parsedRange,
+      includeBreakdown: true,
+    })
+
     return NextResponse.json({
       success: true,
       summary: {
@@ -312,6 +323,17 @@ export async function GET(req: NextRequest) {
         hasPendingPayoutRequest: Boolean(pendingPayoutRequest),
         pendingPayoutRequest,
       },
+      deliveryStats: {
+        daily: deliveryStats.daily,
+        weekly: deliveryStats.weekly,
+        thisWeek: deliveryStats.thisWeek,
+        monthly: deliveryStats.monthly,
+        last30Days: deliveryStats.last30Days,
+        allTime: deliveryStats.allTime,
+        custom: deliveryStats.custom,
+        selectedRange: deliveryStats.selectedRange,
+      },
+      dailyBreakdown: deliveryStats.dailyBreakdown,
       recentTransactions,
       riderBankDetails: {
         paymentOption: rider.paymentOption,
@@ -324,7 +346,10 @@ export async function GET(req: NextRequest) {
       },
       filters: {
         status: statusParam,
-        period: periodParam,
+        period: parsedRange.period,
+        startDate: parsedRange.startDate ? parsedRange.startDate.toISOString() : null,
+        endDate: parsedRange.endDate ? parsedRange.endDate.toISOString() : null,
+        isCustom: parsedRange.isCustom,
         search: searchQuery,
       },
       count: deliveries.length,

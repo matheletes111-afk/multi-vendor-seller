@@ -7,6 +7,7 @@ import path from "path"
 import { checkHotelLimit, checkHotelRoomLimit } from "@/lib/subscriptions"
 import { sanitizeInput } from "@/lib/html-sanitization"
 import { getPaginationFromSearchParams } from "@/lib/admin-pagination"
+import { handleSellerCatalogDelete, parseDeleteRequestPayload } from "@/lib/seller-bulk-delete"
 
 export const dynamic = 'force-dynamic'
 
@@ -134,7 +135,7 @@ export async function GET(request: NextRequest) {
         orderBy: { createdAt: "desc" },
         include: {
           _count: {
-            select: { rooms: true }
+            select: { rooms: true, bookings: true }
           }
         }
       }),
@@ -325,5 +326,39 @@ export async function POST(request: NextRequest) {
   } catch (error: any) {
     console.error("Mobile create hotel error:", error)
     return NextResponse.json({ success: false, error: error.message || "Failed to create hotel" }, { status: 500 })
+  }
+}
+
+/**
+ * DELETE /mobileapi/hotel-seller/hotels
+ * 2-step bulk soft-delete hotels (protects customer-booked hotels).
+ */
+export async function DELETE(request: NextRequest) {
+  const authStatus = getMobileHotelRestaurantSellerAuth(request, UserRole.SELLER_HOTEL)
+  if (!authStatus.ok) {
+    if (authStatus.error === "unauthorized") {
+      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 })
+    }
+    return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 })
+  }
+
+  try {
+    const seller = await prisma.hotelSeller.findUnique({
+      where: { userId: authStatus.userId },
+    })
+    if (!seller) {
+      return NextResponse.json({ success: false, error: "Seller profile not found" }, { status: 404 })
+    }
+
+    const parsed = await parseDeleteRequestPayload(request)
+    return await handleSellerCatalogDelete({
+      entity: "HOTEL",
+      sellerId: seller.id,
+      isSuspended: seller.isSuspended,
+      ...parsed,
+    })
+  } catch (error: any) {
+    console.error("Mobile bulk delete hotels error:", error)
+    return NextResponse.json({ success: false, error: "Failed to delete hotels" }, { status: 500 })
   }
 }

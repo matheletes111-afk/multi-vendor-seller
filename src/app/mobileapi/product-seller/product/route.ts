@@ -11,6 +11,7 @@ import {
   type NormalizedVariant,
   type VariantInput,
 } from "@/lib/product-seller-product-payload"
+import { handleSellerCatalogDelete, parseDeleteRequestPayload } from "@/lib/seller-bulk-delete"
 
 export const dynamic = 'force-dynamic'
 
@@ -249,7 +250,7 @@ export async function POST(request: NextRequest) {
 
 /**
  * DELETE /mobileapi/product-seller/product
- * Bulk soft-delete products.
+ * 2-step bulk soft-delete products (protects customer-ordered products).
  */
 export async function DELETE(request: NextRequest) {
   const authStatus = await getMobileSellerAuth(request, UserRole.SELLER_PRODUCT)
@@ -264,26 +265,12 @@ export async function DELETE(request: NextRequest) {
     const seller = await prisma.seller.findUnique({ where: { userId } })
     if (!seller) return NextResponse.json({ success: false, error: "Seller not found" }, { status: 404 })
 
-    const body = await request.json().catch(() => ({}))
-    const { ids } = body
-
-    if (!Array.isArray(ids) || ids.length === 0) {
-      return NextResponse.json({ success: false, error: "No product IDs provided" }, { status: 400 })
-    }
-
-    const result = await prisma.product.updateMany({
-      where: {
-        id: { in: ids },
-        sellerId: seller.id,
-        isDeleted: false,
-      },
-      data: { isDeleted: true },
-    })
-
-    return NextResponse.json({
-      success: true,
-      message: `Successfully deleted ${result.count} product(s)`,
-      data: { count: result.count }
+    const parsed = await parseDeleteRequestPayload(request)
+    return await handleSellerCatalogDelete({
+      entity: "PRODUCT",
+      sellerId: seller.id,
+      isSuspended: seller.isSuspended,
+      ...parsed,
     })
   } catch (error) {
     console.error("Mobile bulk delete error:", error)

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { isServiceSeller } from "@/lib/rbac"
+import { handleSellerCatalogDelete, parseDeleteRequestPayload } from "@/lib/seller-bulk-delete"
 
 export async function GET(
   _request: NextRequest,
@@ -41,7 +42,7 @@ export async function GET(
 }
 
 export async function DELETE(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const session = await auth()
@@ -49,18 +50,25 @@ export async function DELETE(
   const { id } = await params
   const seller = await prisma.seller.findUnique({ where: { userId: session.user.id } })
   if (!seller) return NextResponse.json({ error: "Seller not found" }, { status: 404 })
-  const service = await prisma.service.findFirst({ where: { id, sellerId: seller.id } })
-  if (!service) return NextResponse.json({ error: "Service not found" }, { status: 404 })
-  const deletedSlug = `${service.slug}-deleted-${Date.now()}`
-  await prisma.service.update({ 
-    where: { id },
-    data: { 
-      isDeleted: true,
-      isActive: false,
-      slug: deletedSlug
-    } 
-  })
-  return NextResponse.json({ success: true })
+
+  try {
+    const parsed = await parseDeleteRequestPayload(request, id)
+    const response = await handleSellerCatalogDelete({
+      entity: "SERVICE",
+      sellerId: seller.id,
+      isSuspended: seller.isSuspended,
+      ...parsed,
+      isSingle: true,
+    })
+    if (parsed.confirmStep !== 1 && response.status < 300) {
+      const { revalidatePath } = await import("next/cache")
+      revalidatePath("/service-seller/services")
+    }
+    return response
+  } catch (error) {
+    console.error("Delete service error:", error)
+    return NextResponse.json({ error: "Failed to delete service" }, { status: 500 })
+  }
 }
 
 export async function PUT(

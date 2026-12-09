@@ -43,11 +43,27 @@ export async function POST(
     )
   }
 
+  // Restore clean slug if available, otherwise ensure uniqueness for this seller
+  const baseSlug =
+    product.slug.replace(/-deleted-\d+(?:-[a-z0-9]+)?$/i, "") || product.slug
+  const slugConflict = await prisma.product.findFirst({
+    where: {
+      sellerId: seller.id,
+      slug: baseSlug,
+      id: { not: id },
+    },
+    select: { id: true },
+  })
+  const restoredSlug = slugConflict
+    ? `${baseSlug.slice(0, 120)}-${Date.now().toString(36)}`
+    : baseSlug
+
   const restored = await prisma.product.update({
     where: { id },
     data: {
       isDeleted: false,
       isActive: true,
+      slug: restoredSlug,
     },
     include: {
       category: true,

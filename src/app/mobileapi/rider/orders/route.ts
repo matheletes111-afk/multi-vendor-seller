@@ -1,10 +1,16 @@
 import { NextRequest, NextResponse } from "next/server"
 import { getMobileRiderAuth } from "../../_helpers/rider-auth"
 import { prisma } from "@/lib/prisma"
+import { DeliveryAssignmentStatus, Prisma } from "@prisma/client"
 import {
   buildEnrichedAssignmentPayload,
   resolveManyAssignmentLocations,
 } from "@/lib/order-location"
+import {
+  buildRiderAssignmentDateWhere,
+  getRiderDeliveryStats,
+  parseRiderDateRange,
+} from "@/lib/rider-delivery-stats"
 
 export async function GET(request: NextRequest) {
   const authResult = await getMobileRiderAuth(request)
@@ -20,7 +26,24 @@ export async function GET(request: NextRequest) {
 
   try {
     const { searchParams } = new URL(request.url)
-    const tab = searchParams.get("tab") || "active" // active, offered, completed, all
+    const tab = (searchParams.get("tab") || "active").toLowerCase() // active, offered, completed, cancelled, all
+    const period = searchParams.get("period") || "all"
+    const startDate = searchParams.get("startDate")
+    const endDate = searchParams.get("endDate")
+    const search = searchParams.get("search")?.trim() || ""
+
+    const parsedRange = parseRiderDateRange({
+      period,
+      startDate,
+      endDate,
+    })
+    if (!parsedRange.ok) {
+      return NextResponse.json(
+        { success: false, error: parsedRange.error },
+        { status: 400 }
+      )
+    }
+    const dateFilter = parsedRange.prismaFilter
 
     // Auto-expire stale OFFERED assignments on the fly
     await prisma.riderDeliveryAssignment.updateMany({
@@ -32,72 +55,137 @@ export async function GET(request: NextRequest) {
       data: { status: "TIMED_OUT" },
     }).catch(() => null)
 
-    let statusFilter: any = undefined
+    const activeStatuses: DeliveryAssignmentStatus[] = [
+      DeliveryAssignmentStatus.ACCEPTED,
+      DeliveryAssignmentStatus.AT_PICKUP,
+      DeliveryAssignmentStatus.PICKED_UP,
+      DeliveryAssignmentStatus.OUT_FOR_DELIVERY,
+    ]
+    const offeredStatuses: DeliveryAssignmentStatus[] = [DeliveryAssignmentStatus.OFFERED]
+    const completedStatuses: DeliveryAssignmentStatus[] = [DeliveryAssignmentStatus.DELIVERED]
+    const cancelledStatuses: DeliveryAssignmentStatus[] = [
+      DeliveryAssignmentStatus.REJECTED,
+      DeliveryAssignmentStatus.TIMED_OUT,
+      DeliveryAssignmentStatus.CANCELLED_BY_RIDER,
+      DeliveryAssignmentStatus.REASSIGNED_BY_ADMIN,
+    ]
+
+    let statusFilter: Prisma.EnumDeliveryAssignmentStatusFilter | undefined = undefined
     if (tab === "offered") {
-      statusFilter = { in: ["OFFERED"] }
+      statusFilter = { in: offeredStatuses }
     } else if (tab === "active") {
-      statusFilter = { in: ["ACCEPTED", "AT_PICKUP", "PICKED_UP", "OUT_FOR_DELIVERY"] }
+      statusFilter = { in: activeStatuses }
     } else if (tab === "completed") {
-      statusFilter = { in: ["DELIVERED"] }
+      statusFilter = { in: completedStatuses }
+    } else if (tab === "cancelled") {
+      statusFilter = { in: cancelledStatuses }
     }
 
-    const assignments = await prisma.riderDeliveryAssignment.findMany({
-      where: {
-        riderId: authResult.rider.id,
-        status: statusFilter,
-      },
-      include: {
-        seller: {
-          include: {
-            store: true,
-            businessInfo: true,
-            user: { select: { name: true, phone: true } },
-          },
+    const andClauses: Prisma.RiderDeliveryAssignmentWhereInput[] = []
+    const dateScope =
+      tab === "completed" ? "completed" : tab === "all" ? "all" : "offered_only"
+    const dateWhere = buildRiderAssignmentDateWhere(dateFilter, dateScope)
+    if (dateWhere) {
+      andClauses.push(dateWhere as Prisma.RiderDeliveryAssignmentWhereInput)
+    }
+
+    if (search) {
+      andClauses.push({
+        OR: [
+          { order: { orderNumber: { contains: search, mode: "insensitive" } } },
+          { order: { shippingFullName: { contains: search, mode: "insensitive" } } },
+          { order: { shippingPhone: { contains: search, mode: "insensitive" } } },
+          { order: { shippingCity: { contains: search, mode: "insensitive" } } },
+          { order: { customer: { name: { contains: search, mode: "insensitive" } } } },
+          { seller: { store: { name: { contains: search, mode: "insensitive" } } } },
+        ],
+      })
+    }
+
+    const [statusCounts, assignments, deliveryStats] = await Promise.all([
+      prisma.riderDeliveryAssignment.groupBy({
+        by: ["status"],
+        where: { riderId: authResult.rider.id },
+        _count: { _all: true },
+      }),
+      prisma.riderDeliveryAssignment.findMany({
+        where: {
+          riderId: authResult.rider.id,
+          ...(statusFilter ? { status: statusFilter } : {}),
+          ...(andClauses.length > 0 ? { AND: andClauses } : {}),
         },
-        order: {
-          include: {
-            seller: {
-              include: {
-                store: true,
-                businessInfo: true,
-                user: { select: { name: true, phone: true } },
-              },
-            },
-            customer: {
-              select: {
-                id: true,
-                name: true,
-                phone: true,
-                phoneCountryCode: true,
-                image: true,
-              },
-            },
-            items: {
-              include: {
-                product: {
-                  select: {
-                    id: true,
-                    name: true,
-                    images: true,
-                  },
-                },
-                productVariant: {
-                  select: {
-                    id: true,
-                    name: true,
-                    weight: true,
-                    height: true,
-                    width: true,
-                    depth: true,
-                  },
-                },
-              },
+        include: {
+          seller: {
+            include: {
+              store: true,
+              businessInfo: true,
+              user: { select: { name: true, phone: true } },
             },
           },
+          order: {
+            include: {
+              seller: {
+                include: {
+                  store: true,
+                  businessInfo: true,
+                  user: { select: { name: true, phone: true } },
+                },
+              },
+              customer: {
+                select: {
+                  id: true,
+                  name: true,
+                  phone: true,
+                  phoneCountryCode: true,
+                  image: true,
+                },
+              },
+              items: {
+                include: {
+                  product: {
+                    select: {
+                      id: true,
+                      name: true,
+                      images: true,
+                    },
+                  },
+                  productVariant: {
+                    select: {
+                      id: true,
+                      name: true,
+                      weight: true,
+                      height: true,
+                      width: true,
+                      depth: true,
+                    },
+                  },
+                },
+              },
+            },
+          },
         },
-      },
-      orderBy: { offeredAt: "desc" },
-    })
+        orderBy: { offeredAt: "desc" },
+      }),
+      getRiderDeliveryStats(authResult.rider.id, {
+        selectedRange: parsedRange,
+        includeBreakdown: true,
+      }),
+    ])
+
+    let activeCount = 0
+    let offeredCount = 0
+    let completedCount = 0
+    let cancelledCount = 0
+    let allCount = 0
+
+    for (const item of statusCounts) {
+      const c = item._count._all
+      allCount += c
+      if (activeStatuses.includes(item.status)) activeCount += c
+      else if (offeredStatuses.includes(item.status)) offeredCount += c
+      else if (completedStatuses.includes(item.status)) completedCount += c
+      else if (cancelledStatuses.includes(item.status)) cancelledCount += c
+    }
 
     const resolvedLocations = await resolveManyAssignmentLocations(assignments, 3)
 
@@ -130,6 +218,31 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       success: true,
       tab,
+      filters: {
+        period: parsedRange.period,
+        startDate: parsedRange.startDate ? parsedRange.startDate.toISOString() : null,
+        endDate: parsedRange.endDate ? parsedRange.endDate.toISOString() : null,
+        isCustom: parsedRange.isCustom,
+        search,
+      },
+      counts: {
+        all: allCount,
+        active: activeCount,
+        offered: offeredCount,
+        completed: completedCount,
+        cancelled: cancelledCount,
+      },
+      deliveryStats: {
+        daily: deliveryStats.daily,
+        weekly: deliveryStats.weekly,
+        thisWeek: deliveryStats.thisWeek,
+        monthly: deliveryStats.monthly,
+        last30Days: deliveryStats.last30Days,
+        allTime: deliveryStats.allTime,
+        custom: deliveryStats.custom,
+        selectedRange: deliveryStats.selectedRange,
+      },
+      dailyBreakdown: deliveryStats.dailyBreakdown,
       count: mappedAssignments.length,
       data: mappedAssignments,
     })

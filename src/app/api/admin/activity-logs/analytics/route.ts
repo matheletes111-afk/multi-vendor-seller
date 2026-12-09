@@ -244,7 +244,10 @@ export async function GET(request: Request) {
     }
 
     // 2. Rider Performance Scorecard ("Which Riders Are Doing Good Jobs")
+    // Strictly align live online status with /admin/riders/live-track (10-min GPS heartbeat OR active delivery)
     const assignmentDateWhere = dateFilter ? { offeredAt: dateFilter } : {}
+    const RIDER_HEARTBEAT_TTL_MS = 10 * 60 * 1000
+    const nowMs = Date.now()
     const [allRiders, riderAssignments] = await Promise.all([
       prisma.rider.findMany({
         select: {
@@ -252,10 +255,20 @@ export async function GET(request: Request) {
           userId: true,
           isApproved: true,
           isSuspended: true,
+          status: true,
+          onboardingCompleted: true,
           isOnline: true,
+          lastLocationUpdate: true,
           vehicleName: true,
           vehicleNumber: true,
           user: { select: { name: true, phone: true, email: true } },
+          deliveryAssignments: {
+            where: {
+              status: { in: ["ACCEPTED", "AT_PICKUP", "PICKED_UP", "OUT_FOR_DELIVERY"] },
+            },
+            select: { id: true },
+            take: 1,
+          },
         },
       }),
       prisma.riderDeliveryAssignment.findMany({
@@ -284,6 +297,8 @@ export async function GET(request: Request) {
         vehicleName: string | null
         vehicleNumber: string | null
         isOnline: boolean
+        operationalStatus: "FREE" | "ON_DELIVERY" | "OFFLINE"
+        lastLocationUpdate: string | null
         isApproved: boolean
         isSuspended: boolean
         offeredCount: number
@@ -305,6 +320,17 @@ export async function GET(request: Request) {
     >()
 
     for (const r of allRiders) {
+      const isBusy = (r.deliveryAssignments?.length ?? 0) > 0
+      const lastUpdateMs = r.lastLocationUpdate ? new Date(r.lastLocationUpdate).getTime() : 0
+      const isLocationRecent = lastUpdateMs > 0 && nowMs - lastUpdateMs < RIDER_HEARTBEAT_TTL_MS
+      const isEligible = Boolean(r.isApproved && !r.isSuspended && r.status === "APPROVED" && r.onboardingCompleted)
+
+      let operationalStatus: "FREE" | "ON_DELIVERY" | "OFFLINE" = "OFFLINE"
+      if (isEligible && r.isOnline) {
+        if (isBusy) operationalStatus = "ON_DELIVERY"
+        else if (isLocationRecent) operationalStatus = "FREE"
+      }
+
       riderStatsMap.set(r.id, {
         riderId: r.id,
         userId: r.userId,
@@ -312,7 +338,9 @@ export async function GET(request: Request) {
         phone: r.user?.phone || null,
         vehicleName: r.vehicleName || null,
         vehicleNumber: r.vehicleNumber || null,
-        isOnline: r.isOnline,
+        isOnline: operationalStatus !== "OFFLINE",
+        operationalStatus,
+        lastLocationUpdate: r.lastLocationUpdate ? r.lastLocationUpdate.toISOString() : null,
         isApproved: r.isApproved,
         isSuspended: r.isSuspended,
         offeredCount: 0,
@@ -383,6 +411,8 @@ export async function GET(request: Request) {
           vehicleName: s.vehicleName,
           vehicleNumber: s.vehicleNumber,
           isOnline: s.isOnline,
+          operationalStatus: s.operationalStatus,
+          lastLocationUpdate: s.lastLocationUpdate,
           isApproved: s.isApproved,
           isSuspended: s.isSuspended,
           offeredCount: s.offeredCount,

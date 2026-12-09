@@ -24,6 +24,10 @@ import {
   TableHeader,
   TableRow,
 } from "@/ui/table"
+import { cn, formatCurrency } from "@/lib/utils"
+import { TwoStepDeleteButton, DeleteResultAlert, type TwoStepDeleteResult } from "@/components/seller/two-step-delete-dialog"
+import { PageLoader } from "@/components/ui/page-loader"
+import { Plus, Package, Pencil, Trash2, Megaphone, Search, X, Calendar, Filter, Image as ImageIcon, RotateCcw } from "lucide-react"
 import {
   Dialog,
   DialogContent,
@@ -33,9 +37,6 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/ui/dialog"
-import { cn, formatCurrency } from "@/lib/utils"
-import { PageLoader } from "@/components/ui/page-loader"
-import { Plus, Package, Pencil, Trash2, Megaphone, Search, X, Calendar, Filter, Image as ImageIcon, RotateCcw } from "lucide-react"
 import { AdminPagination } from "@/components/admin/admin-pagination"
 import { BulkUploadDialog } from "./bulk-upload-dialog"
 import { BulkAIProgressBanner } from "@/components/bulk-ai-progress-banner"
@@ -105,17 +106,15 @@ export function ProductsPageClient() {
   const [activeJobId, setActiveJobId] = useState<string | null>(null)
   const [products, setProducts] = useState<Product[]>([])
   const [loading, setLoading] = useState(true)
-  const [deletingId, setDeletingId] = useState<string | null>(null)
   const [restoringId, setRestoringId] = useState<string | null>(null)
   const [imageErrors, setImageErrors] = useState<Set<string>>(new Set())
   const [totalCount, setTotalCount] = useState(0)
   const [totalPages, setTotalPages] = useState(1)
   const [counts, setCounts] = useState<{ active: number; deleted: number }>({ active: 0, deleted: 0 })
 
-  // Selection state
+  // Selection state & delete result banner
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
-  const [isBulkDeleting, setIsBulkDeleting] = useState(false)
-  const [isBulkDeleteDialogOpen, setIsBulkDeleteDialogOpen] = useState(false)
+  const [deleteResult, setDeleteResult] = useState<TwoStepDeleteResult | null>(null)
 
   // Local filter state
   const [q, setQ] = useState(qStr)
@@ -144,8 +143,8 @@ export function ProductsPageClient() {
     loadCategories()
   }, [loadCategories])
 
-  const loadProducts = useCallback(() => {
-    setLoading(true)
+  const loadProducts = useCallback((silent = false) => {
+    if (!silent) setLoading(true)
     setImageErrors(new Set())
 
     const params = new URLSearchParams()
@@ -243,28 +242,15 @@ export function ProductsPageClient() {
     setSelectedIds(next)
   }
 
-  const handleBulkDelete = async () => {
-    if (selectedIds.size === 0) return
-    setIsBulkDeleting(true)
-    try {
-      const res = await fetch("/api/product-seller/products", {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ids: Array.from(selectedIds) }),
-      })
-      if (!res.ok) {
-        const json = await res.json().catch(() => ({}))
-        throw new Error(json.error || "Bulk delete failed")
-      }
-      setSelectedIds(new Set())
-      await loadProducts()
+  const handleCompletedDelete = async (res: TwoStepDeleteResult) => {
+    setDeleteResult(res)
+    setSelectedIds(new Set())
+    const wasLastOnPage = res.deletedCount >= products.length
+    if (wasLastOnPage && page > 1) {
+      router.replace(`/product-seller/products?tab=${tabStr}&page=${page - 1}`)
+    } else {
+      await loadProducts(true)
       router.refresh()
-      router.replace("/product-seller/products?success=Products+deleted+successfully")
-    } catch (e: any) {
-      router.replace(`/product-seller/products?error=${encodeURIComponent(e.message)}`)
-    } finally {
-      setIsBulkDeleting(false)
-      setIsBulkDeleteDialogOpen(false)
     }
   }
 
@@ -295,27 +281,6 @@ export function ProductsPageClient() {
     subcategoryId: subCatIdStr || undefined,
     minPrice: minPriceStr || undefined,
     maxPrice: maxPriceStr || undefined,
-  }
-
-  const handleDelete = async (productId: string) => {
-    setDeletingId(productId)
-    const wasLastOnPage = products.length === 1
-    try {
-      const res = await fetch(`/api/product-seller/products/${productId}`, { method: "DELETE" })
-      if (res.ok) {
-        if (wasLastOnPage && page > 1) {
-          router.replace(`/product-seller/products?tab=${tabStr}&page=${page - 1}&success=Product+deleted+successfully`)
-        } else {
-          await loadProducts()
-          router.replace(`/product-seller/products?tab=${tabStr}&success=Product+deleted+successfully`)
-        }
-      } else {
-        const data = await res.json().catch(() => ({}))
-        router.replace(`/product-seller/products?tab=${tabStr}&error=${encodeURIComponent(data.error || "Delete failed")}`)
-      }
-    } finally {
-      setDeletingId(null)
-    }
   }
 
   const handleRestore = async (productId: string) => {
@@ -441,6 +406,7 @@ export function ProductsPageClient() {
           <AlertDescription>{decodeURIComponent(paramsSuccess)}</AlertDescription>
         </Alert>
       )}
+      <DeleteResultAlert result={deleteResult} onDismiss={() => setDeleteResult(null)} />
 
       {/* Filter Section */}
       <Card className="border-none shadow-xl bg-gradient-to-br from-background via-background to-muted/20 rounded-3xl overflow-hidden">
@@ -575,45 +541,35 @@ export function ProductsPageClient() {
       </Card>
 
       {/* Bulk Action Toolbar */}
-      {selectedIds.size > 0 && (
-        <div className="flex items-center justify-between px-6 py-4 bg-primary/5 border border-primary/20 rounded-2xl animate-in fade-in slide-in-from-top-4 duration-300">
+      {tabStr !== "deleted" && selectedIds.size > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 bg-primary/5 border border-primary/20 rounded-2xl animate-in fade-in slide-in-from-top-4 duration-300">
           <div className="flex items-center gap-3">
             <Badge className="rounded-full px-3 bg-primary text-primary-foreground">
               {selectedIds.size} Selected
             </Badge>
-            <p className="text-sm font-medium text-muted-foreground">items ready for bulk action</p>
+            <p className="text-sm font-medium text-muted-foreground">
+              items ready (ordered items are automatically skipped)
+            </p>
           </div>
           <div className="flex items-center gap-2">
-            <Button 
-              variant="outline" 
-              size="sm" 
+            <Button
+              variant="outline"
+              size="sm"
               className="rounded-xl border-muted-foreground/20"
               onClick={() => setSelectedIds(new Set())}
             >
               Deselect All
             </Button>
-            <Dialog open={isBulkDeleteDialogOpen} onOpenChange={setIsBulkDeleteDialogOpen}>
-              <DialogTrigger asChild>
-                <Button variant="destructive" size="sm" className="rounded-xl shadow-lg shadow-destructive/10">
-                  <Trash2 className="mr-2 h-4 w-4" />
-                  Delete Selected
-                </Button>
-              </DialogTrigger>
-              <DialogContent>
-                <DialogHeader>
-                  <DialogTitle>Bulk Delete Products</DialogTitle>
-                  <DialogDescription>
-                    Are you sure you want to delete {selectedIds.size} product(s)? This action will remove all selected products and their variants. This cannot be undone.
-                  </DialogDescription>
-                </DialogHeader>
-                <DialogFooter>
-                  <Button variant="outline" onClick={() => setIsBulkDeleteDialogOpen(false)} disabled={isBulkDeleting}>Cancel</Button>
-                  <Button variant="destructive" onClick={handleBulkDelete} disabled={isBulkDeleting}>
-                    {isBulkDeleting ? "Deleting..." : "Yes, Delete All Selected"}
-                  </Button>
-                </DialogFooter>
-              </DialogContent>
-            </Dialog>
+            <TwoStepDeleteButton
+              endpoint="/api/product-seller/products"
+              ids={Array.from(selectedIds)}
+              entityLabel="Product"
+              entityLabelPlural="Products"
+              extraNote="Any product already ordered by a customer will be skipped automatically."
+              triggerText={`Delete Selected (${selectedIds.size})`}
+              triggerClassName="rounded-xl shadow-lg shadow-destructive/10"
+              onSuccess={handleCompletedDelete}
+            />
           </div>
         </div>
       )}
@@ -638,12 +594,14 @@ export function ProductsPageClient() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-[50px]">
-                    <Checkbox 
-                      checked={products.length > 0 && selectedIds.size === products.length}
-                      onChange={toggleSelectAll}
-                    />
-                  </TableHead>
+                  {tabStr !== "deleted" && (
+                    <TableHead className="w-[50px]">
+                      <Checkbox
+                        checked={products.length > 0 && selectedIds.size === products.length}
+                        onChange={toggleSelectAll}
+                      />
+                    </TableHead>
+                  )}
                   <TableHead>Preview</TableHead>
                   <TableHead className="min-w-[200px] max-w-[280px]">Name</TableHead>
                   <TableHead>Category</TableHead>
@@ -658,13 +616,15 @@ export function ProductsPageClient() {
                 {products.map((product) => {
                   const imgUrl = firstImageUrl(product)
                   return (
-                    <TableRow key={product.id} className={cn(selectedIds.has(product.id) && "bg-primary/5")}>
-                      <TableCell>
-                        <Checkbox 
-                          checked={selectedIds.has(product.id)}
-                          onChange={() => toggleSelectOne(product.id)}
-                        />
-                      </TableCell>
+                    <TableRow key={product.id} className={cn(tabStr !== "deleted" && selectedIds.has(product.id) && "bg-primary/5")}>
+                      {tabStr !== "deleted" && (
+                        <TableCell>
+                          <Checkbox
+                            checked={selectedIds.has(product.id)}
+                            onChange={() => toggleSelectOne(product.id)}
+                          />
+                        </TableCell>
+                      )}
                       <TableCell>
                         {imgUrl && !imageErrors.has(product.id) ? (
                           <div className="relative w-20 h-12 rounded overflow-hidden bg-muted shrink-0">
@@ -746,13 +706,13 @@ export function ProductsPageClient() {
                                   Edit
                                 </Button>
                               </Link>
-                              <DeleteProductDialog
-                                productId={product.id}
-                                productName={product.name}
-                                orderItemsCount={product._count.orderItems}
-                                variantsCount={product.variants.length}
-                                onDelete={() => handleDelete(product.id)}
-                                isDeleting={deletingId === product.id}
+                              <TwoStepDeleteButton
+                                endpoint={`/api/product-seller/products/${product.id}`}
+                                ids={[product.id]}
+                                entityLabel="Product"
+                                entityLabelPlural="Products"
+                                extraNote={`${product.variants.length} variant(s) will be soft-deleted.`}
+                                onSuccess={handleCompletedDelete}
                               />
                             </>
                           )}
@@ -777,59 +737,6 @@ export function ProductsPageClient() {
         </Card>
       )}
     </div>
-  )
-}
-
-function DeleteProductDialog({
-  productId,
-  productName,
-  orderItemsCount,
-  variantsCount,
-  onDelete,
-  isDeleting,
-}: {
-  productId: string
-  productName: string
-  orderItemsCount: number
-  variantsCount: number
-  onDelete: () => Promise<void>
-  isDeleting: boolean
-}) {
-  const [open, setOpen] = useState(false)
-  const hasOrders = orderItemsCount > 0
-
-  async function handleDelete() {
-    await onDelete()
-    setOpen(false)
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button variant="destructive" size="sm">
-          <Trash2 className="mr-2 h-4 w-4" />
-          Delete
-        </Button>
-      </DialogTrigger>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Delete Product</DialogTitle>
-          <DialogDescription>
-            {hasOrders ? (
-              <>Warning: This product &quot;{productName}&quot; has {orderItemsCount} order(s). Deleting will remove it and {variantsCount} variant(s). Are you sure?</>
-            ) : (
-              <>Are you sure you want to permanently delete &quot;{productName}&quot;? This will delete the product and {variantsCount} variant(s). This cannot be undone.</>
-            )}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button variant="outline" onClick={() => setOpen(false)} disabled={isDeleting}>Cancel</Button>
-          <Button variant="destructive" onClick={handleDelete} disabled={isDeleting}>
-            {isDeleting ? "Deleting..." : "Yes, Delete Permanently"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   )
 }
 

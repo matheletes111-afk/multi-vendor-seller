@@ -7,6 +7,7 @@ import { UserRole } from "@prisma/client"
 import { getPaginationFromSearchParams } from "@/lib/admin-pagination"
 import { checkHotelLimit, checkHotelRoomLimit } from "@/lib/subscriptions"
 import { sanitizeInput } from "@/lib/html-sanitization"
+import { handleSellerCatalogDelete, parseDeleteRequestPayload } from "@/lib/seller-bulk-delete"
 
 const MAX_BYTES = 10 * 1024 * 1024 // 10 MB limit for incoming images (auto-compressed down to 1-2MB WebP)
 const ALLOWED_IMAGE_TYPES = [
@@ -122,7 +123,7 @@ export async function GET(request: NextRequest) {
       orderBy: { createdAt: "desc" },
       include: {
         _count: {
-          select: { rooms: true }
+          select: { rooms: true, bookings: true }
         }
       }
     }),
@@ -290,5 +291,33 @@ export async function POST(request: NextRequest) {
   } catch (error: any) {
     console.error("Create hotel error:", error)
     return NextResponse.json({ error: error.message || "Failed to create hotel" }, { status: 500 })
+  }
+}
+
+/** DELETE multiple hotels (2-step bulk soft-delete with customer booking protection). */
+export async function DELETE(request: NextRequest) {
+  const session = await auth()
+  if (!session?.user || session.user.role !== UserRole.SELLER_HOTEL) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  }
+
+  const seller = await prisma.hotelSeller.findUnique({
+    where: { userId: session.user.id },
+  })
+  if (!seller) {
+    return NextResponse.json({ error: "Seller not found" }, { status: 404 })
+  }
+
+  try {
+    const parsed = await parseDeleteRequestPayload(request)
+    return await handleSellerCatalogDelete({
+      entity: "HOTEL",
+      sellerId: seller.id,
+      isSuspended: seller.isSuspended,
+      ...parsed,
+    })
+  } catch (error: any) {
+    console.error("Bulk delete hotels error:", error)
+    return NextResponse.json({ error: "Failed to delete hotels" }, { status: 500 })
   }
 }

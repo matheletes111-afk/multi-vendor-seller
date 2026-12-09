@@ -164,7 +164,7 @@ export async function checkProductLimit(sellerId: string): Promise<{ allowed: bo
   }
 
   const currentCount = await prisma.product.count({
-    where: { sellerId, isActive: true },
+    where: { sellerId, isActive: true, isDeleted: false },
   })
 
   return {
@@ -188,7 +188,7 @@ export async function checkServiceLimit(sellerId: string): Promise<{ allowed: bo
   }
 
   const currentCount = await prisma.service.count({
-    where: { sellerId, isActive: true },
+    where: { sellerId, isActive: true, isDeleted: false },
   })
 
   return {

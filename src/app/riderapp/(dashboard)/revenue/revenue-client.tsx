@@ -40,12 +40,26 @@ import {
   DialogTitle,
 } from "@/ui/dialog"
 import { cn, formatCurrency } from "@/lib/utils"
+import { RiderDeliveryStatsSection } from "@/components/rider/RiderDeliveryStatsSection"
 
-export function RiderRevenueClient() {
+interface RiderRevenueClientProps {
+  initialPeriod?: string
+  initialStartDate?: string
+  initialEndDate?: string
+}
+
+export function RiderRevenueClient({
+  initialPeriod = "all",
+  initialStartDate = "",
+  initialEndDate = "",
+}: RiderRevenueClientProps = {}) {
   const [data, setData] = useState<any>(null)
   const [loading, setLoading] = useState(true)
   const [statusFilter, setStatusFilter] = useState<"all" | "delivered" | "inprogress">("all")
-  const [periodFilter, setPeriodFilter] = useState<"all" | "today" | "week" | "month">("all")
+  const [periodFilter, setPeriodFilter] = useState<string>(initialPeriod || "all")
+  const [startDate, setStartDate] = useState<string>(initialStartDate || "")
+  const [endDate, setEndDate] = useState<string>(initialEndDate || "")
+  const [dateError, setDateError] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState("")
   const [viewTab, setViewTab] = useState<"deliveries" | "ledger">("deliveries")
 
@@ -57,19 +71,38 @@ export function RiderRevenueClient() {
   const [payoutSuccess, setPayoutSuccess] = useState<string | null>(null)
 
   const fetchRevenue = async () => {
+    if (periodFilter === "custom") {
+      if (!startDate && !endDate) {
+        setDateError(null)
+        setLoading(false)
+        return
+      }
+      if (startDate && endDate && startDate > endDate) {
+        setDateError("Start date cannot be after end date.")
+        return
+      }
+    }
+
     try {
+      setDateError(null)
       setLoading(true)
       const params = new URLSearchParams()
       params.set("status", statusFilter)
       params.set("period", periodFilter)
+      if (periodFilter === "custom") {
+        if (startDate) params.set("startDate", startDate)
+        if (endDate) params.set("endDate", endDate)
+      }
       if (searchQuery.trim()) {
         params.set("search", searchQuery.trim())
       }
 
       const res = await fetch(`/api/riderapp/revenue?${params.toString()}`)
+      const json = await res.json()
       if (res.ok) {
-        const json = await res.json()
         setData(json)
+      } else {
+        setDateError(json.error || "Failed to load revenue records.")
       }
     } catch (err) {
       console.error("Failed to fetch rider revenue:", err)
@@ -83,7 +116,7 @@ export function RiderRevenueClient() {
       fetchRevenue()
     }, 250)
     return () => clearTimeout(handler)
-  }, [statusFilter, periodFilter, searchQuery])
+  }, [statusFilter, periodFilter, startDate, endDate, searchQuery])
 
   const handleRequestPayout = async () => {
     setSubmittingPayout(true)
@@ -322,6 +355,26 @@ export function RiderRevenueClient() {
         </div>
       </div>
 
+      {/* Daily, Weekly, Monthly & Custom Date Range Delivery Counts */}
+      <RiderDeliveryStatsSection
+        title="Deliveries Completed (Daily, Weekly, Monthly & Custom)"
+        subtitle="Click any timeframe or apply a custom date range to filter your delivery earnings below."
+        controlledPeriod={periodFilter}
+        initialStats={
+          data?.deliveryStats
+            ? {
+                ...data.deliveryStats,
+                dailyBreakdown: data.dailyBreakdown || [],
+              }
+            : null
+        }
+        onPeriodSelected={(selection) => {
+          setPeriodFilter(selection.period)
+          setStartDate(selection.startDate || "")
+          setEndDate(selection.endDate || "")
+        }}
+      />
+
       {/* View Tabs & Search Bar */}
       <div className="p-4 rounded-2xl bg-card border shadow-xs space-y-3">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -355,19 +408,24 @@ export function RiderRevenueClient() {
 
           {/* Period Dropdown & Search (Only shown in deliveries tab) */}
           {viewTab === "deliveries" && (
-            <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+            <div className="flex items-center gap-2 flex-wrap">
               {/* Period Selector */}
-              <div className="flex items-center gap-1 bg-muted/40 p-1 rounded-xl border text-xs">
+              <div className="flex items-center gap-1 bg-muted/40 p-1 rounded-xl border text-xs flex-wrap">
                 <Calendar className="w-3.5 h-3.5 text-muted-foreground ml-1.5" />
                 {[
                   { id: "all", label: "All Time" },
                   { id: "today", label: "Today" },
-                  { id: "week", label: "Week" },
-                  { id: "month", label: "Month" },
+                  { id: "week", label: "Weekly (7D)" },
+                  { id: "month", label: "Monthly" },
+                  { id: "custom", label: "Custom" },
                 ].map((p) => (
                   <button
                     key={p.id}
-                    onClick={() => setPeriodFilter(p.id as any)}
+                    type="button"
+                    onClick={() => {
+                      setPeriodFilter(p.id)
+                      setDateError(null)
+                    }}
                     className={cn(
                       "px-2.5 py-1 rounded-lg font-semibold transition-all text-[11px]",
                       periodFilter === p.id
@@ -393,6 +451,61 @@ export function RiderRevenueClient() {
             </div>
           )}
         </div>
+
+        {/* Custom Time Range Inputs (Shown when Custom period is active in Deliveries tab) */}
+        {viewTab === "deliveries" && periodFilter === "custom" && (
+          <div className="pt-3 border-t border-border/70 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 flex-1">
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-muted-foreground block">
+                  From Date
+                </label>
+                <Input
+                  type="date"
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                  className="h-9 text-xs rounded-xl bg-background"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-semibold text-muted-foreground block">
+                  To Date
+                </label>
+                <Input
+                  type="date"
+                  value={endDate}
+                  onChange={(e) => setEndDate(e.target.value)}
+                  className="h-9 text-xs rounded-xl bg-background"
+                />
+              </div>
+              {!startDate && !endDate && (
+                <p className="sm:col-span-2 text-[11px] text-muted-foreground">
+                  Choose a From Date and/or To Date to load deliveries in that custom window.
+                </p>
+              )}
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setPeriodFilter("all")
+                setStartDate("")
+                setEndDate("")
+                setDateError(null)
+              }}
+              className="h-9 rounded-xl text-xs"
+            >
+              Reset Date Range
+            </Button>
+          </div>
+        )}
+
+        {dateError && (
+          <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs font-semibold text-rose-700 dark:text-rose-300">
+            {dateError}
+          </div>
+        )}
       </div>
 
       {/* TAB CONTENT: DELIVERIES */}

@@ -72,8 +72,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       include: { hotel: true }
     })
 
-    if (!room) {
-      return NextResponse.json({ success: false, error: "Room not found or no longer active" }, { status: 404 })
+    if (!room || !room.hotel || room.hotel.isDeleted || !room.hotel.isActive) {
+      return NextResponse.json({ success: false, error: "Room or hotel not found or no longer active" }, { status: 404 })
     }
 
     const isSubActive = await isSellerSubscriptionActive(PlanType.HOTEL, room.hotel.hotelSellerId)
