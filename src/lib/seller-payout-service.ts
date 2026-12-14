@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma"
 import { notifyPayoutRequested } from "@/lib/notifications"
 import { logPaymentEvent } from "@/lib/payment-logger"
+import { resolvePayoutChannelAndSource } from "@/lib/platform-split-ledger"
 
 export type SellerSector = "PRODUCT" | "SERVICE" | "HOTEL" | "RESTAURANT" | "RIDER"
 
@@ -84,7 +85,7 @@ export async function requestSellerPayout({
     where: {
       sellerSector,
       sellerId,
-      status: "PENDING",
+      status: { in: ["PENDING", "CASHIN_PENDING"] },
     },
   })
 
@@ -99,6 +100,10 @@ export async function requestSellerPayout({
     "AfriMoney / Bank"
 
   const payoutAccountSnapshot = formatAccountSnapshot(bankDetails)
+  const { payoutChannel, sourceBucket, sourceWallet } = resolvePayoutChannelAndSource(
+    sellerSector,
+    payoutMethod
+  )
 
   const payoutRequest = await prisma.sellerPayoutRequest.create({
     data: {
@@ -108,6 +113,9 @@ export async function requestSellerPayout({
       sellerNote: sellerNote?.trim() || null,
       payoutMethod,
       payoutAccountSnapshot,
+      payoutChannel,
+      sourceBucket,
+      sourceWallet,
       status: "PENDING",
     },
   })
@@ -229,7 +237,7 @@ export async function getSellerPayoutStatus({
       where: {
         sellerSector,
         sellerId,
-        status: "PENDING",
+        status: { in: ["PENDING", "CASHIN_PENDING"] },
       },
       orderBy: { requestedAt: "desc" },
     }),

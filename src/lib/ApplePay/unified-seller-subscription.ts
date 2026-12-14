@@ -3,6 +3,7 @@ import { verifyMobileAccessToken } from "@/lib/mobile-jwt"
 import { prisma } from "@/lib/prisma"
 import { UserRole, SubscriptionStatus, PlanType, Plan } from "@prisma/client"
 import { JWSTransactionDecodedPayload } from "@apple/app-store-server-library"
+import { recordSubscriptionRevenueSplitTx } from "@/lib/platform-split-ledger"
 
 export type UnifiedSellerAuth =
   | {
@@ -234,7 +235,7 @@ export async function activateAppleIapSubscription(
   }
 
   if (sellerAuth.sellerType === PlanType.PRODUCT_SERVICE) {
-    return await prisma.subscription.upsert({
+    const sub = await prisma.subscription.upsert({
       where: { sellerId: sellerAuth.sellerRecordId },
       create: {
         sellerId: sellerAuth.sellerRecordId,
@@ -243,10 +244,19 @@ export async function activateAppleIapSubscription(
       update: commonData,
       include: { plan: true },
     })
+    await recordSubscriptionRevenueSplitTx(prisma, {
+      purchaseId: `APPLE_IAP_${sub.id}_${txn.transactionId || originalTransactionId}`,
+      subscriptionPurchaseId: null,
+      planName: plan.displayName || plan.name,
+      paymentMethod: "APPLE_IAP",
+      paidAmount: plan.price,
+      sellerId: sellerAuth.sellerRecordId,
+    }).catch((err) => console.warn("[AppleIAP Split] Error:", err))
+    return sub
   }
 
   if (sellerAuth.sellerType === PlanType.HOTEL) {
-    return await prisma.hotelSubscription.upsert({
+    const sub = await prisma.hotelSubscription.upsert({
       where: { hotelSellerId: sellerAuth.sellerRecordId },
       create: {
         hotelSellerId: sellerAuth.sellerRecordId,
@@ -255,9 +265,18 @@ export async function activateAppleIapSubscription(
       update: commonData,
       include: { plan: true },
     })
+    await recordSubscriptionRevenueSplitTx(prisma, {
+      purchaseId: `APPLE_IAP_${sub.id}_${txn.transactionId || originalTransactionId}`,
+      subscriptionPurchaseId: null,
+      planName: plan.displayName || plan.name,
+      paymentMethod: "APPLE_IAP",
+      paidAmount: plan.price,
+      hotelSellerId: sellerAuth.sellerRecordId,
+    }).catch((err) => console.warn("[AppleIAP Split] Error:", err))
+    return sub
   }
 
-  return await prisma.restaurantSubscription.upsert({
+  const sub = await prisma.restaurantSubscription.upsert({
     where: { restaurantSellerId: sellerAuth.sellerRecordId },
     create: {
       restaurantSellerId: sellerAuth.sellerRecordId,
@@ -266,4 +285,13 @@ export async function activateAppleIapSubscription(
     update: commonData,
     include: { plan: true },
   })
+  await recordSubscriptionRevenueSplitTx(prisma, {
+    purchaseId: `APPLE_IAP_${sub.id}_${txn.transactionId || originalTransactionId}`,
+    subscriptionPurchaseId: null,
+    planName: plan.displayName || plan.name,
+    paymentMethod: "APPLE_IAP",
+    paidAmount: plan.price,
+    restaurantSellerId: sellerAuth.sellerRecordId,
+  }).catch((err) => console.warn("[AppleIAP Split] Error:", err))
+  return sub
 }

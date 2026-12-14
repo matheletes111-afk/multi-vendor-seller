@@ -7,13 +7,14 @@ import {
   reconcileHotelBookingPayment,
   reconcileOrderPayment,
 } from "@/lib/afrimoney-reconcile"
-import { PlanType } from "@prisma/client"
+import { PlanType, PlatformAccountBucket } from "@prisma/client"
 import {
   notifyPaymentFailed,
   notifySellerAdEvent,
   notifySubscriptionPaymentFailed,
 } from "@/lib/notifications"
 import { logPaymentEvent } from "@/lib/payment-logger"
+import { recordSellerAdSplitTx } from "@/lib/platform-split-ledger"
 
 export const dynamic = "force-dynamic"
 
@@ -115,12 +116,23 @@ export async function POST(request: NextRequest) {
         })
         if (transitioned.count > 0) {
           await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_COMPLETED" })
+          await recordSellerAdSplitTx(prisma, {
+            sellerAdId: ad.id,
+            title: ad.title,
+            paymentMethod: "FLOAT",
+            payableAmount: adAmount,
+            sellerId: ad.sellerId,
+            hotelSellerId: ad.hotelSellerId,
+            restaurantSellerId: ad.restaurantSellerId,
+          }).catch((splitErr) => console.warn("[Flot Webhook Ad Split] Error:", splitErr))
           await logPaymentEvent({
             paymentSection: "SELLER_AD",
             entityId: ad.id,
             entityRef: ad.title || ad.id,
             sellerAdId: ad.id,
+            userId: ad.customerUserId || null,
             gateway: "FLOAT",
+            accountBucket: PlatformAccountBucket.GENERAL,
             eventType: "COMPLETED",
             status: "COMPLETED",
             previousStatus: ad.paymentStatus,
@@ -147,13 +159,16 @@ export async function POST(request: NextRequest) {
             },
           })
           if (transitionedFail.count > 0) {
+            await prisma.couponUsage.deleteMany({ where: { sellerAdId: ad.id } }).catch(() => null)
             await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_FAILED" })
             await logPaymentEvent({
               paymentSection: "SELLER_AD",
               entityId: ad.id,
               entityRef: ad.title || ad.id,
               sellerAdId: ad.id,
+              userId: ad.customerUserId || null,
               gateway: "FLOAT",
+              accountBucket: PlatformAccountBucket.GENERAL,
               eventType: "FAILED",
               status: "FAILED",
               previousStatus: ad.paymentStatus,

@@ -1,0 +1,223 @@
+================================================================================
+MEEEM — AFRIMONEY 4-WALLET PRODUCTION CUTOVER, BRIDGE & DAILY SWEEP CRON GUIDE
+================================================================================
+Target Environment : Production (https://www.meeemsl.com)
+Updated            : 12 Dec 2026
+Owner              : DevOps / Backend Team
+
+================================================================================
+PART 1: EC2 NGINX BRIDGE SWITCH (UAT -> PRODUCTION 10.28.99.131:8280)
+================================================================================
+AfriMoney confirmed Production uses the same port (8280) and paths, with the
+host IP changed to `.131` (10.28.99.131).
+
+Step 1 — SSH into the EC2 VPN bridge instance (54.88.186.137) and verify tunnel:
+  sudo swanctl --list-sas
+  # Confirm rightsubnet includes 10.28.99.131/32 and SA is INSTALLED.
+  # Test TCP connectivity through the tunnel:
+  nc -zv 10.28.99.131 8280
+
+Step 2 — Backup current Nginx config before editing:
+  sudo cp /etc/nginx/sites-available/afrimoney.meeemsl.com /etc/nginx/sites-available/afrimoney.meeemsl.com.bak.$(date +%F_%H%M)
+  # (or check exact file in /etc/nginx/conf.d/ or /etc/nginx/sites-enabled/)
+
+Step 3 — Switch Nginx upstream & Host header to Production (10.28.99.131:8280):
+  - Replace UAT `10.28.99.163:8280` -> `10.28.99.131:8280`
+  - Update `proxy_set_header Host 10.28.99.131:8280;`
+  - Keep `/afrimoney/` prefix-stripping proxy forwarding all endpoints:
+      * /token
+      * /push-ussd/merchant-payment/v1.0
+      * /UserInfoJ/1.0
+      * /c2cnew/1.0
+      * /CashIn/1.0
+
+Step 4 — Validate & reload Nginx:
+  sudo nginx -t
+  sudo systemctl reload nginx
+
+Step 5 — Verify outbound bridge health:
+  curl -i https://afrimoney.meeemsl.com/health
+
+Note on Inbound Callbacks:
+  AfriMoney sends callbacks over the public internet directly to:
+    https://www.meeemsl.com/api/afrimoney/callback
+  authenticated by a static header (`X-Callback-Secret`).
+  Keep EC2 port 8080 CLOSED from the public internet (do not expose 8080).
+
+================================================================================
+PART 2: AWS AMPLIFY ENVIRONMENT VARIABLES & DEPLOYMENT
+================================================================================
+Note: `amplify.yml` is already updated to write all AFRIMONEY_* variables into
+`.env` during the Next.js build. Add/verify these in AWS Amplify Console:
+
+  # Outbound Bridge & Shared Production OAuth
+  AFRIMONEY_BRIDGE_URL="https://afrimoney.meeemsl.com/afrimoney"
+  AFRIMONEY_BRIDGE_KEY="<value from EC2 .bridge-key>"
+  AFRIMONEY_CONSUMER_KEY="<Production Consumer Key>"
+  AFRIMONEY_CONSUMER_SECRET="<Production Consumer Secret>"
+
+  # 4-Wallet Configuration
+  AFRIMONEY_MAIN_MSISDN="123000258"
+  AFRIMONEY_MAIN_API_KEY="<123000258 API Key>"
+  AFRIMONEY_MAIN_PIN="<123000258 4-digit MPIN — required for C2C, CashIn, RBEREQ>"
+
+  AFRIMONEY_GENERAL_MSISDN="123000260"
+  AFRIMONEY_GENERAL_API_KEY="<123000260 API Key>"
+  AFRIMONEY_GENERAL_PIN=""                   # Optional (only for live RBEREQ balance)
+
+  AFRIMONEY_DELIVERY_MSISDN="123000261"
+  AFRIMONEY_DELIVERY_PIN="<123000261 4-digit MPIN — required for Rider CashIn, RBEREQ>"
+
+  AFRIMONEY_PRIVATE_MSISDN="123000259"
+  # Set only if AfriMoney confirms c2cnew/1.0 receiverProxy requires userCode:
+  # AFRIMONEY_PRIVATE_USER_CODE=""
+  # AFRIMONEY_DELIVERY_USER_CODE=""
+
+  # Static Parameters & Endpoints
+  AFRIMONEY_CURRENCY="101"
+  AFRIMONEY_PROVIDER="101"
+  AFRIMONEY_PAYID="12"
+  AFRIMONEY_BEARER_CODE="USSD"
+  AFRIMONEY_C2C_PATH="/c2cnew/1.0"
+  AFRIMONEY_CASHIN_PATH="/CashIn/1.0"
+
+  # Callback Authentication & Strict Verification
+  AFRIMONEY_CALLBACK_SECRET="<static secret shared with AfriMoney>"
+  # Optional only if AfriMoney uses a custom header name instead of X-Callback-Secret:
+  # AFRIMONEY_CALLBACK_HEADER_NAME="X-Callback-Secret"
+  AFRIMONEY_CALLBACK_VERIFY_STATUS="true"
+  AFRIMONEY_CALLBACK_STRICT_VERIFY="true"
+  AFRIMONEY_REQUIRE_CALLBACK_KEY="false"
+
+  # Daily Sweep Cron Secret (reuse existing CRON_SECRET in Amplify)
+  CRON_SECRET="<existing CRON_SECRET in Amplify>"
+
+Security Rule for Secrets:
+  Avoid using `$` or `"` inside AFRIMONEY_CALLBACK_SECRET (use alphanumeric / `-` / `_`)
+  because `amplify.yml` writes env values via `echo "VAR=$VAR" >> .env`.
+  After setting variables in Amplify Console, trigger a Redeploy.
+
+================================================================================
+PART 3: DAILY AFRIMONEY WALLET SWEEP CRON JOB (STEP-BY-STEP)
+================================================================================
+What This Cron Does:
+  1. Finds all fulfilled AfriMoney `READY_FOR_SWEEP` ledger splits in Postgres:
+       - PRIVATE (Commission % minus platform coupons absorbed)
+       - DELIVERY (Product shipping for platform riders + Food deliveryFee > 0)
+  2. Executes live AfriMoney `C2C` (`POST /c2cnew/1.0`) sequentially:
+       - 123000258 (MAIN) -> 123000259 (PRIVATE)
+       - 123000258 (MAIN) -> 123000261 (DELIVERY)
+  3. Safety & Idempotency:
+       - Creates a `PENDING` sweep batch before calling AfriMoney (`SWP...`).
+       - Never double-sweeps on timeout; runs Status Enquiry on any PENDING batch
+         before starting a new transfer.
+       - If `AFRIMONEY_MAIN_PIN` is not yet configured, it safely skips without
+         marking rows `SWEPT`.
+
+Endpoint Specification:
+  - Method   : GET
+  - URL      : https://www.meeemsl.com/api/admin/payouts/sweep
+  - Header   : Authorization: Bearer <CRON_SECRET>
+  - Schedule : Daily at 02:00 UTC / Sierra Leone GMT (`0 2 * * *`)
+               (Runs after daily deliveries settle so all funds batch cleanly.)
+
+--------------------------------------------------------------------------------
+OPTION A: EC2 CRONTAB SETUP (RECOMMENDED IF RUNNING ON EXISTING EC2 SERVER)
+--------------------------------------------------------------------------------
+Step 1 — SSH into the EC2 server and create a protected env/script directory:
+  sudo mkdir -p /opt/meeem-cron
+  sudo touch /var/log/meeem-daily-sweep.log
+  sudo chmod 640 /var/log/meeem-daily-sweep.log
+
+Step 2 — Store CRON_SECRET safely in a root-only file (avoid exposing secrets in `ps`):
+  sudo tee /opt/meeem-cron/sweep.env >/dev/null <<'EOF'
+  CRON_SECRET="<PASTE_ACTUAL_CRON_SECRET_FROM_AMPLIFY>"
+  EOF
+  sudo chmod 600 /opt/meeem-cron/sweep.env
+
+Step 3 — Create the runner script `/opt/meeem-cron/run-daily-sweep.sh`:
+  sudo tee /opt/meeem-cron/run-daily-sweep.sh >/dev/null <<'EOF'
+  #!/usr/bin/env bash
+  set -euo pipefail
+  source /opt/meeem-cron/sweep.env
+  STAMP="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  echo "[$STAMP] Starting MEEEM daily AfriMoney wallet sweep..."
+  RESPONSE="$(curl -sS --fail-with-body --max-time 60 \
+    -H "Authorization: Bearer ${CRON_SECRET}" \
+    "https://www.meeemsl.com/api/admin/payouts/sweep")"
+  echo "[$STAMP] Response: $RESPONSE"
+  EOF
+  sudo chmod 700 /opt/meeem-cron/run-daily-sweep.sh
+
+Step 4 — Test the script manually right now:
+  sudo /opt/meeem-cron/run-daily-sweep.sh
+  sudo tail -n 10 /var/log/meeem-daily-sweep.log
+
+Step 5 — Register the daily cron job (runs every day at 02:00 UTC):
+  sudo tee /etc/cron.d/meeem-daily-sweep >/dev/null <<'EOF'
+  SHELL=/bin/bash
+  PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+  0 2 * * * root /opt/meeem-cron/run-daily-sweep.sh >> /var/log/meeem-daily-sweep.log 2>&1
+  EOF
+  sudo chmod 644 /etc/cron.d/meeem-daily-sweep
+
+Step 6 — Verify cron daemon picked it up:
+  sudo systemctl status cron --no-pager
+  cat /etc/cron.d/meeem-daily-sweep
+
+--------------------------------------------------------------------------------
+OPTION B: AWS EVENTBRIDGE SCHEDULER + API DESTINATION (SERVERLESS)
+--------------------------------------------------------------------------------
+Step 1 — Open AWS EventBridge -> Integration -> API destinations -> Connections:
+  - Create Connection:
+      Name: meeem-sweep-auth
+      Authorization type: API Key
+      API key name: Authorization
+      Value: Bearer <CRON_SECRET>
+
+Step 2 — Create API Destination:
+  - Name: meeem-daily-wallet-sweep
+  - Connection: meeem-sweep-auth
+  - Endpoint: https://www.meeemsl.com/api/admin/payouts/sweep
+  - HTTP method: GET
+  - Invocation rate limit: 1 per second
+
+Step 3 — Create EventBridge Schedule (or Rule):
+  - Schedule pattern: Cron-based schedule
+  - Expression: `0 2 * * ? *` (Timezone: UTC / Africa/Freetown)
+  - Flexible time window: Off (or 5 minutes)
+  - Target: EventBridge API Destination -> `meeem-daily-wallet-sweep`
+  - Retry policy: Set max retry attempts to 0 or 1 (endpoint is idempotent, and
+    PENDING batch guard prevents double transfers if a retry hits).
+
+--------------------------------------------------------------------------------
+TEST VIA cURL & EXPECTED RESPONSES
+--------------------------------------------------------------------------------
+Command:
+  curl -i --max-time 60 \
+    -H "Authorization: Bearer <CRON_SECRET>" \
+    "https://www.meeemsl.com/api/admin/payouts/sweep"
+
+Expected HTTP 200 Output Cases:
+  1. Nothing pending yet:
+     {"success":true,"results":[{"swept":false,"toBucket":"PRIVATE","entryCount":0,"totalAmount":0,"message":"No READY_FOR_SWEEP AfriMoney entries pending for PRIVATE"},{"swept":false,"toBucket":"DELIVERY",...}]}
+  2. AFRIMONEY_MAIN_PIN not yet set:
+     {"success":true,"results":[{"swept":false,"toBucket":"PRIVATE","message":"Live AfriMoney C2C_API skipped: AFRIMONEY_MAIN_PIN / OAuth / Bridge credentials are not yet configured."},...]}
+  3. Live C2C transfer succeeded:
+     {"success":true,"results":[{"swept":true,"toBucket":"PRIVATE","batch":{"mode":"C2C_API","externalTransferId":"PP...","status":"COMPLETED",...},"entryCount":N,"totalAmount":...},...]}
+
+================================================================================
+PART 4: POST-CUTOVER VERIFICATION CHECKLIST
+================================================================================
+1. Callback endpoint health check (public):
+     curl -i https://www.meeemsl.com/api/afrimoney/callback
+2. Diagnostic check (logged in as Admin or with AFRIMONEY_TEST_SECRET):
+     GET https://www.meeemsl.com/api/afrimoney/test?wallet=MAIN
+     -> Confirm readyToProceed: true, c2cReady: true, cashInReady: true, hasCallbackSecret: true
+3. Live balance check (`RBEREQ`, once MPINs are set):
+     GET https://www.meeemsl.com/api/afrimoney/test?wallet=MAIN&action=balance
+4. Backfill History (one-time after DB push):
+     Admin Panel -> Payouts -> 4-Wallet Splits & Sweeps -> Click "Backfill History"
+5. Small-amount (1 SLE) live test:
+     Order checkout (MAIN) -> Callback COMPLETED -> Deliver -> Sweep Now (C2C) -> CashIn Payout
+================================================================================

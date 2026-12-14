@@ -9,11 +9,15 @@ import { validateSellerCoupon, recordSellerCouponUsage } from "@/lib/coupons"
 import {
   AFRIMONEY_POLLING_CONFIG,
   buildAfriMoneyExternalRef,
+  getAfriMoneyConfig,
+  hasRealAfriMoneyReceiptId,
   initiateAfriMoneyPushUssd,
   queryAfriMoneyPaymentStatus,
 } from "@/lib/afrimoney"
+import { shouldRunAfriMoneyVerifyPollEnquiry } from "@/lib/afrimoney-reconcile"
 import { notifySellerAdEvent } from "@/lib/notifications"
 import { logPaymentEvent } from "@/lib/payment-logger"
+import { recordSellerAdSplitTx } from "@/lib/platform-split-ledger"
 
 export interface InitiateAdPaymentParams {
   adId: string
@@ -88,6 +92,7 @@ export async function initiateAdPayment(
       },
     })
 
+    // Coupon usage is reserved when Float link is created; released automatically if ad fails.
     if (appliedCoupon) {
       await recordSellerCouponUsage({
         couponId: appliedCoupon.id,
@@ -142,12 +147,14 @@ export async function initiateAdPayment(
         paymentStatus: "PENDING",
         paymentMethod: "FLOAT",
         payableAmount,
+        accountBucket: "GENERAL",
         flotOrderId,
         flotInternalOrderId: flotRes.id,
         flotPaymentLink: flotRes.link || flotRes.code || null,
       },
     })
 
+    // Coupon usage is reserved when Float link is created; released automatically if ad fails.
     if (appliedCoupon) {
       await recordSellerCouponUsage({
         couponId: appliedCoupon.id,
@@ -168,6 +175,7 @@ export async function initiateAdPayment(
       status: "PENDING",
       source: "Ad Payment Initiation",
       amount: payableAmount,
+      accountBucket: "GENERAL",
       flotOrderId,
       flotInternalOrderId: flotRes.id,
       durationMs,
@@ -253,21 +261,34 @@ export async function reconcileAdPayment(identifier: {
     }
   }
 
-  // Reconcile AfriMoney Push USSD via live FTXNENQ/TRANSREQ when pending (or manual recheck)
+  // Reconcile AfriMoney Push USSD via live TRANSREQ/FTXNENQ only on manual recheck (`?recheck=true`)
+  // or when a genuine Mobiquity receipt ID (MP...) is stored; silent polls read DB state updated by callback.
   const canQueryAfriMoney =
     (ad.paymentMethod === "AFRIMONEY" || Boolean(ad.afriFtxnId || ad.afriTxnId)) &&
     (ad.paymentStatus === "PENDING" ||
-      (ad.paymentStatus === "FAILED" && Boolean(identifier.allowRecheckFailed)))
+      (ad.paymentStatus === "FAILED" && Boolean(identifier.allowRecheckFailed))) &&
+    (await shouldRunAfriMoneyVerifyPollEnquiry({
+      entityId: ad.id,
+      afriTxnId: ad.afriTxnId,
+      afriFtxnId: ad.afriFtxnId,
+      allowRecheck: Boolean(identifier.allowRecheckFailed),
+      initiatedAt: ad.updatedAt,
+    }))
 
   if (canQueryAfriMoney) {
     const ftxnRef = ad.afriFtxnId || buildAfriMoneyExternalRef("AD", ad.id)
     const adAmount = ad.payableAmount != null ? Number(ad.payableAmount) : Number(ad.totalBudget)
+    const adAfriConfig = getAfriMoneyConfig(ad.afriMerchantWallet || "GENERAL")
     const startedAt = Date.now()
     try {
-      const { parsed, raw } = await queryAfriMoneyPaymentStatus({
-        afriFtxnId: ftxnRef,
-        afriTxnId: ad.afriTxnId,
-      })
+      const { parsed, raw } = await queryAfriMoneyPaymentStatus(
+        {
+          afriFtxnId: ftxnRef,
+          afriTxnId: ad.afriTxnId,
+          preferTxnId: hasRealAfriMoneyReceiptId(ad.afriTxnId, ftxnRef),
+        },
+        adAfriConfig
+      )
       const durationMs = Date.now() - startedAt
 
       if (parsed.outcome === "COMPLETED") {
@@ -280,17 +301,31 @@ export async function reconcileAdPayment(identifier: {
             afriTxnId: parsed.txnId || ad.afriTxnId,
             afriFtxnId: parsed.ftxnId || ftxnRef,
             afriMsisdn: parsed.payerMsisdn || ad.afriMsisdn,
+            afriMerchantWallet: ad.afriMerchantWallet || adAfriConfig.merchantMsisdn || null,
+            accountBucket: ad.accountBucket || "GENERAL",
           },
         })
         const updated = await prisma.sellerAd.findUnique({ where: { id: ad.id } })
         if (transitioned.count > 0) {
           await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_COMPLETED" })
+          await recordSellerAdSplitTx(prisma, {
+            sellerAdId: ad.id,
+            title: ad.title,
+            paymentMethod: "AFRIMONEY",
+            payableAmount: parsed.amount ?? adAmount,
+            sellerId: ad.sellerId,
+            hotelSellerId: ad.hotelSellerId,
+            restaurantSellerId: ad.restaurantSellerId,
+          }).catch((splitErr) => console.warn("[Ad Split] Error recording AfriMoney Ad split:", splitErr))
           await logPaymentEvent({
             paymentSection: "SELLER_AD",
             entityId: ad.id,
             entityRef: ad.title || ad.id,
             sellerAdId: ad.id,
+            userId: ad.customerUserId || null,
             gateway: "AFRIMONEY",
+            merchantWallet: ad.afriMerchantWallet || adAfriConfig.merchantMsisdn || null,
+            accountBucket: "GENERAL",
             eventType: "COMPLETED",
             status: "COMPLETED",
             previousStatus: ad.paymentStatus,
@@ -319,17 +354,23 @@ export async function reconcileAdPayment(identifier: {
             paymentStatus: "FAILED",
             afriTxnId: parsed.txnId || ad.afriTxnId,
             afriFtxnId: ftxnRef,
+            afriMerchantWallet: ad.afriMerchantWallet || adAfriConfig.merchantMsisdn || null,
+            accountBucket: ad.accountBucket || "GENERAL",
           },
         })
         const updated = await prisma.sellerAd.findUnique({ where: { id: ad.id } })
         if (transitionedFail.count > 0) {
+          await prisma.couponUsage.deleteMany({ where: { sellerAdId: ad.id } }).catch(() => null)
           await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_FAILED" })
           await logPaymentEvent({
             paymentSection: "SELLER_AD",
             entityId: ad.id,
             entityRef: ad.title || ad.id,
             sellerAdId: ad.id,
+            userId: ad.customerUserId || null,
             gateway: "AFRIMONEY",
+            merchantWallet: ad.afriMerchantWallet || adAfriConfig.merchantMsisdn || null,
+            accountBucket: "GENERAL",
             eventType: "FAILED",
             status: "FAILED",
             previousStatus: ad.paymentStatus,
@@ -356,7 +397,10 @@ export async function reconcileAdPayment(identifier: {
         entityId: ad.id,
         entityRef: ad.title || ad.id,
         sellerAdId: ad.id,
+        userId: ad.customerUserId || null,
         gateway: "AFRIMONEY",
+        merchantWallet: ad.afriMerchantWallet || adAfriConfig.merchantMsisdn || null,
+        accountBucket: "GENERAL",
         eventType: "POLL_CHECK",
         status: parsed.outcome === "FAILED" ? "FAILED" : "PENDING",
         previousStatus: ad.paymentStatus,
@@ -377,7 +421,10 @@ export async function reconcileAdPayment(identifier: {
         entityId: ad.id,
         entityRef: ad.title || ad.id,
         sellerAdId: ad.id,
+        userId: ad.customerUserId || null,
         gateway: "AFRIMONEY",
+        merchantWallet: ad.afriMerchantWallet || adAfriConfig.merchantMsisdn || null,
+        accountBucket: "GENERAL",
         eventType: "POLL_CHECK",
         status: "ERROR",
         previousStatus: ad.paymentStatus,
@@ -441,17 +488,29 @@ export async function reconcileAdPayment(identifier: {
       data: {
         paymentStatus: "COMPLETED",
         paidAt: new Date(),
+        accountBucket: ad.accountBucket || "GENERAL",
       },
     })
     const updated = await prisma.sellerAd.findUnique({ where: { id: ad.id } })
     if (transitioned.count > 0) {
       await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_COMPLETED" })
+      await recordSellerAdSplitTx(prisma, {
+        sellerAdId: ad.id,
+        title: ad.title,
+        paymentMethod: "FLOAT",
+        payableAmount: flotAmount,
+        sellerId: ad.sellerId,
+        hotelSellerId: ad.hotelSellerId,
+        restaurantSellerId: ad.restaurantSellerId,
+      }).catch((splitErr) => console.warn("[Ad Split] Error recording Float Ad split:", splitErr))
       await logPaymentEvent({
         paymentSection: "SELLER_AD",
         entityId: ad.id,
         entityRef: ad.title || ad.id,
         sellerAdId: ad.id,
+        userId: ad.customerUserId || null,
         gateway: "FLOAT",
+        accountBucket: "GENERAL",
         eventType: "COMPLETED",
         status: "COMPLETED",
         previousStatus: ad.paymentStatus,
@@ -482,13 +541,16 @@ export async function reconcileAdPayment(identifier: {
     })
     const updated = await prisma.sellerAd.findUnique({ where: { id: ad.id } })
     if (transitionedFail.count > 0) {
+      await prisma.couponUsage.deleteMany({ where: { sellerAdId: ad.id } }).catch(() => null)
       await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_FAILED" })
       await logPaymentEvent({
         paymentSection: "SELLER_AD",
         entityId: ad.id,
         entityRef: ad.title || ad.id,
         sellerAdId: ad.id,
+        userId: ad.customerUserId || null,
         gateway: "FLOAT",
+        accountBucket: "GENERAL",
         eventType: "FAILED",
         status: "FAILED",
         previousStatus: ad.paymentStatus,
@@ -571,6 +633,7 @@ export async function refreshAdPaymentLink(adId: string, rawPaymentType?: unknow
       sellerAdId: ad.id,
       gateway: "FLOAT",
       subMethod: paymentType,
+      accountBucket: "GENERAL",
       eventType: "GATEWAY_REJECTED",
       status: "FAILED",
       previousStatus: ad.paymentStatus,
@@ -590,6 +653,7 @@ export async function refreshAdPaymentLink(adId: string, rawPaymentType?: unknow
       flotInternalOrderId: flotRes.id,
       flotPaymentLink: flotRes.link,
       paymentStatus: "PENDING",
+      accountBucket: "GENERAL",
     },
   })
 
@@ -600,6 +664,7 @@ export async function refreshAdPaymentLink(adId: string, rawPaymentType?: unknow
     sellerAdId: ad.id,
     gateway: "FLOAT",
     subMethod: paymentType,
+    accountBucket: "GENERAL",
     eventType: "HOLD_PENDING",
     status: "PENDING",
     previousStatus: ad.paymentStatus,
@@ -712,6 +777,7 @@ export async function initiateAfriMoneyAdPayment(
 
   // Prefix AD (<=20 alphanumeric chars) guarantees zero collision & complies with Mobiquity FTXNID(20).
   // Append a short nonce when re-initiating so retries use a fresh FTXNID.
+  const generalConfig = getAfriMoneyConfig("GENERAL")
   const isRetry = Boolean(ad.afriFtxnId || ad.afriTxnId)
   const externalReferenceId = buildAfriMoneyExternalRef("AD", ad.id, isRetry)
 
@@ -729,6 +795,8 @@ export async function initiateAfriMoneyAdPayment(
     amount: payableAmount,
     payerPhone: payerMsisdn || null,
     gatewayFtxnId: externalReferenceId,
+    merchantWallet: generalConfig.merchantMsisdn || null,
+    accountBucket: "GENERAL",
     message: `Initiating AfriMoney USSD payment for ad "${ad.title}"`,
     requestPayload: { amount: payableAmount, payerMsisdn, externalReferenceId, isRetry },
   })
@@ -736,12 +804,15 @@ export async function initiateAfriMoneyAdPayment(
   const startedAt = Date.now()
   let result
   try {
-    result = await initiateAfriMoneyPushUssd({
-      amount: payableAmount,
-      payerMsisdn,
-      externalReferenceId,
-      remarks: `MEEEM Ad: ${ad.title.slice(0, 20)}`,
-    })
+    result = await initiateAfriMoneyPushUssd(
+      {
+        amount: payableAmount,
+        payerMsisdn,
+        externalReferenceId,
+        remarks: `MEEEM Ad: ${ad.title.slice(0, 20)}`,
+      },
+      generalConfig
+    )
   } catch (err: any) {
     await logPaymentEvent({
       paymentSection: "SELLER_AD",
@@ -804,6 +875,8 @@ export async function initiateAfriMoneyAdPayment(
       afriFtxnId: externalReferenceId,
       afriTxnId: result.txnId || null,
       afriMsisdn: payerMsisdn || null,
+      afriMerchantWallet: generalConfig.merchantMsisdn || null,
+      accountBucket: "GENERAL",
     },
   })
 
@@ -822,6 +895,8 @@ export async function initiateAfriMoneyAdPayment(
     payerPhone: payerMsisdn || null,
     gatewayTxnId: result.txnId || null,
     gatewayFtxnId: externalReferenceId,
+    merchantWallet: generalConfig.merchantMsisdn || null,
+    accountBucket: "GENERAL",
     gatewayStatusCode: result.status || null,
     durationMs,
     message: result.message || "USSD payment prompt sent for SellerAd",

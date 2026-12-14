@@ -84,6 +84,10 @@ export function canManagePaymentRequests(user: SessionUser | null): boolean {
   return PAYMENT_REQUEST_REVIEW_MODULES.some((key) => canAccessModule(user, key))
 }
 
+export function canManagePayouts(user: SessionUser | null): boolean {
+  return isAdmin(user) && canAccessModule(user, "payouts")
+}
+
 export function canUnlockPartnerPayments(user: SessionUser | null, partnerType: string): boolean {
   if (canManagePaymentRequests(user)) return true
   const partnerMod = PAYMENT_UNLOCK_PARTNER_MODULE[partnerType]

@@ -1,4 +1,8 @@
 import type { Prisma } from "@prisma/client"
+import {
+  recordHotelBookingCancellationSplitReversalTx,
+  recordHotelBookingConfirmedSplitTx,
+} from "@/lib/platform-split-ledger"
 
 export const HOTEL_REVENUE_REASON_BOOKING_CONFIRMED = "BOOKING_CONFIRMED"
 export const HOTEL_REVENUE_REASON_BOOKING_CANCELLED = "BOOKING_CANCELLED"
@@ -92,6 +96,18 @@ export async function creditHotelSellerForBooking(
       }
     })
   }
+
+  await recordHotelBookingConfirmedSplitTx(tx, {
+    bookingId,
+    paymentMethod: booking.paymentMethod,
+    hotelSellerId,
+    grossSubtotal: grossAmount,
+    couponDiscount: booking.couponDiscount || 0,
+    commissionAmount,
+    commissionRate: commissionPct,
+    sellerNetAmount: netAmount,
+    checkInDate: booking.checkIn,
+  })
 }
 
 export async function debitHotelSellerForCancellation(
@@ -153,6 +169,15 @@ export async function debitHotelSellerForCancellation(
         bookingId,
         note: `Debited due to cancellation of booking ID: ${bookingId} ($${debitAmount.toFixed(2)})`
       }
+    })
+
+    await recordHotelBookingCancellationSplitReversalTx(tx, {
+      bookingId,
+      paymentMethod: booking.paymentMethod,
+      hotelSellerId,
+      sellerNetAmount: debitAmount,
+      commissionAmount: booking.commissionAmount || 0,
+      couponDiscount: booking.couponDiscount || 0,
     })
   }
 

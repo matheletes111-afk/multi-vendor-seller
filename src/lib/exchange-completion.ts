@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client"
 import { applySellerDebitForCustomerWalletCredit } from "@/lib/seller-customer-wallet-mirror"
+import { recordReturnOrExchangeSplitAdjustmentTx } from "@/lib/platform-split-ledger"
 
 const EPS = 0.01
 
@@ -82,6 +83,20 @@ export async function completeExchangeOnReplacementDelivered(
           amount: diffAmount,
           reason: "EXCHANGE_PRICE_DIFFERENCE",
           note: "Customer wallet credit for cheaper exchange (replacement delivered)",
+        })
+
+        const parentOrder = await tx.order
+          .findUnique({ where: { id: rr.orderId }, select: { paymentMethod: true } })
+          .catch(() => null)
+        await recordReturnOrExchangeSplitAdjustmentTx(tx, {
+          returnRequestId: rr.id,
+          orderId: rr.orderId,
+          orderItemId: sourceId,
+          sellerId: rr.sellerId,
+          paymentMethod: parentOrder?.paymentMethod,
+          sellerDebitAmount: diffAmount,
+          commissionReversalAmount: 0,
+          reason: "EXCHANGE_PRICE_DIFFERENCE",
         })
       }
     }

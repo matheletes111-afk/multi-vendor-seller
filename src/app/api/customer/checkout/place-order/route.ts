@@ -9,7 +9,7 @@ import { notifyProductServiceOrderConfirmed } from "@/lib/notifications"
 import { validateCoupon } from "@/lib/coupons"
 import { calculateShippingBreakup, getRegionDeliveryChargeDetails } from "@/lib/shipping-calculator"
 import { resolveCheckoutRegionForAddress } from "@/lib/ai-region-matcher"
-import { AFRIMONEY_POLLING_CONFIG, buildAfriMoneyExternalRef, initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
+import { AFRIMONEY_POLLING_CONFIG, buildAfriMoneyExternalRef, getAfriMoneyConfig, initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
 import { reconcileOrderPayment } from "@/lib/afrimoney-reconcile"
 import { createFlotPaymentLink, normalizeFlotPaymentType } from "@/lib/flot"
 import { resolveCheckoutOrderCoords } from "@/lib/order-location"
@@ -516,15 +516,19 @@ export async function POST(request: NextRequest) {
       channel: "WEB",
     })
   } else if (requestedPaymentMethod === "AFRIMONEY") {
+    const mainConfig = getAfriMoneyConfig("MAIN")
     const externalRef = buildAfriMoneyExternalRef("ORD", order.id)
     const startedAt = Date.now()
     try {
-      const pushResult = await initiateAfriMoneyPushUssd({
-        amount: totalAmount,
-        payerMsisdn,
-        externalReferenceId: externalRef,
-        remarks: `Order ${order.orderNumber}`,
-      })
+      const pushResult = await initiateAfriMoneyPushUssd(
+        {
+          amount: totalAmount,
+          payerMsisdn,
+          externalReferenceId: externalRef,
+          remarks: `Order ${order.orderNumber}`,
+        },
+        mainConfig
+      )
       const durationMs = Date.now() - startedAt
 
       if (pushResult.success) {
@@ -537,6 +541,8 @@ export async function POST(request: NextRequest) {
             afriFtxnId: externalRef,
             afriTxnId: pushResult.txnId || null,
             afriMsisdn: payerMsisdn,
+            afriMerchantWallet: mainConfig.merchantMsisdn || null,
+            accountBucket: "MAIN",
           },
         })
         await logPaymentEvent({
@@ -555,6 +561,8 @@ export async function POST(request: NextRequest) {
           payerPhone: payerMsisdn,
           gatewayTxnId: pushResult.txnId || null,
           gatewayFtxnId: externalRef,
+          merchantWallet: mainConfig.merchantMsisdn || null,
+          accountBucket: "MAIN",
           gatewayStatusCode: pushResult.status || null,
           durationMs,
           message: pushMessage,
@@ -677,6 +685,7 @@ export async function POST(request: NextRequest) {
           flotInternalOrderId: flotRes.id,
           flotPaymentLink: flotRes.link || flotRes.code || null,
           paymentMethod: "FLOAT",
+          accountBucket: "MAIN",
         },
       })
       await logPaymentEvent({
@@ -687,6 +696,7 @@ export async function POST(request: NextRequest) {
         userId: session.user.id,
         gateway: "FLOAT",
         subMethod: flotPaymentType,
+        accountBucket: "MAIN",
         eventType: "HOLD_PENDING",
         status: "PENDING",
         previousStatus: "INITIATED",

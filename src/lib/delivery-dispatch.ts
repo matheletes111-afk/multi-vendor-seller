@@ -1142,14 +1142,55 @@ export async function handleRiderStatusUpdate(
           })
         }
         // Calculate rider delivery fee and financial settlement
-        const assignedItems = (assignment.order?.items || []).filter(
-          (item) => (assignment.orderItemId ? item.id === assignment.orderItemId : !assignment.sellerId || item.sellerId === assignment.sellerId)
+        const allOrderItems = assignment.order?.items || []
+        const assignedItems = allOrderItems.filter((item) =>
+          assignment.orderItemId
+            ? item.id === assignment.orderItemId
+            : !assignment.sellerId || item.sellerId === assignment.sellerId
         )
         const itemsShippingSum = assignedItems.reduce(
           (sum, item) => sum + (Number(item.shippingAmount) || 0),
           0
         )
-        const deliveryFee = itemsShippingSum > 0 ? itemsShippingSum : Number(assignment.order?.shipping || 0)
+        let deliveryFee = itemsShippingSum
+        if (deliveryFee <= 0 && Number(assignment.order?.shipping || 0) > 0) {
+          const totalHeaderShipping = Number(assignment.order?.shipping || 0)
+          const distinctPlatformSellers = Array.from(
+            new Set(
+              allOrderItems
+                .filter(
+                  (item) =>
+                    item.productId &&
+                    !item.isSelfDelivery &&
+                    item.sellerId &&
+                    item.itemStatus !== "CANCELLED" &&
+                    item.itemStatus !== "REFUNDED"
+                )
+                .map((item) => item.sellerId!)
+            )
+          ).sort()
+          const sellerCount = Math.max(1, distinctPlatformSellers.length)
+          const sellerShare =
+            sellerCount > 1
+              ? Math.round((totalHeaderShipping / sellerCount) * 100) / 100
+              : Math.round(totalHeaderShipping * 100) / 100
+          const existingOrderRiderCredits = await tx.riderBalanceTransaction.findMany({
+            where: {
+              orderId: assignment.orderId,
+              kind: "CREDIT",
+            },
+            select: { amount: true },
+          })
+          const alreadyCreditedTotal = existingOrderRiderCredits.reduce(
+            (sum, t) => sum + Number(t.amount),
+            0
+          )
+          const remainingHeaderShipping = Math.max(
+            0,
+            Math.round((totalHeaderShipping - alreadyCreditedTotal) * 100) / 100
+          )
+          deliveryFee = Math.min(sellerShare, remainingHeaderShipping)
+        }
 
         const isPrepaid = assignment.order?.paymentMethod === "AFRIMONEY" || assignment.order?.paymentMethod === "FLOAT"
         const itemsSubtotalSum = assignedItems.reduce(

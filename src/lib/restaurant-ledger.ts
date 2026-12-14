@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client"
+import { recordFoodOrderDeliveredSplitTx } from "@/lib/platform-split-ledger"
 
 export const RESTAURANT_REVENUE_REASON_ORDER_DELIVERED = "ORDER_DELIVERED"
 
@@ -84,5 +85,18 @@ export async function creditRestaurantSellerForDelivery(
       }
     })
   }
+
+  await recordFoodOrderDeliveredSplitTx(tx, {
+    foodOrderId,
+    orderNumber: order.orderNumber,
+    paymentMethod: order.paymentMethod,
+    restaurantSellerId,
+    grossSubtotal: grossAmount,
+    deliveryFee: order.deliveryFee || 0,
+    couponDiscount: order.couponDiscount || 0,
+    commissionAmount,
+    commissionRate: commissionPct,
+    sellerNetAmount: netAmount,
+  })
 }
 

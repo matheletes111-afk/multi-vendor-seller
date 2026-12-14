@@ -573,6 +573,8 @@ model HotelBooking {
   afriTxnId              String?
   afriFtxnId             String?
   afriMsisdn             String?
+  afriMerchantWallet     String?
+  accountBucket          PlatformAccountBucket?
   flotOrderId            String?
   flotInternalOrderId    String?
   flotPaymentLink        String?
@@ -977,6 +979,8 @@ model SellerAd {
   afriTxnId           String?
   afriFtxnId          String?
   afriMsisdn          String?
+  afriMerchantWallet  String?
+  accountBucket       PlatformAccountBucket?
 
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
@@ -1139,6 +1143,8 @@ model SubscriptionPurchase {
   afriTxnId            String?                  // Africell Transaction ID
   afriFtxnId           String?                  // External Ref: SUB_PROD_{id}, SUB_HOTEL_{id}, SUB_REST_{id}
   afriMsisdn           String?                  // Payer mobile phone number
+  afriMerchantWallet   String?
+  accountBucket        PlatformAccountBucket?
   flotOrderId          String?
   flotInternalOrderId  String?
   flotPaymentLink      String?
@@ -1510,6 +1516,8 @@ model Order {
   afriTxnId            String?
   afriFtxnId           String?
   afriMsisdn           String?
+  afriMerchantWallet   String?
+  accountBucket        PlatformAccountBucket?
   flotOrderId          String?
   flotInternalOrderId  String?
   flotPaymentLink      String?
@@ -1860,6 +1868,8 @@ model FoodOrder {
   afriTxnId           String?
   afriFtxnId          String?
   afriMsisdn          String?
+  afriMerchantWallet  String?
+  accountBucket       PlatformAccountBucket?
   flotOrderId         String?
   flotInternalOrderId String?
   flotPaymentLink     String?
@@ -2317,6 +2327,9 @@ model SellerPayoutRequest {
   status                 String    @default("PENDING") // "PENDING" | "DISBURSED" | "REJECTED"
   sellerNote             String?   // Optional seller note
   payoutMethod           String?   // "AfriMoney" | "Orange Money" | "Bank Transfer"
+  payoutChannel          String?   // "AFRIMONEY_CASHIN" | "BANK_MANUAL" | "ORANGE_MONEY" | "FLOAT_MANUAL" | "OTHER_MANUAL"
+  sourceBucket           PlatformAccountBucket?
+  sourceWallet           String?
   payoutAccountSnapshot  String?   // Snapshot of recipient bank/mobile money
   payoutReference        String?   // Transaction ID / Bank Ref
   adminNote              String?   // Optional admin note
@@ -2458,6 +2471,34 @@ model RegistrationLog {
 // PAYMENT LOGS & GATEWAY AUDIT TRAIL
 // ==========================================
 
+enum PlatformAccountBucket {
+  MAIN
+  PRIVATE
+  GENERAL
+  DELIVERY
+}
+
+enum PlatformSplitSourceType {
+  ORDER_ITEM
+  HOTEL_BOOKING
+  FOOD_ORDER
+  SELLER_AD
+  SUBSCRIPTION_PURCHASE
+  EXCHANGE_TOP_UP
+  RETURN_REVERSAL
+}
+
+enum PlatformSplitSettlementState {
+  PENDING_ESCROW
+  ALLOCATED
+  READY_FOR_SWEEP
+  SWEPT
+  DISBURSED
+  DIRECT_REVENUE
+  REVERSED
+  COD_TEST_ONLY
+}
+
 enum PaymentSection {
   ORDER
   FOOD_ORDER
@@ -2525,6 +2566,8 @@ model PaymentLog {
 
   gatewayTxnId           String?
   gatewayFtxnId          String?
+  merchantWallet         String?
+  accountBucket          PlatformAccountBucket?
   flotOrderId            String?
   flotInternalOrderId    String?
   flotRequestId          String?
@@ -2564,8 +2607,92 @@ model PaymentLog {
   @@index([subscriptionPurchaseId, createdAt])
   @@index([payoutRequestId, createdAt])
   @@index([userId, createdAt])
+  @@index([accountBucket, createdAt])
+  @@index([merchantWallet, createdAt])
   @@index([createdAt])
   @@map("payment_logs")
+}
+
+model PlatformWalletSweepBatch {
+  id                   String                  @id @default(cuid())
+  sweepRef             String                  @unique
+  fromBucket           PlatformAccountBucket   @default(MAIN)
+  toBucket             PlatformAccountBucket
+  fromWallet           String
+  toWallet             String
+  gateway              PaymentGateway          @default(AFRIMONEY)
+  totalAmount          Decimal                 @db.Decimal(14, 2)
+  entryCount           Int                     @default(0)
+  mode                 String                  @default("MANUAL") // "C2C_API" | "MANUAL"
+  externalTransferId   String?
+  status               String                  @default("COMPLETED") // "PENDING" | "COMPLETED" | "FAILED"
+  initiatedByAdminId   String?
+  note                 String?                 @db.Text
+  createdAt            DateTime                @default(now())
+  updatedAt            DateTime                @updatedAt
+
+  entries              PlatformSplitLedger[]
+
+  @@index([toBucket, status, createdAt])
+  @@map("platform_wallet_sweep_batches")
+}
+
+model PlatformSplitLedger {
+  id                     String                       @id @default(cuid())
+  idempotencyKey         String                       @unique
+  bucket                 PlatformAccountBucket
+  gateway                PaymentGateway
+  sourceType             PlatformSplitSourceType
+  entityId               String
+  entityRef              String?
+
+  orderId                String?
+  orderItemId            String?
+  foodOrderId            String?
+  hotelBookingId         String?
+  sellerAdId             String?
+  subscriptionPurchaseId String?
+  payoutRequestId        String?
+  sweepBatchId           String?
+
+  sellerId               String?
+  hotelSellerId          String?
+  restaurantSellerId     String?
+  riderId                String?
+
+  grossAmount            Decimal                      @db.Decimal(14, 2)
+  splitAmount            Decimal                      @db.Decimal(14, 2)
+  commissionRateSnapshot Float?
+  isAdjustment           Boolean                      @default(false)
+
+  walletAccountNumber    String?
+  settlementState        PlatformSplitSettlementState @default(ALLOCATED)
+  payoutChannel          String?
+  transferRef            String?
+  sweptAt                DateTime?
+  disbursedAt            DateTime?
+  note                   String?                      @db.Text
+
+  createdAt              DateTime                     @default(now())
+  updatedAt              DateTime                     @updatedAt
+
+  sweepBatch             PlatformWalletSweepBatch?    @relation(fields: [sweepBatchId], references: [id], onDelete: SetNull)
+
+  @@index([bucket, gateway, settlementState, createdAt])
+  @@index([gateway, createdAt])
+  @@index([orderId])
+  @@index([orderItemId])
+  @@index([foodOrderId])
+  @@index([hotelBookingId])
+  @@index([sellerAdId])
+  @@index([subscriptionPurchaseId])
+  @@index([sellerId])
+  @@index([hotelSellerId])
+  @@index([restaurantSellerId])
+  @@index([riderId])
+  @@index([payoutRequestId])
+  @@index([sweepBatchId])
+  @@map("platform_split_ledgers")
 }
 
 // ==========================================
