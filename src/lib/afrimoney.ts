@@ -590,22 +590,24 @@ export function formatSierraLeoneLocalMsisdn(rawPhone: string): string {
 
 /**
  * Generates an AfriMoney / Mobiquity spec-compliant externalReferenceId / FTXNID:
- * strictly alphanumeric (`[A-Za-z0-9]`, no underscores/hyphens) and max 20 characters
- * (per Afrimoney Integration Document v4.0 section 4.3.2: FTXNID = Alphanumeric(20)).
+ * strictly uppercase alphanumeric (`[A-Z0-9]`, no underscores/hyphens) and max 16 characters
+ * (matching live-verified `TST...` 16-char uppercase refs across Push USSD, Callback, and FTXNENQ).
  */
 export function buildAfriMoneyExternalRef(
   prefix: AfriMoneyRefPrefix,
   entityId: string,
   isRetry = false
 ): string {
-  const cleanId = (entityId || "").replace(/[^A-Za-z0-9]/g, "")
+  const MAX_REF_LEN = 16
+  const cleanPrefix = prefix.toUpperCase()
+  const cleanId = (entityId || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase()
   if (!isRetry) {
-    const maxIdLen = Math.max(1, 20 - prefix.length)
-    return `${prefix}${cleanId.slice(-maxIdLen)}`.slice(0, 20)
+    const maxIdLen = Math.max(1, MAX_REF_LEN - cleanPrefix.length)
+    return `${cleanPrefix}${cleanId.slice(-maxIdLen)}`.slice(0, MAX_REF_LEN)
   }
-  const nonce = Date.now().toString(36).toUpperCase().slice(-5).padStart(5, "0")
-  const maxIdLen = Math.max(1, 20 - prefix.length - nonce.length)
-  return `${prefix}${cleanId.slice(-maxIdLen)}${nonce}`.slice(0, 20)
+  const nonce = Date.now().toString(36).toUpperCase().slice(-4).padStart(4, "0")
+  const maxIdLen = Math.max(1, MAX_REF_LEN - cleanPrefix.length - nonce.length)
+  return `${cleanPrefix}${cleanId.slice(-maxIdLen)}${nonce}`.slice(0, MAX_REF_LEN)
 }
 
 /**
