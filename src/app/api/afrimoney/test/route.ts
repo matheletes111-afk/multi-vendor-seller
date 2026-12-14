@@ -40,6 +40,10 @@ export async function GET(request: NextRequest) {
   const testMsisdn = searchParams.get("msisdn") || "033600171"
   const refParam = searchParams.get("ref")
   const txnIdParam = searchParams.get("txnId")
+  const amountRaw = Number(searchParams.get("amount"))
+  const testAmount = Number.isFinite(amountRaw) && amountRaw > 0 && amountRaw <= 500
+    ? Number(amountRaw.toFixed(2))
+    : 1
   const orderIdParam = searchParams.get("orderId")?.trim() || null
   const shouldReconcile = searchParams.get("reconcile") === "true"
   const probeTunnel = searchParams.get("probeTunnel") === "true"
@@ -185,10 +189,10 @@ export async function GET(request: NextRequest) {
     try {
       pushTestResult = await initiateAfriMoneyPushUssd(
         {
-          amount: 1,
+          amount: testAmount,
           payerMsisdn: testMsisdn,
           externalReferenceId: testRef,
-          remarks: "Test 1 SLE Push USSD",
+          remarks: `Test ${testAmount} SLE Push USSD`,
         },
         config
       )
