@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
-import { isAdmin } from "@/lib/rbac"
+import { canManagePayouts } from "@/lib/rbac"
 
 function formatAccountSnapshot(bank: any): string {
   if (!bank) return "No bank or mobile money details on file"
@@ -18,13 +18,13 @@ function formatAccountSnapshot(bank: any): string {
 export async function GET(_request: NextRequest) {
   try {
     const session = await auth()
-    if (!session?.user || !isAdmin(session.user)) {
+    if (!session?.user || !canManagePayouts(session.user)) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
     }
 
-    // 1. Fetch all pending payout requests
+    // 1. Fetch all pending & in-flight CashIn payout requests
     const pendingRequestsRaw = await prisma.sellerPayoutRequest.findMany({
-      where: { status: "PENDING" },
+      where: { status: { in: ["PENDING", "CASHIN_PENDING"] } },
       orderBy: { requestedAt: "desc" },
     })
 
@@ -176,6 +176,8 @@ export async function GET(_request: NextRequest) {
         sellerOwnerName: sellerInfo?.ownerName || "Seller",
         sellerEmail: sellerInfo?.email || "",
         sellerPhone: sellerInfo?.phone || "",
+        payoutMobileNumber:
+          sellerInfo?.bankDetails?.mobileNumber || sellerInfo?.phone || "",
         currentNetBalance: sellerInfo?.currentNetBalance ?? req.requestedAmount,
         payoutAccountSnapshot: req.payoutAccountSnapshot || formatAccountSnapshot(sellerInfo?.bankDetails),
       }
@@ -200,6 +202,7 @@ export async function GET(_request: NextRequest) {
         ownerName: s.user.name,
         email: s.user.email,
         phone: s.user.phone ? `${s.user.phoneCountryCode || ""}${s.user.phone}` : null,
+        payoutMobileNumber: s.bankDetails?.mobileNumber || s.user.phone || "",
         netBalance: Number(s.netBalance),
         payoutMethod: s.bankDetails?.paymentOption || s.bankDetails?.preferredPayoutMethod || "AfriMoney / Bank",
         payoutAccountSnapshot: formatAccountSnapshot(s.bankDetails),
@@ -212,6 +215,7 @@ export async function GET(_request: NextRequest) {
         ownerName: h.user.name,
         email: h.user.email,
         phone: h.user.phone ? `${h.user.phoneCountryCode || ""}${h.user.phone}` : null,
+        payoutMobileNumber: h.bankDetails?.mobileNumber || h.user.phone || "",
         netBalance: Number(h.netBalance),
         payoutMethod: h.bankDetails?.paymentOption || h.bankDetails?.preferredPayoutMethod || "AfriMoney / Bank",
         payoutAccountSnapshot: formatAccountSnapshot(h.bankDetails),
@@ -224,6 +228,7 @@ export async function GET(_request: NextRequest) {
         ownerName: r.user.name,
         email: r.user.email,
         phone: r.user.phone ? `${r.user.phoneCountryCode || ""}${r.user.phone}` : null,
+        payoutMobileNumber: r.bankDetails?.mobileNumber || r.user.phone || "",
         netBalance: Number(r.netBalance),
         payoutMethod: r.bankDetails?.paymentOption || r.bankDetails?.preferredPayoutMethod || "AfriMoney / Bank",
         payoutAccountSnapshot: formatAccountSnapshot(r.bankDetails),
@@ -236,6 +241,7 @@ export async function GET(_request: NextRequest) {
         ownerName: r.user?.name || "Rider",
         email: r.user?.email || "",
         phone: r.user?.phone ? `${r.user?.phoneCountryCode || ""}${r.user?.phone}` : null,
+        payoutMobileNumber: r.mobileNumber || r.user?.phone || "",
         netBalance: Number(r.netBalance),
         payoutMethod: r.paymentOption || r.preferredPayoutMethod || r.mobileMoneyOption || "AfriMoney / Bank",
         payoutAccountSnapshot: formatAccountSnapshot({

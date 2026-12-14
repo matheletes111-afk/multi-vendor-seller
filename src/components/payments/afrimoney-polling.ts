@@ -1,8 +1,8 @@
 export const AFRIMONEY_POLL_TIMEOUT_SECONDS = 300 // 5 minutes
-export const AFRIMONEY_POLL_INTERVAL_MS = 3000 // Poll every 3 seconds
+export const AFRIMONEY_POLL_INTERVAL_MS = 10000 // Poll DB/backup every 10 seconds instead of hammering every 3s
 export const AFRIMONEY_POLL_MAX_ATTEMPTS = Math.ceil(
   (AFRIMONEY_POLL_TIMEOUT_SECONDS * 1000) / AFRIMONEY_POLL_INTERVAL_MS
-) // 100 attempts = 300s (5 minutes)
+) // 30 attempts = 300s (5 minutes)
 
 /** Format remaining polling seconds as m:ss (e.g. "5:00", "0:45"). */
 export function formatPollingCountdown(totalSeconds: number): string {

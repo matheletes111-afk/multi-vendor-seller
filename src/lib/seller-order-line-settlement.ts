@@ -1,5 +1,10 @@
 import type { Prisma } from "@prisma/client"
 import { originalOrderItemLineTotalInclGst, roundMoney } from "@/lib/exchange-pricing"
+import {
+  allocateOrderItemCouponShare,
+  recordOrderHeaderShippingFallbackTx,
+  recordOrderItemDeliveredSplitTx,
+} from "@/lib/platform-split-ledger"
 
 const EPS = 0.01
 
@@ -36,11 +41,16 @@ export async function applySellerCreditForOrderLineDelivered(
       gstAmount: true,
       shippingAmount: true,
       commissionAmount: true,
+      commissionRateSnapshot: true,
       itemStatus: true,
       isSelfDelivery: true,
+      exchangeSourceOrderItemId: true,
       order: {
         select: {
+          orderNumber: true,
           paymentMethod: true,
+          couponDiscount: true,
+          shipping: true,
         },
       },
     },
@@ -95,6 +105,88 @@ export async function applySellerCreditForOrderLineDelivered(
             : `Seller net credit: Item incl. GST (${roundMoney(lineIncl)}) − platform commission (${roundMoney(comm)})`
           : `Seller net credit: Service line incl. GST (${roundMoney(lineIncl)}) − platform commission (${roundMoney(comm)})`,
       },
+    })
+  }
+
+  // Exchange replacement shipments do not represent new checkout cash inflows;
+  // price differences are tracked via RETURN_REFUND / EXCHANGE_PRICE_DIFFERENCE / EXCHANGE_TOP_UP.
+  if (item.exchangeSourceOrderItemId) return
+
+  const siblingOrderItems = await tx.orderItem.findMany({
+    where: {
+      orderId: item.orderId,
+      exchangeSourceOrderItemId: null,
+    },
+    select: {
+      id: true,
+      sellerId: true,
+      subtotalInclGst: true,
+      subtotal: true,
+      gstAmount: true,
+      shippingAmount: true,
+      productId: true,
+      isSelfDelivery: true,
+    },
+  })
+
+  const itemCouponDiscount = allocateOrderItemCouponShare({
+    orderCouponDiscount: item.order?.couponDiscount ?? 0,
+    currentItemId: item.id,
+    originalItems: siblingOrderItems.map((s) => ({
+      id: s.id,
+      lineGross: originalOrderItemLineTotalInclGst(s),
+    })),
+  })
+
+  const deliveredAssignment = !isSelf && item.productId
+    ? await tx.riderDeliveryAssignment
+        .findFirst({
+          where: {
+            orderId: item.orderId,
+            sellerId: item.sellerId,
+            status: "DELIVERED",
+          },
+          select: { riderId: true },
+        })
+        .catch(() => null)
+    : null
+
+  await recordOrderItemDeliveredSplitTx(tx, {
+    orderId: item.orderId,
+    orderNumber: item.order?.orderNumber || item.orderId,
+    orderItemId: item.id,
+    paymentMethod: item.order?.paymentMethod,
+    sellerId: item.sellerId,
+    riderId: deliveredAssignment?.riderId ?? null,
+    lineGrossInclGst: lineIncl,
+    commissionAmount: comm,
+    commissionRateSnapshot: item.commissionRateSnapshot ?? null,
+    shippingAmount: shippingFee,
+    isSelfDelivery: isSelf,
+    isProduct: Boolean(item.productId),
+    itemCouponDiscount,
+  })
+
+  const orderHeaderShipping = item.order?.shipping ?? 0
+  if (orderHeaderShipping > EPS) {
+    const itemsAllocatedShipping = siblingOrderItems.reduce(
+      (sum, s) => sum + (s.productId ? s.shippingAmount || 0 : 0),
+      0
+    )
+    const distinctPlatformSellers = new Set(
+      siblingOrderItems
+        .filter((s) => s.productId && !s.isSelfDelivery && s.sellerId)
+        .map((s) => s.sellerId!)
+    )
+    await recordOrderHeaderShippingFallbackTx(tx, {
+      orderId: item.orderId,
+      orderNumber: item.order?.orderNumber || item.orderId,
+      paymentMethod: item.order?.paymentMethod,
+      orderShipping: orderHeaderShipping,
+      alreadyAllocatedShipping: itemsAllocatedShipping,
+      riderId: deliveredAssignment?.riderId ?? null,
+      sellerId: item.sellerId,
+      sellerCount: Math.max(1, distinctPlatformSellers.size),
     })
   }
 }

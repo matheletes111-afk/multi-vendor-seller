@@ -8,6 +8,7 @@ import { Input } from "@/ui/input"
 import { PageLoader } from "@/components/ui/page-loader"
 import { formatCurrency, formatDate } from "@/lib/utils"
 import { AdminDisburseModal } from "@/components/admin/admin-disburse-modal"
+import { AdminPlatformSplitsPanel } from "@/components/admin/admin-platform-splits-panel"
 import {
   Dialog,
   DialogContent,
@@ -46,6 +47,9 @@ type PayoutRequestItem = {
   sellerNote: string | null
   payoutMethod: string | null
   payoutAccountSnapshot: string | null
+  payoutChannel?: string | null
+  sourceBucket?: string | null
+  sourceWallet?: string | null
   payoutReference: string | null
   adminNote: string | null
   requestedAt: string
@@ -55,6 +59,7 @@ type PayoutRequestItem = {
   sellerOwnerName: string
   sellerEmail: string
   sellerPhone?: string
+  payoutMobileNumber?: string
   currentNetBalance?: number
 }
 
@@ -65,6 +70,7 @@ type YetToPaySellerItem = {
   ownerName: string
   email: string
   phone: string | null
+  payoutMobileNumber?: string
   netBalance: number
   payoutMethod: string
   payoutAccountSnapshot: string
@@ -82,7 +88,7 @@ type PayoutSummary = {
 
 export function AdminPayoutsClient() {
   const [loading, setLoading] = useState(true)
-  const [activeTab, setActiveTab] = useState<"PENDING" | "YET_TO_PAY" | "HISTORY">("PENDING")
+  const [activeTab, setActiveTab] = useState<"PENDING" | "YET_TO_PAY" | "HISTORY" | "SPLITS">("PENDING")
   const [summary, setSummary] = useState<PayoutSummary>({
     totalYetToPay: 0,
     totalPendingRequested: 0,
@@ -105,8 +111,11 @@ export function AdminPayoutsClient() {
     sellerName: string
     suggestedAmount: number
     payoutRequestId?: string
+    requestStatus?: string
+    pendingReference?: string | null
     defaultPayoutMethod?: string
     defaultAccountSnapshot?: string
+    defaultRecipientMsisdn?: string
   } | null>(null)
   const [logPayoutItem, setLogPayoutItem] = useState<PayoutRequestItem | null>(null)
 
@@ -305,6 +314,16 @@ export function AdminPayoutsClient() {
           >
             Disbursement History ({summary.disbursedCount})
           </button>
+          <button
+            onClick={() => setActiveTab("SPLITS")}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+              activeTab === "SPLITS"
+                ? "bg-white text-slate-900 shadow-sm"
+                : "text-muted-foreground hover:text-slate-800"
+            }`}
+          >
+            4-Wallet Splits &amp; Sweeps
+          </button>
         </div>
 
         {/* Sector and Search filters */}
@@ -391,9 +410,16 @@ export function AdminPayoutsClient() {
                           </span>
                         </td>
                         <td className="py-3.5 px-4 space-y-1 max-w-xs">
-                          <Badge variant="outline" className="font-bold text-[10px]">
-                            {req.payoutMethod || "AfriMoney"}
-                          </Badge>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <Badge variant="outline" className="font-bold text-[10px]">
+                              {req.payoutMethod || "AfriMoney"}
+                            </Badge>
+                            {req.status === "CASHIN_PENDING" && (
+                              <Badge className="bg-amber-100 text-amber-800 border-amber-300 font-bold text-[10px]">
+                                CashIn Verifying
+                              </Badge>
+                            )}
+                          </div>
                           <p className="text-[11px] text-muted-foreground truncate" title={req.payoutAccountSnapshot || ""}>
                             {req.payoutAccountSnapshot || "No snapshot provided"}
                           </p>
@@ -426,13 +452,17 @@ export function AdminPayoutsClient() {
                                   sellerName: req.sellerStoreName,
                                   suggestedAmount: req.requestedAmount,
                                   payoutRequestId: req.id,
+                                  requestStatus: req.status,
+                                  pendingReference: req.payoutReference,
                                   defaultPayoutMethod: req.payoutMethod || "AfriMoney",
                                   defaultAccountSnapshot: req.payoutAccountSnapshot || undefined,
+                                  defaultRecipientMsisdn: req.payoutMobileNumber || req.sellerPhone || undefined,
                                 })
                               }
                               className="rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm gap-1"
                             >
-                              <Banknote className="w-3.5 h-3.5" /> Disburse Funds
+                              <Banknote className="w-3.5 h-3.5" />{" "}
+                              {req.status === "CASHIN_PENDING" ? "Verify CashIn" : "Disburse Funds"}
                             </Button>
                           </div>
                         </td>
@@ -529,6 +559,7 @@ export function AdminPayoutsClient() {
                                 suggestedAmount: seller.netBalance,
                                 defaultPayoutMethod: seller.payoutMethod,
                                 defaultAccountSnapshot: seller.payoutAccountSnapshot,
+                                defaultRecipientMsisdn: seller.payoutMobileNumber || seller.phone || undefined,
                               })
                             }
                             className="rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-sm gap-1"
@@ -598,9 +629,21 @@ export function AdminPayoutsClient() {
                           </span>
                         </td>
                         <td className="py-3.5 px-4 space-y-1 max-w-xs">
-                          <Badge variant="outline" className="font-bold text-[10px]">
-                            {item.payoutMethod || "Bank"}
-                          </Badge>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <Badge variant="outline" className="font-bold text-[10px]">
+                              {item.payoutMethod || "Bank"}
+                            </Badge>
+                            {item.payoutChannel && (
+                              <Badge variant="outline" className="text-[9px] text-indigo-700 border-indigo-200 bg-indigo-50">
+                                {item.payoutChannel}
+                              </Badge>
+                            )}
+                            {item.sourceBucket && (
+                              <Badge variant="outline" className="text-[9px] font-mono">
+                                {item.sourceBucket}
+                              </Badge>
+                            )}
+                          </div>
                           <p className="text-[11px] text-muted-foreground truncate" title={item.payoutAccountSnapshot || ""}>
                             {item.payoutAccountSnapshot || "N/A"}
                           </p>
@@ -631,6 +674,9 @@ export function AdminPayoutsClient() {
         </Card>
       )}
 
+      {/* Tab 4: 4-Wallet Splits & Sweeps */}
+      {activeTab === "SPLITS" && <AdminPlatformSplitsPanel onDataChanged={fetchData} />}
+
       {/* Disburse Modal */}
       {disburseModal && (
         <AdminDisburseModal
@@ -645,8 +691,11 @@ export function AdminPayoutsClient() {
           sellerName={disburseModal.sellerName}
           suggestedAmount={disburseModal.suggestedAmount}
           payoutRequestId={disburseModal.payoutRequestId}
+          requestStatus={disburseModal.requestStatus}
+          pendingReference={disburseModal.pendingReference}
           defaultPayoutMethod={disburseModal.defaultPayoutMethod}
           defaultAccountSnapshot={disburseModal.defaultAccountSnapshot}
+          defaultRecipientMsisdn={disburseModal.defaultRecipientMsisdn}
         />
       )}
 

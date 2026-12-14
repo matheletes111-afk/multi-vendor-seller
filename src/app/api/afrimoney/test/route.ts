@@ -5,12 +5,15 @@ import { isAdmin } from "@/lib/rbac"
 import {
   buildAfriMoneyExternalRef,
   getAfriMoneyConfig,
+  resolveAfriMoneyWalletRole,
   maskKey,
   checkBridgeHealth,
   testBridgeTunnel,
   testOAuthToken,
   initiateAfriMoneyPushUssd,
+  queryAfriMoneyMerchantBalance,
   queryAfriMoneyPaymentStatus,
+  verifyAfriMoneySubscriberForCashIn,
 } from "@/lib/afrimoney"
 import {
   reconcileFoodOrderPayment,
@@ -40,30 +43,39 @@ export async function GET(request: NextRequest) {
   const orderIdParam = searchParams.get("orderId")?.trim() || null
   const shouldReconcile = searchParams.get("reconcile") === "true"
   const probeTunnel = searchParams.get("probeTunnel") === "true"
+  const walletParam = resolveAfriMoneyWalletRole(searchParams.get("wallet"))
 
   // Authentication check
   const session = await auth().catch(() => null)
   const isAuthorizedAdmin = session?.user ? isAdmin(session.user) : false
 
-  const config = getAfriMoneyConfig()
+  const config = getAfriMoneyConfig(walletParam)
 
-  const privateAllowedSecrets = [
-    process.env.AFRIMONEY_TEST_SECRET,
-    process.env.INTERNAL_API_SECRET,
-    process.env.CRON_SECRET,
-    process.env.AFRIMONEY_BRIDGE_KEY,
-  ].filter(Boolean) as string[]
+  const headerSecret =
+    request.headers.get("x-test-secret")?.trim() ||
+    request.headers.get("authorization")?.replace(/^Bearer\s+/i, "").trim() ||
+    ""
+  const providedSecret = headerSecret || secretParam?.trim() || ""
 
-  const readOnlyDiagnosticSecrets = [
-    "meeem_afrimoney_test",
-    ...privateAllowedSecrets,
-  ]
+  const dedicatedTestSecret = process.env.AFRIMONEY_TEST_SECRET?.trim() || ""
+  const privateAllowedSecrets = dedicatedTestSecret
+    ? [dedicatedTestSecret]
+    : ([
+        process.env.INTERNAL_API_SECRET,
+        process.env.CRON_SECRET,
+        process.env.AFRIMONEY_BRIDGE_KEY,
+      ].filter(Boolean) as string[])
+
+  const readOnlyDiagnosticSecrets =
+    process.env.NODE_ENV === "production"
+      ? [...privateAllowedSecrets]
+      : ["meeem_afrimoney_test", ...privateAllowedSecrets]
 
   const isAuthorizedByPrivateSecret = Boolean(
-    secretParam && privateAllowedSecrets.includes(secretParam)
+    providedSecret && privateAllowedSecrets.includes(providedSecret)
   )
   const isAuthorizedBySecret = Boolean(
-    secretParam && readOnlyDiagnosticSecrets.includes(secretParam)
+    providedSecret && readOnlyDiagnosticSecrets.includes(providedSecret)
   )
 
   if (!isAuthorizedAdmin && !isAuthorizedBySecret) {
@@ -88,7 +100,14 @@ export async function GET(request: NextRequest) {
   }
 
   // 1. Environment Variables Audit
+  const rawCallbackSecret = (process.env.AFRIMONEY_CALLBACK_SECRET || "").trim()
+  const hasRealCallbackSecret = Boolean(
+    rawCallbackSecret &&
+      !(rawCallbackSecret.startsWith("<") && rawCallbackSecret.endsWith(">")) &&
+      !rawCallbackSecret.startsWith("change_this_to_")
+  )
   const envAudit = {
+    walletRole: config.walletRole,
     bridgeUrl: config.bridgeUrl,
     hasBridgeKey: Boolean(config.bridgeKey),
     bridgeKeyPreview: maskKey(config.bridgeKey),
@@ -96,11 +115,35 @@ export async function GET(request: NextRequest) {
     consumerKeyPreview: maskKey(config.consumerKey),
     hasConsumerSecret: Boolean(config.consumerSecret),
     consumerSecretPreview: maskKey(config.consumerSecret),
-    merchantMsisdn: config.merchantMsisdn || "123000306",
+    merchantMsisdn: config.merchantMsisdn || null,
     hasApiKey: Boolean(config.apiKey),
     apiKeyPreview: maskKey(config.apiKey),
+    hasMerchantPin: Boolean(config.merchantPin),
     tokenUrl: config.tokenUrl,
     callbackUrl: "https://www.meeemsl.com/api/afrimoney/callback",
+    hasCallbackSecret: hasRealCallbackSecret,
+    callbackHeaderName: process.env.AFRIMONEY_CALLBACK_HEADER_NAME?.trim() || "X-Callback-Secret",
+    callbackVerifyStatus: process.env.AFRIMONEY_CALLBACK_VERIFY_STATUS !== "false",
+    callbackStrictVerify: process.env.AFRIMONEY_CALLBACK_STRICT_VERIFY !== "false",
+    bearerCode: config.bearerCode || "USSD",
+    c2cPath: config.c2cPath || "/c2cnew/1.0",
+    cashInPath: config.cashInPath || "/CashIn/1.0",
+    c2cReady: Boolean(
+      config.walletRole === "MAIN" &&
+        config.merchantMsisdn &&
+        config.merchantPin &&
+        config.consumerKey &&
+        config.consumerSecret &&
+        config.bridgeKey
+    ),
+    cashInReady: Boolean(
+      (config.walletRole === "MAIN" || config.walletRole === "DELIVERY") &&
+        config.merchantMsisdn &&
+        config.merchantPin &&
+        config.consumerKey &&
+        config.consumerSecret &&
+        config.bridgeKey
+    ),
   }
 
   // 2. Step 1: Health check of public bridge domain
@@ -157,6 +200,25 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  // 5B. Optional Read-Only Actions: Merchant Balance (RBEREQ) or Subscriber Info (USERINFOREQ)
+  let balanceResult: any = null
+  if (action === "balance") {
+    try {
+      balanceResult = await queryAfriMoneyMerchantBalance(walletParam)
+    } catch (err: any) {
+      balanceResult = { ok: false, error: err?.message || String(err) }
+    }
+  }
+
+  let userInfoResult: any = null
+  if (action === "user_info") {
+    try {
+      userInfoResult = await verifyAfriMoneySubscriberForCashIn(testMsisdn, config)
+    } catch (err: any) {
+      userInfoResult = { ok: false, error: err?.message || String(err) }
+    }
+  }
+
   // 6. Optional Action: Query Transaction Status (supports ref, txnId, or orderId DB lookup)
   let queryResult: any = null
   if ((action === "query_test" && (refParam || txnIdParam)) || orderIdParam) {
@@ -174,6 +236,7 @@ export async function GET(request: NextRequest) {
             afriFtxnId: true,
             afriTxnId: true,
             afriMsisdn: true,
+            afriMerchantWallet: true,
             createdAt: true,
             paidAt: true,
           },
@@ -191,6 +254,7 @@ export async function GET(request: NextRequest) {
                 afriFtxnId: true,
                 afriTxnId: true,
                 afriMsisdn: true,
+                afriMerchantWallet: true,
                 createdAt: true,
                 paidAt: true,
               },
@@ -209,6 +273,7 @@ export async function GET(request: NextRequest) {
                   afriFtxnId: true,
                   afriTxnId: true,
                   afriMsisdn: true,
+                  afriMerchantWallet: true,
                   createdAt: true,
                   paidAt: true,
                 },
@@ -227,12 +292,13 @@ export async function GET(request: NextRequest) {
         if (!targetRecord) {
           queryResult = { found: false, orderId: orderIdParam }
         } else {
+          const targetConfig = getAfriMoneyConfig(targetRecord.afriMerchantWallet || walletParam)
           const enquiry = await queryAfriMoneyPaymentStatus(
             {
               afriFtxnId: targetRecord.afriFtxnId,
               afriTxnId: targetRecord.afriTxnId,
             },
-            config
+            targetConfig
           )
 
           let reconcileResult: any = null
@@ -344,6 +410,8 @@ export async function GET(request: NextRequest) {
       step3_oauthToken: oauthTest,
       step4_pushTest: pushTestResult,
       step5_queryTest: queryResult,
+      step6_balanceTest: balanceResult,
+      step7_userInfoTest: userInfoResult,
     },
   })
 }

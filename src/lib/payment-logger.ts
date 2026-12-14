@@ -2,6 +2,7 @@ import {
   PaymentGateway,
   PaymentLogEventType,
   PaymentSection,
+  PlatformAccountBucket,
   Prisma,
 } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
@@ -149,6 +150,8 @@ export interface LogPaymentEventInput {
 
   gatewayTxnId?: string | null
   gatewayFtxnId?: string | null
+  merchantWallet?: string | null
+  accountBucket?: PlatformAccountBucket | null
   flotOrderId?: string | null
   flotInternalOrderId?: string | null
   flotRequestId?: string | null
@@ -281,6 +284,8 @@ export async function logPaymentEvent(input: LogPaymentEventInput): Promise<void
 
       gatewayTxnId: input.gatewayTxnId || null,
       gatewayFtxnId: input.gatewayFtxnId || null,
+      merchantWallet: input.merchantWallet || null,
+      accountBucket: input.accountBucket || null,
       flotOrderId: input.flotOrderId || null,
       flotInternalOrderId: input.flotInternalOrderId || null,
       flotRequestId: input.flotRequestId || null,
@@ -330,6 +335,8 @@ export async function getPaymentLogsForEntity(params: {
   correlationKey?: string | null
   gatewayTxnId?: string | null
   gatewayFtxnId?: string | null
+  merchantWallet?: string | null
+  accountBucket?: PlatformAccountBucket | null
   flotOrderId?: string | null
 }) {
   const orConditions: Prisma.PaymentLogWhereInput[] = []

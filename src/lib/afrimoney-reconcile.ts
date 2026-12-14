@@ -1,6 +1,11 @@
+import { PlatformAccountBucket } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
 import {
+  getAfriMoneyBucketMsisdn,
+  getAfriMoneyConfig,
+  hasRealAfriMoneyReceiptId,
   queryAfriMoneyPaymentStatus,
+  shouldRunAfriMoneyGatewayEnquiry,
   type AfriMoneyOutcome,
 } from "@/lib/afrimoney"
 import { verifyFlotPaymentAttempt } from "@/lib/flot"
@@ -203,6 +208,11 @@ export async function reconcileOrderPayment(
         orderId: order.id,
         userId: order.customerId,
         gateway: method,
+        merchantWallet:
+          method === "AFRIMONEY"
+            ? order.afriMerchantWallet || getAfriMoneyBucketMsisdn("MAIN")
+            : null,
+        accountBucket: order.accountBucket || PlatformAccountBucket.MAIN,
         eventType: wasCancelled ? "LATE_RECOVERY" : "COMPLETED",
         status: "COMPLETED",
         previousStatus: order.paymentStatus,
@@ -324,6 +334,11 @@ export async function reconcileOrderPayment(
       orderId: order.id,
       userId: order.customerId,
       gateway: method,
+      merchantWallet:
+        method === "AFRIMONEY"
+          ? order.afriMerchantWallet || getAfriMoneyBucketMsisdn("MAIN")
+          : null,
+      accountBucket: order.accountBucket || PlatformAccountBucket.MAIN,
       eventType: "FAILED",
       status: "FAILED",
       previousStatus: order.paymentStatus,
@@ -421,6 +436,11 @@ export async function reconcileFoodOrderPayment(
         foodOrderId: foodOrder.id,
         userId: foodOrder.customerId,
         gateway: method,
+        merchantWallet:
+          method === "AFRIMONEY"
+            ? foodOrder.afriMerchantWallet || getAfriMoneyBucketMsisdn("MAIN")
+            : null,
+        accountBucket: foodOrder.accountBucket || PlatformAccountBucket.MAIN,
         eventType: wasCancelled ? "LATE_RECOVERY" : "COMPLETED",
         status: "COMPLETED",
         previousStatus: foodOrder.paymentStatus,
@@ -491,6 +511,11 @@ export async function reconcileFoodOrderPayment(
       foodOrderId: foodOrder.id,
       userId: foodOrder.customerId,
       gateway: method,
+      merchantWallet:
+        method === "AFRIMONEY"
+          ? foodOrder.afriMerchantWallet || getAfriMoneyBucketMsisdn("MAIN")
+          : null,
+      accountBucket: foodOrder.accountBucket || PlatformAccountBucket.MAIN,
       eventType: "FAILED",
       status: "FAILED",
       previousStatus: foodOrder.paymentStatus,
@@ -602,6 +627,11 @@ export async function reconcileHotelBookingPayment(
         hotelBookingId: booking.id,
         userId: booking.userId,
         gateway: method,
+        merchantWallet:
+          method === "AFRIMONEY"
+            ? booking.afriMerchantWallet || getAfriMoneyBucketMsisdn("MAIN")
+            : null,
+        accountBucket: booking.accountBucket || PlatformAccountBucket.MAIN,
         eventType: wasCancelled ? "LATE_RECOVERY" : "COMPLETED",
         status: "COMPLETED",
         previousStatus: booking.paymentStatus,
@@ -691,6 +721,11 @@ export async function reconcileHotelBookingPayment(
       hotelBookingId: booking.id,
       userId: booking.userId,
       gateway: method,
+      merchantWallet:
+        method === "AFRIMONEY"
+          ? booking.afriMerchantWallet || getAfriMoneyBucketMsisdn("MAIN")
+          : null,
+      accountBucket: booking.accountBucket || PlatformAccountBucket.MAIN,
       eventType: "FAILED",
       status: "FAILED",
       previousStatus: booking.paymentStatus,
@@ -717,12 +752,64 @@ export async function reconcileHotelBookingPayment(
   }
 }
 
+/**
+ * Determines whether a verify-payment poll should invoke AfriMoney FTXNENQ/TRANSREQ:
+ * - Always true on explicit recheck (`allowRecheck`) or once a genuine `MP...` ID exists.
+ * - During silent polling without `MP...`, avoids hammering the first 35s and allows
+ *   at most one throttled backup enquiry every 45s to recover dropped callbacks.
+ */
+export async function shouldRunAfriMoneyVerifyPollEnquiry(params: {
+  entityId: string
+  afriTxnId?: string | null
+  afriFtxnId?: string | null
+  allowRecheck?: boolean
+  initiatedAt?: Date | null
+}): Promise<boolean> {
+  if (
+    shouldRunAfriMoneyGatewayEnquiry(
+      { afriTxnId: params.afriTxnId, afriFtxnId: params.afriFtxnId },
+      Boolean(params.allowRecheck)
+    )
+  ) {
+    return true
+  }
+  if (!params.afriFtxnId && !params.afriTxnId) return false
+
+  const now = Date.now()
+  if (params.initiatedAt && now - params.initiatedAt.getTime() < 35_000) {
+    return false
+  }
+
+  const recentPoll = await prisma.paymentLog
+    .findFirst({
+      where: {
+        entityId: params.entityId,
+        gateway: "AFRIMONEY",
+        eventType: "POLL_CHECK",
+        createdAt: { gte: new Date(now - 45_000) },
+      },
+      select: { id: true },
+    })
+    .catch(() => null)
+
+  return !recentPoll
+}
+
 async function queryAfriMoneyOutcome(refs: {
   afriFtxnId?: string | null
   afriTxnId?: string | null
+  afriMerchantWallet?: string | null
 }) {
   const startedAt = Date.now()
-  const result = await queryAfriMoneyPaymentStatus(refs)
+  const config = getAfriMoneyConfig(refs.afriMerchantWallet || "MAIN")
+  const result = await queryAfriMoneyPaymentStatus(
+    {
+      afriFtxnId: refs.afriFtxnId,
+      afriTxnId: refs.afriTxnId,
+      preferTxnId: hasRealAfriMoneyReceiptId(refs.afriTxnId, refs.afriFtxnId),
+    },
+    config
+  )
   return {
     enqRes: result.raw,
     parsed: result.parsed,
@@ -752,9 +839,12 @@ export async function verifyCustomerOrderPayment(
       afriTxnId: true,
       afriFtxnId: true,
       afriMsisdn: true,
+      afriMerchantWallet: true,
+      accountBucket: true,
       flotOrderId: true,
       flotInternalOrderId: true,
       flotRequestId: true,
+      updatedAt: true,
     },
   })
 
@@ -783,11 +873,20 @@ export async function verifyCustomerOrderPayment(
     }
   }
 
-  if (order.afriFtxnId || order.afriTxnId) {
+  if (
+    await shouldRunAfriMoneyVerifyPollEnquiry({
+      entityId: order.id,
+      afriFtxnId: order.afriFtxnId,
+      afriTxnId: order.afriTxnId,
+      allowRecheck: options.allowRecheckFailed,
+      initiatedAt: order.updatedAt,
+    })
+  ) {
     try {
       const { enqRes, parsed, durationMs } = await queryAfriMoneyOutcome({
         afriFtxnId: order.afriFtxnId,
         afriTxnId: order.afriTxnId,
+        afriMerchantWallet: order.afriMerchantWallet,
       })
       if (parsed.outcome === "COMPLETED") {
         const res = await reconcileOrderPayment(order.id, {
@@ -827,6 +926,8 @@ export async function verifyCustomerOrderPayment(
           orderId: order.id,
           userId: order.customerId,
           gateway: "AFRIMONEY",
+          merchantWallet: order.afriMerchantWallet || getAfriMoneyBucketMsisdn("MAIN"),
+          accountBucket: order.accountBucket || PlatformAccountBucket.MAIN,
           eventType: "POLL_CHECK",
           status: parsed.outcome === "FAILED" ? "FAILED" : "PENDING",
           previousStatus: order.paymentStatus,
@@ -851,6 +952,8 @@ export async function verifyCustomerOrderPayment(
         orderId: order.id,
         userId: order.customerId,
         gateway: "AFRIMONEY",
+        merchantWallet: order.afriMerchantWallet || getAfriMoneyBucketMsisdn("MAIN"),
+        accountBucket: order.accountBucket || PlatformAccountBucket.MAIN,
         eventType: "POLL_CHECK",
         status: "ERROR",
         previousStatus: order.paymentStatus,
@@ -893,6 +996,7 @@ export async function verifyCustomerOrderPayment(
           orderId: order.id,
           userId: order.customerId,
           gateway: "FLOAT",
+          accountBucket: order.accountBucket || PlatformAccountBucket.MAIN,
           eventType: "GATEWAY_REJECTED",
           status: "FAILED",
           previousStatus: order.paymentStatus,
@@ -990,9 +1094,12 @@ export async function verifyCustomerFoodOrderPayment(
       afriTxnId: true,
       afriFtxnId: true,
       afriMsisdn: true,
+      afriMerchantWallet: true,
+      accountBucket: true,
       flotOrderId: true,
       flotInternalOrderId: true,
       flotRequestId: true,
+      updatedAt: true,
     },
   })
 
@@ -1018,11 +1125,20 @@ export async function verifyCustomerFoodOrderPayment(
     }
   }
 
-  if (foodOrder.afriFtxnId || foodOrder.afriTxnId) {
+  if (
+    await shouldRunAfriMoneyVerifyPollEnquiry({
+      entityId: foodOrder.id,
+      afriFtxnId: foodOrder.afriFtxnId,
+      afriTxnId: foodOrder.afriTxnId,
+      allowRecheck: options.allowRecheckFailed,
+      initiatedAt: foodOrder.updatedAt,
+    })
+  ) {
     try {
       const { enqRes, parsed, durationMs } = await queryAfriMoneyOutcome({
         afriFtxnId: foodOrder.afriFtxnId,
         afriTxnId: foodOrder.afriTxnId,
+        afriMerchantWallet: foodOrder.afriMerchantWallet,
       })
       if (parsed.outcome === "COMPLETED") {
         const res = await reconcileFoodOrderPayment(foodOrder.id, {
@@ -1062,6 +1178,8 @@ export async function verifyCustomerFoodOrderPayment(
           foodOrderId: foodOrder.id,
           userId: foodOrder.customerId,
           gateway: "AFRIMONEY",
+          merchantWallet: foodOrder.afriMerchantWallet || getAfriMoneyBucketMsisdn("MAIN"),
+          accountBucket: foodOrder.accountBucket || PlatformAccountBucket.MAIN,
           eventType: "POLL_CHECK",
           status: parsed.outcome === "FAILED" ? "FAILED" : "PENDING",
           previousStatus: foodOrder.paymentStatus,
@@ -1086,6 +1204,8 @@ export async function verifyCustomerFoodOrderPayment(
         foodOrderId: foodOrder.id,
         userId: foodOrder.customerId,
         gateway: "AFRIMONEY",
+        merchantWallet: foodOrder.afriMerchantWallet || getAfriMoneyBucketMsisdn("MAIN"),
+        accountBucket: foodOrder.accountBucket || PlatformAccountBucket.MAIN,
         eventType: "POLL_CHECK",
         status: "ERROR",
         previousStatus: foodOrder.paymentStatus,
@@ -1128,6 +1248,7 @@ export async function verifyCustomerFoodOrderPayment(
           foodOrderId: foodOrder.id,
           userId: foodOrder.customerId,
           gateway: "FLOAT",
+          accountBucket: foodOrder.accountBucket || PlatformAccountBucket.MAIN,
           eventType: "GATEWAY_REJECTED",
           status: "FAILED",
           previousStatus: foodOrder.paymentStatus,
@@ -1157,6 +1278,7 @@ export async function verifyCustomerFoodOrderPayment(
           foodOrderId: foodOrder.id,
           userId: foodOrder.customerId,
           gateway: "FLOAT",
+          accountBucket: foodOrder.accountBucket || PlatformAccountBucket.MAIN,
           eventType: "POLL_CHECK",
           status: "PENDING",
           previousStatus: foodOrder.paymentStatus,
@@ -1242,11 +1364,20 @@ export async function verifyCustomerHotelBookingPayment(
     }
   }
 
-  if (booking.afriFtxnId || booking.afriTxnId) {
+  if (
+    await shouldRunAfriMoneyVerifyPollEnquiry({
+      entityId: booking.id,
+      afriFtxnId: booking.afriFtxnId,
+      afriTxnId: booking.afriTxnId,
+      allowRecheck: options.allowRecheckFailed,
+      initiatedAt: booking.updatedAt,
+    })
+  ) {
     try {
       const { enqRes, parsed, durationMs } = await queryAfriMoneyOutcome({
         afriFtxnId: booking.afriFtxnId,
         afriTxnId: booking.afriTxnId,
+        afriMerchantWallet: booking.afriMerchantWallet,
       })
       if (parsed.outcome === "COMPLETED") {
         const res = await reconcileHotelBookingPayment(booking.id, {
@@ -1286,6 +1417,8 @@ export async function verifyCustomerHotelBookingPayment(
           hotelBookingId: booking.id,
           userId: booking.userId,
           gateway: "AFRIMONEY",
+          merchantWallet: booking.afriMerchantWallet || getAfriMoneyBucketMsisdn("MAIN"),
+          accountBucket: booking.accountBucket || PlatformAccountBucket.MAIN,
           eventType: "POLL_CHECK",
           status: parsed.outcome === "FAILED" ? "FAILED" : "PENDING",
           previousStatus: booking.paymentStatus,
@@ -1310,6 +1443,8 @@ export async function verifyCustomerHotelBookingPayment(
         hotelBookingId: booking.id,
         userId: booking.userId,
         gateway: "AFRIMONEY",
+        merchantWallet: booking.afriMerchantWallet || getAfriMoneyBucketMsisdn("MAIN"),
+        accountBucket: booking.accountBucket || PlatformAccountBucket.MAIN,
         eventType: "POLL_CHECK",
         status: "ERROR",
         previousStatus: booking.paymentStatus,
@@ -1352,6 +1487,7 @@ export async function verifyCustomerHotelBookingPayment(
           hotelBookingId: booking.id,
           userId: booking.userId,
           gateway: "FLOAT",
+          accountBucket: booking.accountBucket || PlatformAccountBucket.MAIN,
           eventType: "GATEWAY_REJECTED",
           status: "FAILED",
           previousStatus: booking.paymentStatus,
@@ -1383,6 +1519,7 @@ export async function verifyCustomerHotelBookingPayment(
           hotelBookingId: booking.id,
           userId: booking.userId,
           gateway: "FLOAT",
+          accountBucket: booking.accountBucket || PlatformAccountBucket.MAIN,
           eventType: "POLL_CHECK",
           status: "PENDING",
           previousStatus: booking.paymentStatus,

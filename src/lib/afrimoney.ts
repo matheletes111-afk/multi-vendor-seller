@@ -2,60 +2,151 @@
  * AfriMoney Payment Gateway Helper, Diagnostics & Push USSD Client
  */
 
+export type AfriMoneyWalletRole = "MAIN" | "PRIVATE" | "GENERAL" | "DELIVERY"
+
 export interface AfriMoneyConfig {
+  walletRole: AfriMoneyWalletRole
   bridgeUrl: string
   bridgeKey: string
   consumerKey?: string
   consumerSecret?: string
   tokenUrl: string
   merchantMsisdn?: string
+  userCode?: string
   apiKey?: string
   merchantPin?: string
   currency?: string
   provider?: string
   payId?: string
+  bearerCode?: string
+  c2cPath?: string
+  cashInPath?: string
 }
 
-export function getAfriMoneyConfig(): AfriMoneyConfig {
+const DEFAULT_WALLET_MSISDNS: Record<AfriMoneyWalletRole, string> = {
+  MAIN: "123000258",
+  PRIVATE: "123000259",
+  GENERAL: "123000260",
+  DELIVERY: "123000261",
+}
+
+function cleanEnvSecret(raw?: string | null): string {
+  const trimmed = (raw || "").trim()
+  if (!trimmed) return ""
+  if (
+    (trimmed.startsWith("<") && trimmed.endsWith(">")) ||
+    trimmed.startsWith("change_this_to_") ||
+    /[^\x20-\x7E]/.test(trimmed)
+  ) {
+    return ""
+  }
+  return trimmed
+}
+
+/**
+ * Resolves the configured AfriMoney merchant MSISDN for a logical account bucket.
+ */
+export function getAfriMoneyBucketMsisdn(role: AfriMoneyWalletRole): string {
+  const roleEnv =
+    role === "MAIN"
+      ? process.env.AFRIMONEY_MAIN_MSISDN
+      : role === "PRIVATE"
+      ? process.env.AFRIMONEY_PRIVATE_MSISDN
+      : role === "GENERAL"
+      ? process.env.AFRIMONEY_GENERAL_MSISDN
+      : process.env.AFRIMONEY_DELIVERY_MSISDN
+  return (cleanEnvSecret(roleEnv) || DEFAULT_WALLET_MSISDNS[role]).trim()
+}
+
+/**
+ * Maps an AfriMoney wallet number back to its logical bucket role when recognized.
+ */
+export function resolveAfriMoneyWalletRole(
+  walletOrRole?: string | null
+): AfriMoneyWalletRole {
+  const clean = (walletOrRole || "").trim().toUpperCase()
+  if (clean === "MAIN" || clean === "PRIVATE" || clean === "GENERAL" || clean === "DELIVERY") {
+    return clean
+  }
+  const roles: AfriMoneyWalletRole[] = ["MAIN", "PRIVATE", "GENERAL", "DELIVERY"]
+  for (const role of roles) {
+    if (clean && (clean === getAfriMoneyBucketMsisdn(role) || clean === DEFAULT_WALLET_MSISDNS[role])) {
+      return role
+    }
+  }
+  return "MAIN"
+}
+
+export function getAfriMoneyConfig(
+  walletRoleOrMsisdn: AfriMoneyWalletRole | string = "MAIN"
+): AfriMoneyConfig {
   const bridgeUrl = (
     process.env.AFRIMONEY_BRIDGE_URL || "https://afrimoney.meeemsl.com/afrimoney"
   ).replace(/\/$/, "")
 
-  const bridgeKey = process.env.AFRIMONEY_BRIDGE_KEY || ""
-  // Fallback to Mario's provided UAT credentials if not yet set in environment
-  const consumerKey = (
-    process.env.AFRIMONEY_CONSUMER_KEY || "1l1WT3ngbDEW810swY5c6iE9WREa"
-  ).trim()
-  const consumerSecret = (
-    process.env.AFRIMONEY_CONSUMER_SECRET || "kp42d7RWWSIvYWzduXpvoHqTKfAa"
-  ).trim()
+  const bridgeKey = cleanEnvSecret(process.env.AFRIMONEY_BRIDGE_KEY)
   const tokenUrl = (
-    process.env.AFRIMONEY_TOKEN_URL || `${bridgeUrl}/token`
+    cleanEnvSecret(process.env.AFRIMONEY_TOKEN_URL) || `${bridgeUrl}/token`
   ).trim()
 
-  const merchantMsisdn = (
-    process.env.AFRIMONEY_MERCHANT_MSISDN || "123000306"
-  ).trim()
-  const apiKey = (
-    process.env.AFRIMONEY_API_KEY || "F812UuvHN0SD5kfCu31QGJK326Ynxm_cpIB2r0VnFbY"
-  ).trim()
-  const merchantPin = (process.env.AFRIMONEY_MERCHANT_PIN || "1234").trim()
+  const walletRole = resolveAfriMoneyWalletRole(walletRoleOrMsisdn)
+  const consumerKey =
+    cleanEnvSecret(process.env[`AFRIMONEY_${walletRole}_CONSUMER_KEY`]) ||
+    cleanEnvSecret(process.env.AFRIMONEY_CONSUMER_KEY)
+  const consumerSecret =
+    cleanEnvSecret(process.env[`AFRIMONEY_${walletRole}_CONSUMER_SECRET`]) ||
+    cleanEnvSecret(process.env.AFRIMONEY_CONSUMER_SECRET)
+
+  const rawArg = (walletRoleOrMsisdn || "").trim()
+  const isExplicitCustomMsisdn =
+    /^\d{6,15}$/.test(rawArg) &&
+    rawArg !== DEFAULT_WALLET_MSISDNS[walletRole] &&
+    rawArg !== getAfriMoneyBucketMsisdn(walletRole)
+
+  // Support per-wallet MSISDN/API_KEY/PIN while preserving historical wallet overrides (e.g. legacy in-flight 123000306)
+  const merchantMsisdn = isExplicitCustomMsisdn
+    ? rawArg
+    : getAfriMoneyBucketMsisdn(walletRole)
+
+  const legacyFallbackApiKey = isExplicitCustomMsisdn
+    ? cleanEnvSecret(process.env.AFRIMONEY_API_KEY)
+    : ""
+  const legacyFallbackPin = isExplicitCustomMsisdn
+    ? cleanEnvSecret(process.env.AFRIMONEY_MERCHANT_PIN)
+    : ""
+
+  const apiKey =
+    cleanEnvSecret(process.env[`AFRIMONEY_${walletRole}_API_KEY`]) ||
+    legacyFallbackApiKey
+  const merchantPin =
+    cleanEnvSecret(process.env[`AFRIMONEY_${walletRole}_PIN`]) ||
+    legacyFallbackPin
+  const userCode = cleanEnvSecret(process.env[`AFRIMONEY_${walletRole}_USER_CODE`])
+
   const currency = (process.env.AFRIMONEY_CURRENCY || "101").trim()
   const provider = (process.env.AFRIMONEY_PROVIDER || "101").trim()
   const payId = (process.env.AFRIMONEY_PAYID || "12").trim()
+  const bearerCode = (process.env.AFRIMONEY_BEARER_CODE || "USSD").trim()
+  const c2cPath = (process.env.AFRIMONEY_C2C_PATH || "/c2cnew/1.0").trim()
+  const cashInPath = (process.env.AFRIMONEY_CASHIN_PATH || "/CashIn/1.0").trim()
 
   return {
+    walletRole,
     bridgeUrl,
     bridgeKey,
     consumerKey,
     consumerSecret,
     tokenUrl,
     merchantMsisdn,
+    userCode,
     apiKey,
     merchantPin,
     currency,
     provider,
     payId,
+    bearerCode,
+    c2cPath,
+    cashInPath,
   }
 }
 
@@ -159,7 +250,7 @@ export async function testBridgeTunnel(
         body,
         verdict: "VPN_TUNNEL_DOWN_OR_TIMEOUT",
         message:
-          "504 Gateway Timeout: The bridge reached Nginx, but Nginx could not connect to 10.28.99.163:8280. Verify strongSwan IPSec tunnel.",
+          "504 Gateway Timeout: The bridge reached Nginx, but Nginx could not reach AfriMoney gateway (:8280). Verify strongSwan IPSec tunnel and EC2 upstream IP.",
       }
     }
 
@@ -474,6 +565,28 @@ export type AfriMoneyRefPrefix =
   | "SUBH"
   | "SUBR"
   | "TST"
+  | "SWP"
+  | "PAY"
+
+/**
+ * Formats Sierra Leone subscriber MSISDNs into 9-digit local format without country code
+ * (e.g. "+23277123456" / "23277123456" / "77123456" -> "077123456"), while preserving
+ * 9-digit Mobiquity channel MSISDNs like "123000258".
+ */
+export function formatSierraLeoneLocalMsisdn(rawPhone: string): string {
+  let cleanMsisdn = (rawPhone || "").replace(/[^0-9]/g, "")
+  if (cleanMsisdn.startsWith("00232")) {
+    cleanMsisdn = cleanMsisdn.slice(2)
+  }
+  if (cleanMsisdn.startsWith("2320")) {
+    cleanMsisdn = cleanMsisdn.slice(3)
+  } else if (cleanMsisdn.startsWith("232")) {
+    cleanMsisdn = "0" + cleanMsisdn.slice(3)
+  } else if (!cleanMsisdn.startsWith("0") && cleanMsisdn.length === 8) {
+    cleanMsisdn = "0" + cleanMsisdn
+  }
+  return cleanMsisdn
+}
 
 /**
  * Generates an AfriMoney / Mobiquity spec-compliant externalReferenceId / FTXNID:
@@ -537,17 +650,7 @@ export async function initiateAfriMoneyPushUssd(
   ).toString("base64")
 
   // Format phone number (e.g. 033600171 or 077928995)
-  let cleanMsisdn = params.payerMsisdn.replace(/[^0-9]/g, "")
-  if (cleanMsisdn.startsWith("00232")) {
-    cleanMsisdn = cleanMsisdn.slice(2)
-  }
-  if (cleanMsisdn.startsWith("2320")) {
-    cleanMsisdn = cleanMsisdn.slice(3)
-  } else if (cleanMsisdn.startsWith("232")) {
-    cleanMsisdn = "0" + cleanMsisdn.slice(3)
-  } else if (!cleanMsisdn.startsWith("0") && cleanMsisdn.length === 8) {
-    cleanMsisdn = "0" + cleanMsisdn
-  }
+  const cleanMsisdn = formatSierraLeoneLocalMsisdn(params.payerMsisdn)
 
   if (!cleanMsisdn || cleanMsisdn.length < 8) {
     return {
@@ -707,8 +810,8 @@ export async function queryAfriMoneyByReferenceId(
 
 export const AFRIMONEY_POLLING_CONFIG = {
   timeoutSeconds: 300,
-  intervalMs: 3000,
-  maxAttempts: 100,
+  intervalMs: 10000,
+  maxAttempts: 30,
 } as const
 
 export type AfriMoneyOutcome = "COMPLETED" | "FAILED" | "PENDING"
@@ -758,8 +861,12 @@ export function parseAfriMoneyStatusString(
   if (
     normalized === "TS" ||
     normalized === "SUCCESS" ||
+    normalized === "SUCCESSFUL" ||
     normalized === "SUCCEEDED" ||
     normalized === "COMPLETED" ||
+    normalized === "OK" ||
+    normalized === "PAID" ||
+    normalized === "APPROVED" ||
     (allowNumeric200AsSuccess && normalized === "200")
   ) {
     return "COMPLETED"
@@ -878,6 +985,34 @@ export function parseAfriMoneyEnquiryResponse(enqRes: any): AfriMoneyParsedStatu
   }
 }
 
+/**
+ * Returns true if the stored `afriTxnId` looks like a genuine Mobiquity receipt ID (e.g. "MP..."),
+ * rather than an echoed external reference (`ORD...`) or a UUID returned synchronously by Push USSD.
+ */
+export function hasRealAfriMoneyReceiptId(
+  afriTxnId?: string | null,
+  afriFtxnId?: string | null
+): boolean {
+  const cleanTxn = (afriTxnId || "").trim()
+  if (!cleanTxn) return false
+  if (afriFtxnId && cleanTxn === afriFtxnId.trim()) return false
+  return /^(MP|CI|PP|CO|DW|TI)/i.test(cleanTxn)
+}
+
+/**
+ * Prevents background 3s/10s polling from hammering AfriMoney FTXNENQ when no Mobiquity receipt ID
+ * exists yet (which previously produced 100+ `888803 Invalid Ftxn Id` errors).
+ * Backup live enquiry still runs on explicit manual rechecks (`?recheck=true`) or once `MP...` arrives.
+ */
+export function shouldRunAfriMoneyGatewayEnquiry(
+  refs: { afriTxnId?: string | null; afriFtxnId?: string | null },
+  allowRecheck = false
+): boolean {
+  if (!refs.afriFtxnId && !refs.afriTxnId) return false
+  if (allowRecheck) return true
+  return hasRealAfriMoneyReceiptId(refs.afriTxnId, refs.afriFtxnId)
+}
+
 export interface AfriMoneyEnquiryAttempt {
   method: "FTXNENQ" | "TRANSREQ"
   ref: string
@@ -894,7 +1029,11 @@ export interface AfriMoneyEnquiryAttempt {
  *    falls back to FTXNENQ(afriTxnId) and then TRANSREQ(afriTxnId).
  */
 export async function queryAfriMoneyPaymentStatus(
-  refs: { afriFtxnId?: string | null; afriTxnId?: string | null },
+  refs: {
+    afriFtxnId?: string | null
+    afriTxnId?: string | null
+    preferTxnId?: boolean
+  },
   config: AfriMoneyConfig = getAfriMoneyConfig()
 ): Promise<{
   parsed: AfriMoneyParsedStatus
@@ -920,6 +1059,27 @@ export async function queryAfriMoneyPaymentStatus(
 
   let primaryParsed = emptyParsed
   let primaryRaw: any = null
+
+  // When a real Mobiquity transaction ID (e.g. MP...) is already known from a callback, verify via TRANSREQ first
+  if (refs.preferTxnId && txnRef) {
+    try {
+      const raw = await queryAfriMoneyByReferenceId(txnRef, config)
+      const parsed = parseAfriMoneyEnquiryResponse(raw)
+      attempts.push({ method: "TRANSREQ", ref: txnRef, parsed, raw })
+      primaryParsed = parsed
+      primaryRaw = raw
+      if (parsed.outcome === "COMPLETED" || parsed.outcome === "FAILED" || parsed.hasTransactionRecord) {
+        return { parsed, raw, matchedBy: "TRANSREQ_TXNID", attempts }
+      }
+    } catch (err: any) {
+      attempts.push({
+        method: "TRANSREQ",
+        ref: txnRef,
+        parsed: emptyParsed,
+        error: err?.message || String(err),
+      })
+    }
+  }
 
   // 1. Primary FTXNENQ using external reference ID (FTXNID)
   if (ftxnRef) {
@@ -1099,5 +1259,498 @@ export function parseAfriMoneyCallbackPayload(body: any): AfriMoneyParsedStatus 
     ftxnId,
     payerMsisdn,
     amount,
+  }
+}
+
+/**
+ * Queries AfriMoney Subscriber Information Enquiry (`USERINFOREQ`) via `/UserInfoJ/1.0`.
+ */
+export async function queryAfriMoneyUserInfo(
+  msisdn: string,
+  userRole: "CUSTOMER" | "CHANNEL" = "CUSTOMER",
+  config: AfriMoneyConfig = getAfriMoneyConfig("MAIN")
+) {
+  const cleanMsisdn = formatSierraLeoneLocalMsisdn(msisdn)
+
+  return callAfriMoneyGateway({
+    path: "/UserInfoJ/1.0",
+    method: "POST",
+    config,
+    payload: {
+      COMMAND: {
+        TYPE: "USERINFOREQ",
+        LEVEL: "HIGH",
+        INPUTTYPE: "MSISDN",
+        IDENTIFICATION: cleanMsisdn,
+        USERROLE: userRole,
+      },
+    },
+  })
+}
+
+export interface AfriMoneyUserVerifyResult {
+  ok: boolean
+  exists: boolean
+  isActive: boolean
+  isBarredAsReceiver: boolean
+  msisdn: string
+  fullName: string | null
+  userType: string | null
+  barDescription: string | null
+  message: string
+  raw?: any
+}
+
+/**
+ * Validates whether a Sierra Leone subscriber number is registered and eligible to receive CashIn.
+ */
+export async function verifyAfriMoneySubscriberForCashIn(
+  msisdn: string,
+  config: AfriMoneyConfig = getAfriMoneyConfig("MAIN")
+): Promise<AfriMoneyUserVerifyResult> {
+  const cleanMsisdn = formatSierraLeoneLocalMsisdn(msisdn)
+  if (!cleanMsisdn || cleanMsisdn.length < 8) {
+    return {
+      ok: false,
+      exists: false,
+      isActive: false,
+      isBarredAsReceiver: false,
+      msisdn: cleanMsisdn,
+      fullName: null,
+      userType: null,
+      barDescription: null,
+      message: "Invalid AfriMoney mobile number (expected 8–9 local digits, e.g. 077123456).",
+    }
+  }
+
+  const res = await queryAfriMoneyUserInfo(cleanMsisdn, "CUSTOMER", config)
+  const cmd = res.data?.COMMAND ?? res.data ?? {}
+  const txnStatus = String(cmd?.TXNSTATUS || "").trim()
+  const rawStatus = String(cmd?.STATUS || "").trim().toUpperCase()
+  const barDesc = firstNonEmptyString(cmd?.BAR_DESCRIPTION, cmd?.barDescription) || ""
+  const barUpper = barDesc.toUpperCase()
+  const message = firstNonEmptyString(cmd?.MESSAGE, res.data?.message) || ""
+  const fullName =
+    firstNonEmptyString(
+      cmd?.NAME,
+      [cmd?.FNAME, cmd?.LNAME].filter(Boolean).join(" ").trim()
+    ) || null
+  const userType = firstNonEmptyString(cmd?.DETAIL?.USER_TYPE, cmd?.USER_TYPE) || null
+
+  const exists = res.status >= 200 && res.status < 300 && txnStatus === "200"
+  const isActive = exists && (rawStatus === "Y" || rawStatus === "ACTIVE" || rawStatus === "")
+  const isBarredAsReceiver =
+    barUpper.includes("RECEIVER") || barUpper.includes("BOTH") || barUpper === "Y"
+
+  const ok = exists && isActive && !isBarredAsReceiver
+  return {
+    ok,
+    exists,
+    isActive,
+    isBarredAsReceiver,
+    msisdn: cleanMsisdn,
+    fullName,
+    userType,
+    barDescription: barDesc || null,
+    message:
+      ok
+        ? `Verified AfriMoney subscriber${fullName ? `: ${fullName}` : ""}`
+        : message ||
+          (!exists
+            ? "AfriMoney subscriber not found or invalid."
+            : isBarredAsReceiver
+            ? `Subscriber barred from receiving funds (${barDesc}).`
+            : `Subscriber account status is not active (${rawStatus || "UNKNOWN"}).`),
+    raw: res.data,
+  }
+}
+
+export interface AfriMoneyC2CTransferParams {
+  amount: number
+  toWalletRole: "PRIVATE" | "DELIVERY"
+  externalReferenceId: string
+  remarks?: string
+}
+
+export interface AfriMoneyMoneyMoveResult {
+  success: boolean
+  isAmbiguous: boolean
+  status: number
+  transactionId: string | null
+  externalReferenceId: string
+  serviceRequestId: string | null
+  txnStatus: string | null
+  message: string
+  raw?: any
+}
+
+const PENDING_TRANSFER_STATUSES = new Set([
+  "TI",
+  "TIP",
+  "TPI",
+  "TA",
+  "PENDING",
+  "IN_PROGRESS",
+  "IN PROGRESS",
+  "PROCESSING",
+  "INITIATED",
+  "QUEUED",
+  "ACCEPTED",
+])
+
+/**
+ * Shared C2C / CashIn response classifier so processing ("TI"/"PENDING") or unknown
+ * responses are always treated as ambiguous (never trigger blind balance rollback).
+ */
+function classifyAfriMoneyTransferResponse(httpStatus: number, data: any) {
+  const txnStatus = firstNonEmptyString(data?.txnStatus, data?.transactionStatus, data?.status)
+  const statusUpper = String(data?.status || "").trim().toUpperCase()
+  const txnStatusUpper = String(data?.txnStatus || data?.transactionStatus || "")
+    .trim()
+    .toUpperCase()
+  const transactionId = firstNonEmptyString(
+    data?.transactionId,
+    data?.transactionReference,
+    data?.txnId,
+    data?.TRANSID
+  )
+  const serviceRequestId = firstNonEmptyString(data?.serviceRequestId, data?.originalServiceRequestId)
+  const message =
+    firstNonEmptyString(data?.message, data?.error_description, data?.fault?.message) ||
+    `AfriMoney gateway returned HTTP ${httpStatus}`
+
+  const success =
+    httpStatus >= 200 &&
+    httpStatus < 300 &&
+    (statusUpper === "SUCCEEDED" ||
+      statusUpper === "SUCCESS" ||
+      statusUpper === "SUCCESSFUL" ||
+      statusUpper === "COMPLETED" ||
+      txnStatusUpper === "TS" ||
+      txnStatusUpper === "SUCCESS")
+
+  const hasExplicitPendingMarker =
+    PENDING_TRANSFER_STATUSES.has(txnStatusUpper) || PENDING_TRANSFER_STATUSES.has(statusUpper)
+  const isTerminalFailMarker =
+    parseAfriMoneyStatusString(txnStatusUpper, false) === "FAILED" ||
+    parseAfriMoneyStatusString(statusUpper, false) === "FAILED"
+  const isHttpClientRejection =
+    httpStatus >= 400 &&
+    httpStatus < 500 &&
+    httpStatus !== 408 &&
+    httpStatus !== 429 &&
+    !hasExplicitPendingMarker
+
+  const isAmbiguous = !success && !(isTerminalFailMarker || isHttpClientRejection)
+
+  return {
+    success,
+    isAmbiguous,
+    transactionId,
+    serviceRequestId,
+    txnStatus,
+    message,
+  }
+}
+
+/**
+ * Executes an AfriMoney Channel-to-Channel (`C2C`) transfer via `/c2cnew/1.0`
+ * (e.g. MAIN `123000258` -> PRIVATE `123000259` or DELIVERY `123000261`).
+ * Never call blindly again on timeout (`isAmbiguous === true`); run Status Enquiry first.
+ */
+export async function initiateAfriMoneyC2CTransfer(
+  params: AfriMoneyC2CTransferParams,
+  senderConfig: AfriMoneyConfig = getAfriMoneyConfig("MAIN")
+): Promise<AfriMoneyMoneyMoveResult> {
+  const normalizedAmount = Number(Number(params.amount).toFixed(2))
+  const cleanRef = params.externalReferenceId.replace(/[^A-Za-z0-9]/g, "").slice(0, 20)
+
+  if (!Number.isFinite(normalizedAmount) || normalizedAmount <= 0) {
+    return {
+      success: false,
+      isAmbiguous: false,
+      status: 400,
+      transactionId: null,
+      externalReferenceId: cleanRef,
+      serviceRequestId: null,
+      txnStatus: null,
+      message: "C2C transfer amount must be greater than zero.",
+    }
+  }
+
+  if (!senderConfig.merchantMsisdn || !senderConfig.merchantPin) {
+    return {
+      success: false,
+      isAmbiguous: false,
+      status: 400,
+      transactionId: null,
+      externalReferenceId: cleanRef,
+      serviceRequestId: null,
+      txnStatus: null,
+      message: `Sender wallet ${senderConfig.walletRole} MSISDN and MPIN must be configured in environment variables before C2C transfer.`,
+    }
+  }
+
+  const receiverConfig = getAfriMoneyConfig(params.toWalletRole)
+  const useUserCode = Boolean(receiverConfig.userCode)
+  const receiverIdValue = useUserCode ? receiverConfig.userCode! : receiverConfig.merchantMsisdn || ""
+  if (!receiverIdValue) {
+    return {
+      success: false,
+      isAmbiguous: false,
+      status: 400,
+      transactionId: null,
+      externalReferenceId: cleanRef,
+      serviceRequestId: null,
+      txnStatus: null,
+      message: `Receiver wallet ${params.toWalletRole} MSISDN is not configured.`,
+    }
+  }
+
+  const normalizedPath = (senderConfig.c2cPath || "/c2cnew/1.0").startsWith("/")
+    ? senderConfig.c2cPath || "/c2cnew/1.0"
+    : `/${senderConfig.c2cPath}`
+
+  const payload = {
+    transactionAmount: normalizedAmount,
+    initiator: "senderProxy",
+    currency: senderConfig.currency || "101",
+    bearerCode: senderConfig.bearerCode || "USSD",
+    language: "en",
+    externalReferenceId: cleanRef,
+    remarks: (params.remarks || `MEEEM ${senderConfig.walletRole} to ${params.toWalletRole}`)
+      .trim()
+      .slice(0, 60),
+    receiverProxy: {
+      idType: useUserCode ? "userCode" : "mobileNumber",
+      productId: senderConfig.payId || "12",
+      idValue: receiverIdValue,
+    },
+    senderProxy: {
+      idType: "mobileNumber",
+      productId: senderConfig.payId || "12",
+      idValue: senderConfig.merchantMsisdn,
+      mpin: senderConfig.merchantPin,
+      tpin: senderConfig.merchantPin,
+      pin: senderConfig.merchantPin,
+    },
+  }
+
+  try {
+    const res = await callAfriMoneyGateway({
+      path: normalizedPath,
+      method: "POST",
+      config: senderConfig,
+      payload,
+    })
+
+    const data = res.data || {}
+    const classified = classifyAfriMoneyTransferResponse(res.status, data)
+
+    return {
+      success: classified.success,
+      isAmbiguous: classified.isAmbiguous,
+      status: res.status,
+      transactionId: classified.transactionId,
+      externalReferenceId: cleanRef,
+      serviceRequestId: classified.serviceRequestId,
+      txnStatus: classified.txnStatus,
+      message: classified.message,
+      raw: data,
+    }
+  } catch (err: any) {
+    return {
+      success: false,
+      isAmbiguous: true,
+      status: 0,
+      transactionId: null,
+      externalReferenceId: cleanRef,
+      serviceRequestId: null,
+      txnStatus: null,
+      message: err?.message || "C2C transfer failed or timed out",
+    }
+  }
+}
+
+export interface AfriMoneyCashInParams {
+  amount: number
+  receiverMsisdn: string
+  externalReferenceId: string
+  remarks?: string
+}
+
+/**
+ * Executes an AfriMoney Merchant -> Subscriber CashIn payout (`POST /CashIn/1.0`)
+ * from `MAIN` (`123000258` for Sellers) or `DELIVERY` (`123000261` for Riders).
+ * Never auto-retry on timeout (`isAmbiguous === true`); run Status Enquiry first.
+ */
+export async function initiateAfriMoneyCashIn(
+  params: AfriMoneyCashInParams,
+  senderConfig: AfriMoneyConfig = getAfriMoneyConfig("MAIN")
+): Promise<AfriMoneyMoneyMoveResult> {
+  const normalizedAmount = Number(Number(params.amount).toFixed(2))
+  const cleanRef = params.externalReferenceId.replace(/[^A-Za-z0-9]/g, "").slice(0, 20)
+  const cleanReceiver = formatSierraLeoneLocalMsisdn(params.receiverMsisdn)
+
+  if (!Number.isFinite(normalizedAmount) || normalizedAmount <= 0) {
+    return {
+      success: false,
+      isAmbiguous: false,
+      status: 400,
+      transactionId: null,
+      externalReferenceId: cleanRef,
+      serviceRequestId: null,
+      txnStatus: null,
+      message: "CashIn amount must be greater than zero.",
+    }
+  }
+
+  if (!cleanReceiver || cleanReceiver.length < 8) {
+    return {
+      success: false,
+      isAmbiguous: false,
+      status: 400,
+      transactionId: null,
+      externalReferenceId: cleanRef,
+      serviceRequestId: null,
+      txnStatus: null,
+      message: "Recipient AfriMoney mobile number is invalid (expected 8–9 local digits).",
+    }
+  }
+
+  if (!senderConfig.merchantMsisdn || !senderConfig.merchantPin) {
+    return {
+      success: false,
+      isAmbiguous: false,
+      status: 400,
+      transactionId: null,
+      externalReferenceId: cleanRef,
+      serviceRequestId: null,
+      txnStatus: null,
+      message: `Sender wallet ${senderConfig.walletRole} MSISDN and MPIN must be configured in environment variables before CashIn payout.`,
+    }
+  }
+
+  const normalizedPath = (senderConfig.cashInPath || "/CashIn/1.0").startsWith("/")
+    ? senderConfig.cashInPath || "/CashIn/1.0"
+    : `/${senderConfig.cashInPath}`
+
+  const amountStr = Number.isInteger(normalizedAmount)
+    ? String(normalizedAmount)
+    : normalizedAmount.toFixed(2)
+
+  const payload = {
+    serviceCode: "CASHIN",
+    bearerCode: senderConfig.bearerCode || "USSD",
+    transactionAmount: amountStr,
+    currency: senderConfig.currency || "101",
+    externalReferenceId: cleanRef,
+    remarks: (params.remarks || "MEEEM Payout").trim().slice(0, 60),
+    initiator: "transactor",
+    language: "en",
+    transactor: {
+      idType: "mobileNumber",
+      idValue: senderConfig.merchantMsisdn,
+      productId: senderConfig.payId || "12",
+      mpin: senderConfig.merchantPin,
+    },
+    receiver: {
+      idType: "mobileNumber",
+      idValue: cleanReceiver,
+      productId: senderConfig.payId || "12",
+    },
+  }
+
+  try {
+    const res = await callAfriMoneyGateway({
+      path: normalizedPath,
+      method: "POST",
+      config: senderConfig,
+      payload,
+    })
+
+    const data = res.data || {}
+    const classified = classifyAfriMoneyTransferResponse(res.status, data)
+
+    return {
+      success: classified.success,
+      isAmbiguous: classified.isAmbiguous,
+      status: res.status,
+      transactionId: classified.transactionId,
+      externalReferenceId: cleanRef,
+      serviceRequestId: classified.serviceRequestId,
+      txnStatus: classified.txnStatus,
+      message: classified.message,
+      raw: data,
+    }
+  } catch (err: any) {
+    return {
+      success: false,
+      isAmbiguous: true,
+      status: 0,
+      transactionId: null,
+      externalReferenceId: cleanRef,
+      serviceRequestId: null,
+      txnStatus: null,
+      message: err?.message || "CashIn payout failed or timed out",
+    }
+  }
+}
+
+/**
+ * Queries AfriMoney Merchant Wallet Balance (`RBEREQ`) via `/UserInfoJ/1.0`.
+ * Returns `configured: false` cleanly when a wallet (e.g. PRIVATE receive-only) has no MPIN set.
+ */
+export async function queryAfriMoneyMerchantBalance(
+  walletRole: AfriMoneyWalletRole = "MAIN"
+): Promise<{
+  walletRole: AfriMoneyWalletRole
+  msisdn: string
+  configured: boolean
+  ok: boolean
+  balance?: number | null
+  frozenBalance?: number | null
+  message?: string
+  raw?: any
+}> {
+  const config = getAfriMoneyConfig(walletRole)
+  const msisdn = config.merchantMsisdn || ""
+  if (!msisdn || !config.merchantPin || !config.consumerKey || !config.consumerSecret) {
+    return {
+      walletRole,
+      msisdn,
+      configured: false,
+      ok: false,
+      message: "Credentials or MPIN not configured for this wallet",
+    }
+  }
+
+  const res = await callAfriMoneyGateway({
+    path: "/UserInfoJ/1.0",
+    method: "POST",
+    config,
+    payload: {
+      COMMAND: {
+        TYPE: "RBEREQ",
+        MSISDN: msisdn,
+        PROVIDER: config.provider || "101",
+        PAYID: config.payId || "12",
+        MPIN: config.merchantPin,
+        LANGUAGE1: "1",
+      },
+    },
+  })
+
+  const cmd = res.data?.COMMAND ?? res.data ?? {}
+  const ok = res.status >= 200 && res.status < 300 && String(cmd?.TXNSTATUS || "") === "200"
+  return {
+    walletRole,
+    msisdn,
+    configured: true,
+    ok,
+    balance: parseFiniteAmount(cmd?.BALANCE),
+    frozenBalance: parseFiniteAmount(cmd?.FRBALANCE),
+    message: firstNonEmptyString(cmd?.MESSAGE, res.data?.message) || undefined,
+    raw: res.data,
   }
 }

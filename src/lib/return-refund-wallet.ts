@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client"
 import { originalOrderItemLineTotalInclGst } from "@/lib/exchange-pricing"
 import { applySellerDebitForCustomerWalletCredit } from "@/lib/seller-customer-wallet-mirror"
+import { recordReturnOrExchangeSplitAdjustmentTx } from "@/lib/platform-split-ledger"
 
 const EPS = 0.01
 
@@ -78,5 +79,20 @@ export async function creditReturnRefundToWalletOnPickup(
     reason: "RETURN_REFUND",
     note: "Customer wallet credit for return refund (after pickup)",
   })
+
+  const parentOrder = await tx.order
+    .findUnique({ where: { id: params.orderId }, select: { paymentMethod: true } })
+    .catch(() => null)
+  await recordReturnOrExchangeSplitAdjustmentTx(tx, {
+    returnRequestId: params.returnRequestId,
+    orderId: params.orderId,
+    orderItemId: params.orderItemId,
+    sellerId: params.sellerId,
+    paymentMethod: parentOrder?.paymentMethod,
+    sellerDebitAmount,
+    commissionReversalAmount: orderItem.commissionAmount ?? 0,
+    reason: "RETURN_REFUND",
+  })
+
   return { creditedAmount: amount }
 }

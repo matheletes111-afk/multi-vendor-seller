@@ -1,10 +1,14 @@
 import { prisma } from "@/lib/prisma"
+import { recordSubscriptionRevenueSplitTx } from "@/lib/platform-split-ledger"
 import {
   AFRIMONEY_POLLING_CONFIG,
   buildAfriMoneyExternalRef,
+  getAfriMoneyConfig,
+  hasRealAfriMoneyReceiptId,
   initiateAfriMoneyPushUssd,
   queryAfriMoneyPaymentStatus,
 } from "@/lib/afrimoney"
+import { shouldRunAfriMoneyVerifyPollEnquiry } from "@/lib/afrimoney-reconcile"
 import {
   createFlotPaymentLink,
   verifyFlotPaymentAttempt,
@@ -1214,6 +1218,28 @@ export async function activateOrQueuePurchase(input: ActivateOrQueuePurchaseInpu
         },
       })
     }
+
+    if (
+      purchase?.id &&
+      paidPrice > 0 &&
+      paymentMethod !== "FREE_TRIAL" &&
+      paymentMethod !== "FREE" &&
+      paymentMethod !== "TEST_DIRECT" &&
+      paymentMethod !== "COUPON" &&
+      paymentMethod !== "ADMIN_GRANT"
+    ) {
+      await recordSubscriptionRevenueSplitTx(prisma, {
+        purchaseId: purchase.id,
+        planName: plan.displayName || plan.name,
+        paymentMethod,
+        paidAmount: paidPrice,
+        sellerId: sellerId ?? null,
+        hotelSellerId: hotelSellerId ?? null,
+        restaurantSellerId: restaurantSellerId ?? null,
+      }).catch((splitErr) =>
+        console.warn("[Subscription Split] Error recording revenue split:", splitErr)
+      )
+    }
   }
 
   return {
@@ -1533,6 +1559,7 @@ export async function initiateAfriMoneySubscriptionPayment(
   if (sellerType === PlanType.HOTEL) compactPrefix = "SUBH"
   if (sellerType === PlanType.RESTAURANT) compactPrefix = "SUBR"
 
+  const generalConfig = getAfriMoneyConfig("GENERAL")
   if (existingPending) {
     // Use a fresh unique <=20-char alphanumeric FTXNID when retrying Push USSD
     const isRetry = Boolean(
@@ -1558,6 +1585,8 @@ export async function initiateAfriMoneySubscriptionPayment(
         paymentMethod: "AFRIMONEY",
         afriMsisdn: payerMsisdn,
         afriFtxnId: ftxnId,
+        afriMerchantWallet: generalConfig.merchantMsisdn || null,
+        accountBucket: "GENERAL",
       },
       include: { plan: true },
     })
@@ -1578,6 +1607,8 @@ export async function initiateAfriMoneySubscriptionPayment(
         status: SubscriptionLedgerStatus.PENDING_PAYMENT,
         paymentMethod: "AFRIMONEY",
         afriMsisdn: payerMsisdn,
+        afriMerchantWallet: generalConfig.merchantMsisdn || null,
+        accountBucket: "GENERAL",
       },
       include: { plan: true },
     })
@@ -1590,7 +1621,7 @@ export async function initiateAfriMoneySubscriptionPayment(
     })
   }
 
-  // 7. Dispatch Push USSD to Africell network
+  // 7. Dispatch Push USSD to Africell network via GENERAL wallet (123000260)
   const effectiveFtxnId =
     purchase.afriFtxnId || buildAfriMoneyExternalRef(compactPrefix, purchase.id, false)
 
@@ -1608,6 +1639,8 @@ export async function initiateAfriMoneySubscriptionPayment(
     amount: payableAmount,
     payerPhone: payerMsisdn || null,
     gatewayFtxnId: effectiveFtxnId,
+    merchantWallet: generalConfig.merchantMsisdn || null,
+    accountBucket: "GENERAL",
     message: `Initiating AfriMoney subscription purchase for ${plan.displayName || plan.name}`,
     requestPayload: {
       sellerType,
@@ -1622,12 +1655,15 @@ export async function initiateAfriMoneySubscriptionPayment(
   const startedAt = Date.now()
   let ussdRes
   try {
-    ussdRes = await initiateAfriMoneyPushUssd({
-      amount: payableAmount,
-      payerMsisdn,
-      externalReferenceId: effectiveFtxnId,
-      remarks: `MEEEM Sub: ${(plan.displayName || plan.name).slice(0, 20)}`,
-    })
+    ussdRes = await initiateAfriMoneyPushUssd(
+      {
+        amount: payableAmount,
+        payerMsisdn,
+        externalReferenceId: effectiveFtxnId,
+        remarks: `MEEEM Sub: ${(plan.displayName || plan.name).slice(0, 20)}`,
+      },
+      generalConfig
+    )
   } catch (err: any) {
     await logPaymentEvent({
       paymentSection: "SUBSCRIPTION",
@@ -1707,6 +1743,8 @@ export async function initiateAfriMoneySubscriptionPayment(
     payerPhone: payerMsisdn || null,
     gatewayTxnId: ussdRes.txnId || null,
     gatewayFtxnId: effectiveFtxnId,
+    merchantWallet: generalConfig.merchantMsisdn || null,
+    accountBucket: "GENERAL",
     gatewayStatusCode: ussdRes.status || null,
     durationMs,
     message: ussdRes.message || "USSD subscription payment prompt sent",
@@ -1784,14 +1822,25 @@ export async function verifySubscriptionPaymentStatus(
 
     if (
       (purchase.paymentMethod === "AFRIMONEY" || Boolean(purchase.afriFtxnId || purchase.afriTxnId)) &&
-      (purchase.afriFtxnId || purchase.afriTxnId)
+      (await shouldRunAfriMoneyVerifyPollEnquiry({
+        entityId: purchase.id,
+        afriTxnId: purchase.afriTxnId,
+        afriFtxnId: purchase.afriFtxnId,
+        allowRecheck: Boolean(options.allowRecheckFailed),
+        initiatedAt: purchase.updatedAt,
+      }))
     ) {
+      const subAfriConfig = getAfriMoneyConfig(purchase.afriMerchantWallet || "GENERAL")
       const pollStartedAt = Date.now()
       try {
-        const { parsed, raw } = await queryAfriMoneyPaymentStatus({
-          afriFtxnId: purchase.afriFtxnId,
-          afriTxnId: purchase.afriTxnId,
-        })
+        const { parsed, raw } = await queryAfriMoneyPaymentStatus(
+          {
+            afriFtxnId: purchase.afriFtxnId,
+            afriTxnId: purchase.afriTxnId,
+            preferTxnId: hasRealAfriMoneyReceiptId(purchase.afriTxnId, purchase.afriFtxnId),
+          },
+          subAfriConfig
+        )
         const pollDurationMs = Date.now() - pollStartedAt
 
         if (parsed.outcome === "COMPLETED") {
@@ -1850,6 +1899,8 @@ export async function verifySubscriptionPaymentStatus(
               subscriptionPurchaseId: purchase.id,
               gateway: "AFRIMONEY",
               subMethod: purchase.sellerType,
+              merchantWallet: purchase.afriMerchantWallet || subAfriConfig.merchantMsisdn || null,
+              accountBucket: "GENERAL",
               eventType: "FAILED",
               status: "FAILED",
               previousStatus: purchase.status,
@@ -1881,6 +1932,8 @@ export async function verifySubscriptionPaymentStatus(
           subscriptionPurchaseId: purchase.id,
           gateway: "AFRIMONEY",
           subMethod: purchase.sellerType,
+          merchantWallet: purchase.afriMerchantWallet || subAfriConfig.merchantMsisdn || null,
+          accountBucket: "GENERAL",
           eventType: "POLL_CHECK",
           status: parsed.outcome === "FAILED" ? "FAILED" : "PENDING",
           previousStatus: purchase.status,
@@ -1903,6 +1956,8 @@ export async function verifySubscriptionPaymentStatus(
           subscriptionPurchaseId: purchase.id,
           gateway: "AFRIMONEY",
           subMethod: purchase.sellerType,
+          merchantWallet: purchase.afriMerchantWallet || subAfriConfig.merchantMsisdn || null,
+          accountBucket: "GENERAL",
           eventType: "POLL_CHECK",
           status: "ERROR",
           previousStatus: purchase.status,
@@ -2194,6 +2249,7 @@ export async function initiateFloatSubscriptionPayment(
         flotOrderId,
         flotInternalOrderId: flotRes.id,
         flotPaymentLink: flotRes.link || flotRes.code || null,
+        accountBucket: "GENERAL",
       },
     })
 
@@ -2210,6 +2266,7 @@ export async function initiateFloatSubscriptionPayment(
       previousStatus: "INITIATED",
       source: "Subscription Float Initiation",
       amount: payableAmount,
+      accountBucket: "GENERAL",
       flotOrderId,
       flotInternalOrderId: flotRes.id,
       durationMs,

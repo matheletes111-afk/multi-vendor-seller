@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client"
+import { recordExchangeTopUpSplitTx } from "@/lib/platform-split-ledger"
 
 /**
  * When a customer receives wallet credit for a return/exchange, the seller’s net balance is reduced
@@ -55,6 +56,7 @@ export async function applySellerCreditForExchangeTopUpCollected(
     orderId: string
     amount: number
     note: string
+    paymentMethod?: string | null
   }
 ): Promise<void> {
   const reason = "EXCHANGE_TOP_UP_COLLECTED"
@@ -84,5 +86,14 @@ export async function applySellerCreditForExchangeTopUpCollected(
       orderId: params.orderId,
       note: params.note,
     },
+  })
+
+  await recordExchangeTopUpSplitTx(tx, {
+    returnRequestId: params.returnRequestId,
+    orderId: params.orderId,
+    orderItemId: rr.orderItemId,
+    sellerId: params.sellerId,
+    amount: params.amount,
+    paymentMethod: params.paymentMethod || "COD",
   })
 }
