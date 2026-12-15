@@ -10,6 +10,7 @@ import {
   checkBridgeHealth,
   testBridgeTunnel,
   testOAuthToken,
+  initiateAfriMoneyC2CTransfer,
   initiateAfriMoneyPushUssd,
   queryAfriMoneyMerchantBalance,
   queryAfriMoneyPaymentStatus,
@@ -44,6 +45,7 @@ export async function GET(request: NextRequest) {
   const testAmount = Number.isFinite(amountRaw) && amountRaw > 0 && amountRaw <= 500
     ? Number(amountRaw.toFixed(2))
     : 1
+  const toWalletParam = (searchParams.get("to") || "PRIVATE").trim().toUpperCase()
   const orderIdParam = searchParams.get("orderId")?.trim() || null
   const shouldReconcile = searchParams.get("reconcile") === "true"
   const probeTunnel = searchParams.get("probeTunnel") === "true"
@@ -92,8 +94,8 @@ export async function GET(request: NextRequest) {
     )
   }
 
-  // Mutating operations (live Push USSD initiation or DB reconciliation) require Admin or a private env secret
-  const isMutatingAction = action === "push_test" || shouldReconcile
+  // Mutating operations (live Push USSD / C2C initiation or DB reconciliation) require Admin or a private env secret
+  const isMutatingAction = action === "push_test" || action === "c2c_test" || shouldReconcile
   if (isMutatingAction && !isAuthorizedAdmin && !isAuthorizedByPrivateSecret) {
     return NextResponse.json(
       {
@@ -198,6 +200,40 @@ export async function GET(request: NextRequest) {
       )
     } catch (err: any) {
       pushTestResult = {
+        success: false,
+        error: err?.message || String(err),
+      }
+    }
+  }
+
+  let c2cTestResult: any = null
+  if (action === "c2c_test") {
+    const toRole: "PRIVATE" | "DELIVERY" | "GENERAL" =
+      toWalletParam === "DELIVERY"
+        ? "DELIVERY"
+        : toWalletParam === "GENERAL"
+        ? "GENERAL"
+        : "PRIVATE"
+    const testRef = buildAfriMoneyExternalRef("SWP", `${toRole.slice(0, 3)}${Date.now()}`, true)
+    try {
+      const mainConfig = getAfriMoneyConfig("MAIN")
+      c2cTestResult = await initiateAfriMoneyC2CTransfer(
+        {
+          amount: testAmount,
+          toWalletRole: toRole,
+          externalReferenceId: testRef,
+          remarks: `Diag C2C Test to ${toRole}`,
+        },
+        mainConfig
+      )
+      if (c2cTestResult?.sanitizedRequest) {
+        c2cTestResult = {
+          ...c2cTestResult,
+          sanitizedRequest: undefined,
+        }
+      }
+    } catch (err: any) {
+      c2cTestResult = {
         success: false,
         error: err?.message || String(err),
       }
@@ -413,6 +449,7 @@ export async function GET(request: NextRequest) {
       },
       step3_oauthToken: oauthTest,
       step4_pushTest: pushTestResult,
+      step4b_c2cTest: c2cTestResult,
       step5_queryTest: queryResult,
       step6_balanceTest: balanceResult,
       step7_userInfoTest: userInfoResult,

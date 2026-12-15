@@ -15,6 +15,7 @@ import {
   getAfriMoneyConfig,
   hasRealAfriMoneyReceiptId,
   initiateAfriMoneyC2CTransfer,
+  queryAfriMoneyMerchantBalance,
   queryAfriMoneyPaymentStatus,
 } from "@/lib/afrimoney"
 import { logPaymentEvent } from "@/lib/payment-logger"
@@ -23,7 +24,16 @@ import { roundMoney2 } from "@/lib/platform-split-ledger"
 export const dynamic = "force-dynamic"
 
 type SweepTarget = "PRIVATE" | "DELIVERY"
-type SweepMode = "AUTO" | "C2C_API" | "MANUAL"
+type C2CTestTarget = "PRIVATE" | "DELIVERY" | "GENERAL"
+type SweepMode = "AUTO" | "C2C_API" | "MANUAL" | "C2C_TEST"
+
+type SweepGatewayDiagnostics = {
+  httpStatus?: number | null
+  durationMs?: number | null
+  gatewayStatusCode?: string | null
+  sanitizedRequest?: Record<string, any> | null
+  rawResponse?: any
+}
 
 async function finalizeSweepBatchCompleted(params: {
   batchId: string
@@ -525,11 +535,18 @@ async function executeSweepForBucket(params: {
       },
       entryCount: reserved.entryCount,
       totalAmount: reserved.totalAmount,
+      gatewayDiagnostics: {
+        httpStatus: c2cRes.status,
+        durationMs: c2cRes.durationMs ?? null,
+        gatewayStatusCode: c2cRes.txnStatus ?? null,
+        sanitizedRequest: c2cRes.sanitizedRequest ?? null,
+        rawResponse: c2cRes.raw ?? null,
+      } as SweepGatewayDiagnostics,
     }
   }
 
   if (!c2cRes.isAmbiguous) {
-    await releasePendingSweepBatchAsFailed({
+    const failedBatch = await releasePendingSweepBatchAsFailed({
       batchId: reserved.batch.id,
       errorNote: `AfriMoney C2C failed (HTTP ${c2cRes.status}): ${c2cRes.message}`,
     })
@@ -537,9 +554,17 @@ async function executeSweepForBucket(params: {
       swept: false,
       failed: true,
       toBucket: params.toBucket,
+      batch: { ...failedBatch, totalAmount: Number(failedBatch.totalAmount) },
       entryCount: reserved.entryCount,
       totalAmount: reserved.totalAmount,
       message: c2cRes.message || "AfriMoney C2C transfer rejected.",
+      gatewayDiagnostics: {
+        httpStatus: c2cRes.status,
+        durationMs: c2cRes.durationMs ?? null,
+        gatewayStatusCode: c2cRes.txnStatus ?? null,
+        sanitizedRequest: c2cRes.sanitizedRequest ?? null,
+        rawResponse: c2cRes.raw ?? null,
+      } as SweepGatewayDiagnostics,
     }
   }
 
@@ -588,16 +613,241 @@ async function executeSweepForBucket(params: {
       totalAmount: Number(reserved.batch.totalAmount),
     },
     message: `AfriMoney C2C timed out (${c2cRes.message}). Batch ${reserved.batch.sweepRef} held as PENDING until verified via Status Enquiry.`,
+    gatewayDiagnostics: {
+      httpStatus: c2cRes.status,
+      durationMs: c2cRes.durationMs ?? null,
+      gatewayStatusCode: c2cRes.txnStatus ?? null,
+      sanitizedRequest: c2cRes.sanitizedRequest ?? null,
+      rawResponse: c2cRes.raw ?? null,
+    } as SweepGatewayDiagnostics,
+  }
+}
+
+async function executeC2CTestTransfer(params: {
+  toBucket: C2CTestTarget
+  amount: number
+  adminId: string | null
+  note?: string | null
+}) {
+  if (!params.adminId || params.adminId === "SYSTEM_DAILY_BATCH") {
+    return {
+      swept: false,
+      failed: true,
+      toBucket: params.toBucket,
+      entryCount: 0,
+      totalAmount: 0,
+      message: "C2C test transfer can only be initiated by an authorized Admin user.",
+    }
+  }
+
+  const normalizedAmount = roundMoney2(params.amount)
+  if (!Number.isFinite(normalizedAmount) || normalizedAmount <= 0 || normalizedAmount > 500) {
+    return {
+      swept: false,
+      failed: true,
+      toBucket: params.toBucket,
+      entryCount: 0,
+      totalAmount: 0,
+      message: "Small-amount C2C test must be between 0.01 and 500.00 SLE.",
+    }
+  }
+
+  const mainConfig = getAfriMoneyConfig("MAIN")
+  const canRunLiveC2C = Boolean(
+    mainConfig.merchantMsisdn &&
+      mainConfig.merchantPin &&
+      mainConfig.consumerKey &&
+      mainConfig.consumerSecret &&
+      mainConfig.bridgeKey
+  )
+  if (!canRunLiveC2C) {
+    return {
+      swept: false,
+      failed: true,
+      toBucket: params.toBucket,
+      entryCount: 0,
+      totalAmount: 0,
+      message: "Live AfriMoney C2C cannot run: MAIN PIN / OAuth / Bridge credentials are missing.",
+    }
+  }
+
+  const fromBucket = PlatformAccountBucket.MAIN
+  const toBucketEnum =
+    params.toBucket === "DELIVERY"
+      ? PlatformAccountBucket.DELIVERY
+      : params.toBucket === "GENERAL"
+      ? PlatformAccountBucket.GENERAL
+      : PlatformAccountBucket.PRIVATE
+  const fromWallet = getAfriMoneyBucketMsisdn("MAIN")
+  const toWallet = getAfriMoneyBucketMsisdn(params.toBucket)
+
+  const liveMainBal = await queryAfriMoneyMerchantBalance("MAIN").catch(() => null)
+  if (
+    liveMainBal?.ok &&
+    typeof liveMainBal.balance === "number" &&
+    normalizedAmount > liveMainBal.balance
+  ) {
+    return {
+      swept: false,
+      failed: true,
+      toBucket: params.toBucket,
+      entryCount: 0,
+      totalAmount: normalizedAmount,
+      message: `Requested test amount (${normalizedAmount.toFixed(2)} SLE) exceeds live MAIN (${fromWallet}) balance (${liveMainBal.balance.toFixed(2)} SLE).`,
+    }
+  }
+
+  const sweepRef = buildAfriMoneyExternalRef(
+    "SWP",
+    `${params.toBucket.slice(0, 3)}${Date.now()}`,
+    true
+  )
+  const testBatch = await prisma.platformWalletSweepBatch.create({
+    data: {
+      sweepRef,
+      fromBucket,
+      toBucket: toBucketEnum,
+      fromWallet,
+      toWallet,
+      gateway: PaymentGateway.AFRIMONEY,
+      totalAmount: new Prisma.Decimal(normalizedAmount.toFixed(2)),
+      entryCount: 0,
+      mode: "C2C_TEST",
+      status: "PENDING",
+      initiatedByAdminId: params.adminId,
+      note: params.note?.trim()
+        ? `[C2C TEST] ${params.note.trim()}`
+        : `[C2C TEST] Live small-amount C2C test MAIN (${fromWallet}) -> ${params.toBucket} (${toWallet})`,
+    },
+  })
+
+  const c2cRes = await initiateAfriMoneyC2CTransfer(
+    {
+      amount: normalizedAmount,
+      toWalletRole: params.toBucket,
+      externalReferenceId: sweepRef,
+      remarks: params.note?.trim() || `MEEEM C2C Test ${params.toBucket}`,
+    },
+    mainConfig
+  )
+
+  const gatewayDiagnostics: SweepGatewayDiagnostics = {
+    httpStatus: c2cRes.status,
+    durationMs: c2cRes.durationMs ?? null,
+    gatewayStatusCode: c2cRes.txnStatus ?? null,
+    sanitizedRequest: c2cRes.sanitizedRequest ?? null,
+    rawResponse: c2cRes.raw ?? null,
+  }
+
+  if (c2cRes.success) {
+    const extId = c2cRes.transactionId || sweepRef
+    const completedBatch = await prisma.platformWalletSweepBatch.update({
+      where: { id: testBatch.id },
+      data: {
+        status: "COMPLETED",
+        externalTransferId: extId,
+        note: `[C2C TEST] ${c2cRes.message || "Completed"}`,
+      },
+    })
+    return {
+      swept: true,
+      isTestTransfer: true,
+      toBucket: params.toBucket,
+      batch: { ...completedBatch, totalAmount: Number(completedBatch.totalAmount) },
+      entryCount: 0,
+      totalAmount: normalizedAmount,
+      message: c2cRes.message || `C2C test transfer completed (${extId})`,
+      gatewayDiagnostics,
+    }
+  }
+
+  if (!c2cRes.isAmbiguous) {
+    const failedBatch = await prisma.platformWalletSweepBatch.update({
+      where: { id: testBatch.id },
+      data: {
+        status: "FAILED",
+        note: `[C2C TEST FAILED] (HTTP ${c2cRes.status}): ${c2cRes.message}`.slice(0, 500),
+      },
+    })
+    return {
+      swept: false,
+      failed: true,
+      isTestTransfer: true,
+      toBucket: params.toBucket,
+      batch: { ...failedBatch, totalAmount: Number(failedBatch.totalAmount) },
+      entryCount: 0,
+      totalAmount: normalizedAmount,
+      message: c2cRes.message || "AfriMoney C2C test transfer rejected.",
+      gatewayDiagnostics,
+    }
+  }
+
+  let pendingBatch = testBatch
+  if (c2cRes.transactionId) {
+    pendingBatch = await prisma.platformWalletSweepBatch
+      .update({
+        where: { id: testBatch.id },
+        data: { externalTransferId: c2cRes.transactionId },
+      })
+      .catch(() => testBatch)
+  }
+
+  const rec = await reconcilePendingSweepBatch(pendingBatch)
+  if (rec.resolved && rec.outcome === "COMPLETED" && rec.batch) {
+    return {
+      swept: true,
+      isTestTransfer: true,
+      reconciledFromPending: true,
+      toBucket: params.toBucket,
+      batch: rec.batch,
+      entryCount: 0,
+      totalAmount: normalizedAmount,
+      gatewayDiagnostics,
+    }
+  }
+
+  if (rec.resolved && rec.outcome === "FAILED") {
+    return {
+      swept: false,
+      failed: true,
+      isTestTransfer: true,
+      toBucket: params.toBucket,
+      entryCount: 0,
+      totalAmount: normalizedAmount,
+      message: "AfriMoney C2C test timed out and Status Enquiry confirmed failure.",
+      gatewayDiagnostics,
+    }
+  }
+
+  return {
+    swept: false,
+    pendingVerification: true,
+    isTestTransfer: true,
+    toBucket: params.toBucket,
+    batch: { ...pendingBatch, totalAmount: Number(pendingBatch.totalAmount) },
+    entryCount: 0,
+    totalAmount: normalizedAmount,
+    message: `C2C test batch ${sweepRef} is PENDING verification via Status Enquiry.`,
+    gatewayDiagnostics,
   }
 }
 
 async function logSweepAuditEvent(
-  res: Awaited<ReturnType<typeof executeSweepForBucket>>,
+  res: any,
   channel: "ADMIN" | "SYSTEM",
   adminId: string | null,
   request?: NextRequest
 ) {
   const userId = adminId && adminId !== "SYSTEM_DAILY_BATCH" ? adminId : null
+  const diag = (res.gatewayDiagnostics || {}) as SweepGatewayDiagnostics
+  const isTest = res.isTestTransfer || res.batch?.mode === "C2C_TEST"
+  const sourceLabel =
+    channel === "SYSTEM"
+      ? "Daily Automated Wallet Sweep"
+      : isTest
+      ? "Admin C2C Test Transfer"
+      : "Admin Wallet Sweep"
+
   if (res.swept && res.batch) {
     await logPaymentEvent({
       paymentSection: "PAYOUT",
@@ -606,28 +856,34 @@ async function logSweepAuditEvent(
       entityRef: res.batch.sweepRef,
       userId,
       gateway: "AFRIMONEY",
+      subMethod: res.batch.mode,
       merchantWallet: res.batch.toWallet,
       accountBucket: res.batch.toBucket as PlatformAccountBucket,
       eventType: "DISBURSED",
       status: "COMPLETED",
-      source: channel === "SYSTEM" ? "Daily Automated Wallet Sweep" : "Admin Wallet Sweep",
+      source: sourceLabel,
       channel,
       amount: res.totalAmount,
       gatewayTxnId: res.batch.externalTransferId || res.batch.sweepRef,
       gatewayFtxnId: res.batch.sweepRef,
-      message: `Swept ${res.totalAmount.toFixed(2)} SLE from MAIN (${res.batch.fromWallet}) to ${res.batch.toBucket} (${res.batch.toWallet}) via ${res.batch.mode}`,
+      httpStatus: diag.httpStatus ?? null,
+      gatewayStatusCode: diag.gatewayStatusCode ?? null,
+      durationMs: diag.durationMs ?? null,
+      message: `${isTest ? "[C2C TEST] " : ""}Transferred ${res.totalAmount.toFixed(2)} SLE from MAIN (${res.batch.fromWallet}) to ${res.batch.toBucket} (${res.batch.toWallet}) via ${res.batch.mode}`,
       requestPayload: {
         sweepBatchId: res.batch.id,
         entryCount: res.entryCount,
         mode: res.batch.mode,
+        ...(diag.sanitizedRequest ? { gatewayPayload: diag.sanitizedRequest } : {}),
       },
+      responsePayload: diag.rawResponse ?? undefined,
       request,
     })
     return
   }
 
-  if ((res as any).failed || (res as any).pendingVerification) {
-    const batch = (res as any).batch
+  if (res.failed || res.pendingVerification) {
+    const batch = res.batch
     await logPaymentEvent({
       paymentSection: "PAYOUT",
       correlationKey: batch?.sweepRef
@@ -637,18 +893,31 @@ async function logSweepAuditEvent(
       entityRef: batch?.sweepRef || res.toBucket,
       userId,
       gateway: "AFRIMONEY",
+      subMethod: batch?.mode || null,
       merchantWallet: getAfriMoneyBucketMsisdn(res.toBucket),
       accountBucket:
         res.toBucket === "DELIVERY"
           ? PlatformAccountBucket.DELIVERY
+          : res.toBucket === "GENERAL"
+          ? PlatformAccountBucket.GENERAL
           : PlatformAccountBucket.PRIVATE,
-      eventType: (res as any).pendingVerification ? "HOLD_PENDING" : "FAILED",
-      status: (res as any).pendingVerification ? "PENDING" : "FAILED",
-      source: channel === "SYSTEM" ? "Daily Automated Wallet Sweep" : "Admin Wallet Sweep",
+      eventType: res.pendingVerification ? "HOLD_PENDING" : "FAILED",
+      status: res.pendingVerification ? "PENDING" : "FAILED",
+      source: sourceLabel,
       channel,
       amount: res.totalAmount,
       gatewayFtxnId: batch?.sweepRef || null,
+      httpStatus: diag.httpStatus ?? null,
+      gatewayStatusCode: diag.gatewayStatusCode ?? null,
+      durationMs: diag.durationMs ?? null,
       errorReason: res.message,
+      requestPayload: {
+        ...(batch?.id ? { sweepBatchId: batch.id } : {}),
+        entryCount: res.entryCount ?? 0,
+        mode: batch?.mode || "C2C_API",
+        ...(diag.sanitizedRequest ? { gatewayPayload: diag.sanitizedRequest } : {}),
+      },
+      responsePayload: diag.rawResponse ?? undefined,
       request,
     })
   }
@@ -685,7 +954,34 @@ export async function POST(request: NextRequest) {
     const rawTarget = String(body?.toBucket || "ALL").toUpperCase()
     const rawMode = String(body?.mode || "AUTO").toUpperCase()
     const mode: SweepMode =
-      rawMode === "C2C_API" || rawMode === "MANUAL" ? rawMode : "AUTO"
+      rawMode === "C2C_API" || rawMode === "MANUAL" || rawMode === "C2C_TEST"
+        ? rawMode
+        : "AUTO"
+
+    if (mode === "C2C_TEST") {
+      if (authRes.adminId === "SYSTEM_DAILY_BATCH") {
+        return NextResponse.json({ error: "C2C_TEST requires an interactive Admin session" }, { status: 403 })
+      }
+      const testTarget: C2CTestTarget =
+        rawTarget === "DELIVERY"
+          ? "DELIVERY"
+          : rawTarget === "GENERAL"
+          ? "GENERAL"
+          : "PRIVATE"
+      const testAmount = Number(body?.amount)
+      const note = typeof body?.note === "string" ? body.note : null
+      const testRes = await executeC2CTestTransfer({
+        toBucket: testTarget,
+        amount: testAmount,
+        adminId: authRes.adminId,
+        note,
+      })
+      await logSweepAuditEvent(testRes, "ADMIN", authRes.adminId, request)
+      return NextResponse.json({
+        success: true,
+        results: [testRes],
+      })
+    }
     const externalTransferId =
       typeof body?.externalTransferId === "string" ? body.externalTransferId.trim() : ""
     const privateTransferRef =

@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/ui/card"
 import { Badge } from "@/ui/badge"
 import { Button } from "@/ui/button"
@@ -13,11 +13,20 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/ui/dialog"
+import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover"
+import { PaymentLogsTimeline } from "@/components/admin/payments/payment-logs-timeline"
 import { formatCurrency, formatDate } from "@/lib/utils"
 import {
   ArrowRightLeft,
+  Banknote,
+  CalendarDays,
   CheckCircle2,
+  Clock,
   Database,
+  Download,
+  FileText,
+  FlaskConical,
+  Info,
   Loader2,
   RefreshCw,
   ShieldCheck,
@@ -75,7 +84,92 @@ type SweepBatch = {
   externalTransferId: string | null
   status: string
   note: string | null
+  initiatedByAdminId?: string | null
+  triggerType?: "CRON" | "ADMIN_MANUAL" | "TEST"
+  initiatedByLabel?: string
+  initiatedByEmail?: string | null
   createdAt: string
+}
+
+type PeriodStats = {
+  totalCount: number
+  completedCount: number
+  failedCount: number
+  pendingCount: number
+  completedAmount: number
+  cronCount: number
+  cronAmount: number
+  adminManualCount: number
+  adminManualAmount: number
+  testCount: number
+  testAmount: number
+  privateAmount: number
+  deliveryAmount: number
+  generalAmount: number
+}
+
+type RollupRow = PeriodStats & {
+  key: string
+  label: string
+}
+
+type SweepAnalytics = {
+  periodSummary: {
+    today: PeriodStats
+    week: PeriodStats
+    month: PeriodStats
+    allTime: PeriodStats
+  }
+  rollups: RollupRow[]
+  sweeps: SweepBatch[]
+  sweepPagination: {
+    page: number
+    limit: number
+    total: number
+    totalPages: number
+  }
+  gatewayOverview?: Array<{
+    gateway: string
+    totalAmount: number
+    entryCount: number
+  }>
+  payoutChannelSummary?: Array<{
+    payoutChannel: string
+    sourceBucket: string | null
+    totalDisbursed: number
+    payoutCount: number
+  }>
+  cashInSummary?: {
+    today: { amount: number; count: number; mainAmount: number; deliveryAmount: number }
+    week: { amount: number; count: number; mainAmount: number; deliveryAmount: number }
+    month: { amount: number; count: number; mainAmount: number; deliveryAmount: number }
+    allTime: { amount: number; count: number; mainAmount: number; deliveryAmount: number; pendingCount: number }
+  }
+  cashInLogs?: CashInLogItem[]
+  cashInPagination?: {
+    page: number
+    limit: number
+    total: number
+    totalPages: number
+  }
+}
+
+type CashInLogItem = {
+  id: string
+  sellerSector: string
+  sellerId: string
+  requestedAmount: number
+  status: string
+  payoutMethod: string | null
+  payoutChannel: string | null
+  sourceBucket: string | null
+  sourceWallet: string | null
+  payoutAccountSnapshot: string | null
+  payoutReference: string | null
+  adminNote: string | null
+  disbursedByLabel: string | null
+  requestedAt: string
+  disbursedAt: string | null
 }
 
 type WalletBalanceInfo = {
@@ -114,16 +208,65 @@ const BUCKET_META: Record<
   },
 }
 
-export function AdminPlatformSplitsPanel({ onDataChanged }: { onDataChanged?: () => void }) {
+function InfoHint({ title, text }: { title: string; text: string }) {
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          title={text}
+          aria-label={`Info: ${title}`}
+          className="inline-flex items-center justify-center w-5 h-5 rounded-full text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors shrink-0"
+        >
+          <Info className="w-3.5 h-3.5" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent className="w-72 p-3 text-xs space-y-1">
+        <p className="font-bold text-slate-900">{title}</p>
+        <p className="text-muted-foreground leading-relaxed">{text}</p>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+function csvEscape(val: unknown): string {
+  const s = val === null || val === undefined ? "" : String(val)
+  if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`
+  return s
+}
+
+export function AdminPlatformSplitsPanel({
+  onDataChanged,
+  defaultGateway = "ALL",
+  lockedGateway,
+}: {
+  onDataChanged?: () => void
+  defaultGateway?: "ALL" | "AFRIMONEY" | "FLOAT" | "COD"
+  lockedGateway?: "AFRIMONEY" | "FLOAT" | "COD"
+}) {
+  const effectiveGatewayDefault = lockedGateway || defaultGateway
   const [loading, setLoading] = useState(true)
-  const [gatewayFilter, setGatewayFilter] = useState<string>("ALL")
+  const [gatewayFilter, setGatewayFilter] = useState<string>(effectiveGatewayDefault)
   const [bucketFilter, setBucketFilter] = useState<string>("ALL")
   const [stateFilter, setStateFilter] = useState<string>("ALL")
   const [page, setPage] = useState(1)
   const [totalPages, setTotalPages] = useState(1)
+
+  // C2C Transfer Analytics & Log filters (Day / Week / Month, Cron vs Admin Manual)
+  const [periodFilter, setPeriodFilter] = useState<"ALL" | "TODAY" | "WEEK" | "MONTH" | "CUSTOM">("ALL")
+  const [dateFrom, setDateFrom] = useState("")
+  const [dateTo, setDateTo] = useState("")
+  const [groupBy, setGroupBy] = useState<"DAY" | "WEEK" | "MONTH">("DAY")
+  const [sweepTriggerFilter, setSweepTriggerFilter] = useState<"ALL" | "CRON" | "ADMIN_MANUAL" | "TEST">("ALL")
+  const [sweepBucketFilter, setSweepBucketFilter] = useState<"ALL" | "PRIVATE" | "DELIVERY" | "GENERAL">("ALL")
+  const [sweepStatusFilter, setSweepStatusFilter] = useState<"ALL" | "COMPLETED" | "PENDING" | "FAILED">("ALL")
+  const [sweepPage, setSweepPage] = useState(1)
+  const [cashInPage, setCashInPage] = useState(1)
+
   const [buckets, setBuckets] = useState<BucketSummary[]>([])
   const [entries, setEntries] = useState<SplitEntry[]>([])
   const [recentSweeps, setRecentSweeps] = useState<SweepBatch[]>([])
+  const [sweepAnalytics, setSweepAnalytics] = useState<SweepAnalytics | null>(null)
   const [walletBalances, setWalletBalances] = useState<Record<string, WalletBalanceInfo> | null>(
     null
   )
@@ -145,6 +288,28 @@ export function AdminPlatformSplitsPanel({ onDataChanged }: { onDataChanged?: ()
   const [sweepNote, setSweepNote] = useState("")
   const [sweeping, setSweeping] = useState(false)
 
+  // Small-Amount Live C2C Test Modal
+  const [testC2CModalOpen, setTestC2CModalOpen] = useState(false)
+  const [testToBucket, setTestToBucket] = useState<"PRIVATE" | "DELIVERY" | "GENERAL">("PRIVATE")
+  const [testAmount, setTestAmount] = useState("0.50")
+  const [testNote, setTestNote] = useState("Live small-amount C2C verification")
+  const [runningTestC2C, setRunningTestC2C] = useState(false)
+
+  // C2C & CashIn PaymentLog Inspector Modals
+  const [inspectBatch, setInspectBatch] = useState<SweepBatch | null>(null)
+  const [inspectCashIn, setInspectCashIn] = useState<CashInLogItem | null>(null)
+
+  const activeGateway = lockedGateway || gatewayFilter
+  const autoLoadedBalancesRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (lockedGateway) {
+      setGatewayFilter(lockedGateway)
+      setPage(1)
+      setSweepPage(1)
+    }
+  }, [lockedGateway])
+
   const loadSplits = useCallback(
     async (withBalances = false) => {
       try {
@@ -152,12 +317,25 @@ export function AdminPlatformSplitsPanel({ onDataChanged }: { onDataChanged?: ()
         else setLoading(true)
 
         const params = new URLSearchParams({
-          gateway: gatewayFilter,
+          gateway: activeGateway,
           bucket: bucketFilter,
           state: stateFilter,
           page: String(page),
           limit: "25",
+          period: periodFilter,
+          groupBy,
+          sweepTrigger: sweepTriggerFilter,
+          sweepBucket: sweepBucketFilter,
+          sweepStatus: sweepStatusFilter,
+          sweepPage: String(sweepPage),
+          sweepLimit: "20",
+          cashInPage: String(cashInPage),
+          cashInLimit: "20",
         })
+        if (periodFilter === "CUSTOM") {
+          if (dateFrom) params.set("dateFrom", dateFrom)
+          if (dateTo) params.set("dateTo", dateTo)
+        }
         if (withBalances) params.set("includeBalances", "true")
 
         const res = await fetch(`/api/admin/payouts/splits?${params.toString()}`)
@@ -166,6 +344,7 @@ export function AdminPlatformSplitsPanel({ onDataChanged }: { onDataChanged?: ()
           setBuckets(json.data.buckets || [])
           setEntries(json.data.entries || [])
           setRecentSweeps(json.data.recentSweeps || [])
+          setSweepAnalytics(json.data.sweepAnalytics || null)
           setTotalPages(json.data.pagination?.totalPages || 1)
           if (json.data.walletBalances) {
             setWalletBalances(json.data.walletBalances)
@@ -178,12 +357,147 @@ export function AdminPlatformSplitsPanel({ onDataChanged }: { onDataChanged?: ()
         setCheckingBalances(false)
       }
     },
-    [gatewayFilter, bucketFilter, stateFilter, page]
+    [
+      activeGateway,
+      bucketFilter,
+      stateFilter,
+      page,
+      periodFilter,
+      dateFrom,
+      dateTo,
+      groupBy,
+      sweepTriggerFilter,
+      sweepBucketFilter,
+      sweepStatusFilter,
+      sweepPage,
+      cashInPage,
+    ]
   )
 
   useEffect(() => {
-    loadSplits(false)
-  }, [loadSplits])
+    const shouldFetchLiveBalances =
+      (activeGateway === "ALL" || activeGateway === "AFRIMONEY") &&
+      autoLoadedBalancesRef.current !== activeGateway
+    if (shouldFetchLiveBalances) {
+      autoLoadedBalancesRef.current = activeGateway
+      loadSplits(true)
+    } else {
+      loadSplits(false)
+    }
+  }, [loadSplits, activeGateway])
+
+  const handleOpenTestC2C = async () => {
+    setTestC2CModalOpen(true)
+    if (!walletBalances) {
+      await loadSplits(true)
+    }
+  }
+
+  const handleExecuteTestC2C = async () => {
+    const numAmt = Number(testAmount)
+    if (!Number.isFinite(numAmt) || numAmt <= 0 || numAmt > 500) {
+      setStatusMessage({
+        text: "Enter a small test amount between 0.01 and 500.00 SLE.",
+        isError: true,
+      })
+      return
+    }
+    setRunningTestC2C(true)
+    setStatusMessage(null)
+    try {
+      const res = await fetch("/api/admin/payouts/sweep", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "C2C_TEST",
+          toBucket: testToBucket,
+          amount: numAmt,
+          note: testNote.trim() || null,
+        }),
+      })
+      const json = await res.json()
+      const first = json?.results?.[0]
+      if (!res.ok || !json.success || first?.failed) {
+        setStatusMessage({
+          text: first?.message || json.error || "Live C2C test transfer failed.",
+          isError: true,
+        })
+      } else {
+        const refId = first?.batch?.externalTransferId || first?.batch?.sweepRef || ""
+        setStatusMessage({
+          text: first?.swept
+            ? `C2C Test Succeeded: Transferred ${formatCurrency(first.totalAmount)} from MAIN (123000258) to ${first.toBucket} (${first.batch?.toWallet}) — Ref: ${refId}`
+            : first?.message || "C2C test batch created.",
+          isError: Boolean(first?.failed),
+        })
+        if (first?.swept) {
+          setTestC2CModalOpen(false)
+        }
+      }
+      await loadSplits(true)
+      onDataChanged?.()
+    } catch (err: any) {
+      setStatusMessage({
+        text: err?.message || "Failed to execute C2C test transfer.",
+        isError: true,
+      })
+    } finally {
+      setRunningTestC2C(false)
+    }
+  }
+
+  const handleExportSweepCsv = () => {
+    const rows = sweepAnalytics?.sweeps || recentSweeps
+    if (rows.length === 0) return
+    const headers = [
+      "Sweep Ref",
+      "Gateway",
+      "Trigger",
+      "Initiated By",
+      "Mode",
+      "From Bucket",
+      "From Wallet",
+      "To Bucket",
+      "To Wallet",
+      "Amount (SLE)",
+      "Split Entries",
+      "External Ref (PP...)",
+      "Status",
+      "Note",
+      "Created At (UTC)",
+    ]
+    const csvLines = [
+      headers.map(csvEscape).join(","),
+      ...rows.map((r) =>
+        [
+          r.sweepRef,
+          r.gateway,
+          r.triggerType || (r.initiatedByAdminId === "SYSTEM_DAILY_BATCH" ? "CRON" : "ADMIN_MANUAL"),
+          r.initiatedByLabel || r.initiatedByAdminId || "Admin",
+          r.mode,
+          r.fromBucket,
+          r.fromWallet,
+          r.toBucket,
+          r.toWallet,
+          r.totalAmount.toFixed(2),
+          r.entryCount,
+          r.externalTransferId || "",
+          r.status,
+          r.note || "",
+          r.createdAt,
+        ]
+          .map(csvEscape)
+          .join(",")
+      ),
+    ]
+    const blob = new Blob([csvLines.join("\n")], { type: "text/csv;charset=utf-8;" })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement("a")
+    link.href = url
+    link.download = `c2c-wallet-transfers-${activeGateway.toLowerCase()}-${periodFilter.toLowerCase()}.csv`
+    link.click()
+    URL.revokeObjectURL(url)
+  }
 
   const handleExecuteSweep = async () => {
     if (sweepMode === "MANUAL") {
@@ -339,60 +653,117 @@ export function AdminPlatformSplitsPanel({ onDataChanged }: { onDataChanged?: ()
       {/* Controls Bar */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-muted/30 p-4 rounded-2xl border">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-bold text-muted-foreground mr-1">Gateway:</span>
-          {["ALL", "AFRIMONEY", "FLOAT", "COD"].map((gw) => (
-            <Button
-              key={gw}
-              size="sm"
-              variant={gatewayFilter === gw ? "default" : "outline"}
-              className="h-8 rounded-xl text-xs font-bold"
-              onClick={() => {
-                setGatewayFilter(gw)
-                setPage(1)
-              }}
-            >
-              {gw === "COD" ? "COD (Test Only)" : gw}
-            </Button>
-          ))}
+          {lockedGateway ? (
+            <div className="flex items-center gap-2">
+              <Badge className="bg-slate-900 text-white text-xs font-bold px-2.5 py-1">
+                {lockedGateway === "AFRIMONEY"
+                  ? "AfriMoney Gateway"
+                  : lockedGateway === "FLOAT"
+                  ? "Float Gateway"
+                  : "COD (Test Only)"}
+              </Badge>
+              <span className="text-xs text-muted-foreground">
+                Isolated ledger &amp; transfers for {lockedGateway}
+              </span>
+            </div>
+          ) : (
+            <>
+              <span className="text-xs font-bold text-muted-foreground mr-1">Gateway:</span>
+              {["ALL", "AFRIMONEY", "FLOAT", "COD"].map((gw) => (
+                <Button
+                  key={gw}
+                  size="sm"
+                  variant={gatewayFilter === gw ? "default" : "outline"}
+                  className="h-8 rounded-xl text-xs font-bold"
+                  onClick={() => {
+                    setGatewayFilter(gw)
+                    setPage(1)
+                    setSweepPage(1)
+                  }}
+                >
+                  {gw === "COD" ? "COD (Test Only)" : gw}
+                </Button>
+              ))}
+            </>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => loadSplits(true)}
-            disabled={checkingBalances}
-            className="h-8 rounded-xl text-xs font-semibold gap-1.5"
-          >
-            {checkingBalances ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Wallet className="w-3.5 h-3.5 text-amber-600" />
-            )}
-            Live AfriMoney Balances
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={handleBackfill}
-            disabled={backfilling}
-            className="h-8 rounded-xl text-xs font-semibold gap-1.5"
-          >
-            {backfilling ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Database className="w-3.5 h-3.5 text-sky-600" />
-            )}
-            Backfill History
-          </Button>
-          <Button
-            size="sm"
-            onClick={() => setSweepModal({ open: true, toBucket: "ALL" })}
-            className="h-8 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white gap-1.5"
-          >
-            <ArrowRightLeft className="w-3.5 h-3.5" />
-            Sweep Ready Funds (MAIN → PRIVATE / DELIVERY)
-          </Button>
+          {(activeGateway === "ALL" || activeGateway === "AFRIMONEY") && (
+            <div className="inline-flex items-center gap-1">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => loadSplits(true)}
+                disabled={checkingBalances}
+                className="h-8 rounded-xl text-xs font-semibold gap-1.5"
+              >
+                {checkingBalances ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Wallet className="w-3.5 h-3.5 text-amber-600" />
+                )}
+                Check Wallet Balances
+              </Button>
+              <InfoHint
+                title="Check Wallet Balances"
+                text="Fetches real-time live money available inside all 4 AfriMoney merchant wallets (MAIN 123000258, PRIVATE 123000259, GENERAL 123000260, DELIVERY 123000261)."
+              />
+            </div>
+          )}
+          <div className="inline-flex items-center gap-1">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={handleBackfill}
+              disabled={backfilling}
+              className="h-8 rounded-xl text-xs font-semibold gap-1.5"
+            >
+              {backfilling ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Database className="w-3.5 h-3.5 text-sky-600" />
+              )}
+              Sync Past Orders
+            </Button>
+            <InfoHint
+              title="Sync Past Orders"
+              text="Imports any older delivered orders, bookings, ads, or subscriptions missing from this ledger. Safe to run anytime — never duplicates entries."
+            />
+          </div>
+          {(activeGateway === "ALL" || activeGateway === "AFRIMONEY") && (
+            <>
+              <div className="inline-flex items-center gap-1">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleOpenTestC2C}
+                  className="h-8 rounded-xl text-xs font-bold border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 gap-1.5"
+                >
+                  <FlaskConical className="w-3.5 h-3.5 text-amber-600" />
+                  Test Transfer (Small Amount)
+                </Button>
+                <InfoHint
+                  title="Test Transfer (Small Amount)"
+                  text="Sends a tiny live AfriMoney C2C test transfer (e.g. 0.50 or 1.00 SLE) from MAIN to another wallet to check connectivity. Does not affect order accounting."
+                />
+              </div>
+              <div className="inline-flex items-center gap-1">
+                <Button
+                  size="sm"
+                  onClick={() => setSweepModal({ open: true, toBucket: "ALL" })}
+                  className="h-8 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white gap-1.5"
+                >
+                  <ArrowRightLeft className="w-3.5 h-3.5" />
+                  Transfer Commission &amp; Rider Funds
+                </Button>
+                <InfoHint
+                  title="Transfer Commission & Rider Funds"
+                  text="Moves all pending delivered order Commissions (to PRIVATE) and Rider Delivery Fees (to DELIVERY) out of MAIN via AfriMoney C2C. Once transferred, Daily Cron skips them automatically — never repeats!"
+                />
+              </div>
+            </>
+          )}
         </div>
       </div>
 
@@ -427,9 +798,22 @@ export function AdminPlatformSplitsPanel({ onDataChanged }: { onDataChanged?: ()
                   </Badge>
                 </div>
                 <p className="text-[11px] text-muted-foreground">{meta.subtitle}</p>
-                <p className="text-2xl font-black text-slate-900 tabular-nums">
-                  {formatCurrency(b.netLiveTotal)}
-                </p>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                        Ledger Total
+                      </span>
+                      <InfoHint
+                        title="Ledger Total vs Live Wallet"
+                        text="Ledger Total sums tracked platform orders/splits from our database. Live AfriMoney Wallet below fetches the actual real-time money sitting in AfriMoney right now."
+                      />
+                    </div>
+                    <p className="text-2xl font-black text-slate-900 tabular-nums">
+                      {formatCurrency(b.netLiveTotal)}
+                    </p>
+                  </div>
+                </div>
 
                 <div className="grid grid-cols-2 gap-1 text-[11px] pt-1 border-t border-muted/50">
                   {b.bucket === "MAIN" && (
@@ -480,28 +864,48 @@ export function AdminPlatformSplitsPanel({ onDataChanged }: { onDataChanged?: ()
                   )}
                 </div>
 
-                {live && (
-                  <div className="text-[11px] bg-white/80 rounded-lg px-2 py-1 border flex items-center justify-between">
-                    <span className="text-muted-foreground">Live AfriMoney:</span>
-                    <span className="font-bold">
-                      {live.ok && live.balance != null
-                        ? formatCurrency(live.balance)
-                        : live.configured
-                        ? live.message || "Unavailable"
-                        : "MPIN unset"}
+                {(activeGateway === "ALL" || activeGateway === "AFRIMONEY") && (
+                  <div className="text-[11px] bg-white/90 rounded-lg px-2.5 py-1.5 border flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground font-semibold flex items-center gap-1">
+                      Live AfriMoney Wallet:
+                      <InfoHint
+                        title={`Live Balance (${b.walletMsisdn})`}
+                        text={`Real-time balance queried from AfriMoney RBEREQ for ${b.bucket} (${b.walletMsisdn}). Requires AFRIMONEY_${b.bucket}_PIN in Amplify env vars.`}
+                      />
+                    </span>
+                    <span className="font-black text-slate-900 tabular-nums">
+                      {live ? (
+                        live.ok && live.balance != null ? (
+                          formatCurrency(live.balance)
+                        ) : live.configured ? (
+                          <span className="text-rose-600 font-semibold">{live.message || "Unavailable"}</span>
+                        ) : (
+                          <span className="text-amber-700 font-semibold">MPIN unset (AFRIMONEY_{b.bucket}_PIN)</span>
+                        )
+                      ) : checkingBalances ? (
+                        "Checking..."
+                      ) : (
+                        "—"
+                      )}
                     </span>
                   </div>
                 )}
 
                 {(b.bucket === "PRIVATE" || b.bucket === "DELIVERY") && b.readyForSweep > 0 && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setSweepModal({ open: true, toBucket: b.bucket as "PRIVATE" | "DELIVERY" })}
-                    className="w-full h-7 text-[11px] font-bold rounded-lg mt-1"
-                  >
-                    Sweep {formatCurrency(b.readyForSweep)} → {b.bucket}
-                  </Button>
+                  <div className="flex items-center gap-1 mt-1">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setSweepModal({ open: true, toBucket: b.bucket as "PRIVATE" | "DELIVERY" })}
+                      className="w-full h-7 text-[11px] font-bold rounded-lg"
+                    >
+                      Transfer {formatCurrency(b.readyForSweep)} → {b.bucket === "PRIVATE" ? "Commission" : "Rider Pool"}
+                    </Button>
+                    <InfoHint
+                      title={b.bucket === "PRIVATE" ? "Transfer Commission" : "Transfer Rider Pool"}
+                      text={`Moves pending delivered ${b.bucket === "PRIVATE" ? "platform commissions" : "rider delivery fees"} from MAIN to ${b.bucket}. Daily Cron will skip these once transferred.`}
+                    />
+                  </div>
                 )}
               </div>
             </Card>
@@ -509,85 +913,522 @@ export function AdminPlatformSplitsPanel({ onDataChanged }: { onDataChanged?: ()
         })}
       </div>
 
-      {/* Recent Sweep Batches */}
-      {recentSweeps.length > 0 && (
-        <Card className="rounded-2xl border shadow-sm overflow-hidden">
-          <CardHeader className="py-3 px-5 bg-muted/20 border-b">
-            <CardTitle className="text-sm font-bold flex items-center gap-2">
-              <ArrowRightLeft className="w-4 h-4 text-indigo-600" /> Recent Wallet Sweep Batches (MAIN → PRIVATE / DELIVERY)
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="p-0 overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-muted/30 text-[11px] text-muted-foreground uppercase">
-                <tr>
-                  <th className="py-2.5 px-4">Sweep Ref</th>
-                  <th className="py-2.5 px-4">Route</th>
-                  <th className="py-2.5 px-4">Amount</th>
-                  <th className="py-2.5 px-4">Entries</th>
-                  <th className="py-2.5 px-4">Mode / Status</th>
-                  <th className="py-2.5 px-4">External Ref</th>
-                  <th className="py-2.5 px-4 text-right">Date / Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {recentSweeps.map((s) => (
-                  <tr key={s.id} className="hover:bg-muted/10">
-                    <td className="py-2.5 px-4 font-mono font-bold text-[11px]">{s.sweepRef}</td>
-                    <td className="py-2.5 px-4">
-                      {s.fromBucket} ({s.fromWallet}) → {s.toBucket} ({s.toWallet})
-                    </td>
-                    <td className="py-2.5 px-4 font-black tabular-nums">{formatCurrency(s.totalAmount)}</td>
-                    <td className="py-2.5 px-4">{s.entryCount}</td>
-                    <td className="py-2.5 px-4 space-x-1">
-                      <Badge variant="outline" className="text-[10px]">
-                        {s.mode}
-                      </Badge>
-                      <Badge
-                        variant="outline"
-                        className={`text-[10px] ${
-                          s.status === "PENDING"
-                            ? "border-amber-300 bg-amber-50 text-amber-800"
-                            : s.status === "FAILED"
-                            ? "border-rose-300 bg-rose-50 text-rose-700"
-                            : "border-emerald-300 bg-emerald-50 text-emerald-700"
-                        }`}
-                      >
-                        {s.status}
-                      </Badge>
-                    </td>
-                    <td className="py-2.5 px-4 font-mono text-[11px]">{s.externalTransferId || "—"}</td>
-                    <td className="py-2.5 px-4 text-right text-muted-foreground space-x-1">
-                      <span>{formatDate(s.createdAt)}</span>
-                      {s.status === "PENDING" && (
-                        <span className="inline-flex gap-1 ml-2">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={sweeping}
-                            onClick={() => handleResolvePendingBatch(s.toBucket, "CONFIRM_COMPLETED")}
-                            className="h-6 px-2 text-[10px]"
-                          >
-                            Confirm PP
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={sweeping}
-                            onClick={() => handleResolvePendingBatch(s.toBucket, "MARK_FAILED_RELEASE")}
-                            className="h-6 px-2 text-[10px] text-rose-600"
-                          >
-                            Release
-                          </Button>
-                        </span>
-                      )}
-                    </td>
-                  </tr>
+      {/* C2C Wallet Transfer Analytics (Day / Week / Month + Cron vs Admin Manual) */}
+      {(activeGateway === "ALL" || activeGateway === "AFRIMONEY") && sweepAnalytics && (
+        <div className="space-y-4">
+          {/* Period KPI Summary */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {(
+              [
+                {
+                  key: "today",
+                  title: "Today (Daily C2C)",
+                  subtitle: "UTC / Sierra Leone GMT+0",
+                  stats: sweepAnalytics.periodSummary.today,
+                },
+                {
+                  key: "week",
+                  title: "This Week (Mon–Now)",
+                  subtitle: "Current calendar week",
+                  stats: sweepAnalytics.periodSummary.week,
+                },
+                {
+                  key: "month",
+                  title: "This Month",
+                  subtitle: "Current calendar month",
+                  stats: sweepAnalytics.periodSummary.month,
+                },
+              ] as const
+            ).map((card) => (
+              <Card key={card.key} className="rounded-2xl border shadow-sm p-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-xs font-black text-slate-900">{card.title}</p>
+                    <p className="text-[11px] text-muted-foreground">{card.subtitle}</p>
+                  </div>
+                  <CalendarDays className="w-4 h-4 text-indigo-600" />
+                </div>
+                <p className="text-2xl font-black text-slate-900 tabular-nums">
+                  {formatCurrency(card.stats.completedAmount)}
+                </p>
+                <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[11px] pt-2 border-t">
+                  <span className="text-muted-foreground">Daily Cron:</span>
+                  <span className="font-bold text-right text-sky-700">
+                    {card.stats.cronCount}x • {formatCurrency(card.stats.cronAmount)}
+                  </span>
+                  <span className="text-muted-foreground">Admin Manual:</span>
+                  <span className="font-bold text-right text-indigo-700">
+                    {card.stats.adminManualCount}x • {formatCurrency(card.stats.adminManualAmount)}
+                  </span>
+                  <span className="text-muted-foreground">C2C Tests:</span>
+                  <span className="font-bold text-right text-amber-700">
+                    {card.stats.testCount}x • {formatCurrency(card.stats.testAmount)}
+                  </span>
+                  <span className="text-muted-foreground">To PRIVATE / DELIV:</span>
+                  <span className="font-semibold text-right tabular-nums">
+                    {formatCurrency(card.stats.privateAmount)} / {formatCurrency(card.stats.deliveryAmount)}
+                  </span>
+                </div>
+              </Card>
+            ))}
+          </div>
+
+          {/* Daily / Weekly / Monthly Grouped Rollup */}
+          <Card className="rounded-2xl border shadow-sm overflow-hidden">
+            <CardHeader className="py-3 px-5 bg-muted/20 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <CardTitle className="text-sm font-bold flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-indigo-600" /> C2C Transfer Summary ({groupBy === "DAY" ? "Day Basis" : groupBy === "WEEK" ? "Week Basis" : "Month Basis"})
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Aggregated MAIN → PRIVATE / DELIVERY / GENERAL C2C wallet movement split by Automated Cron vs Admin Manual vs Test.
+                </CardDescription>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {(["DAY", "WEEK", "MONTH"] as const).map((g) => (
+                  <Button
+                    key={g}
+                    size="sm"
+                    variant={groupBy === g ? "default" : "outline"}
+                    className="h-7 rounded-lg text-[11px] font-bold px-2.5"
+                    onClick={() => setGroupBy(g)}
+                  >
+                    {g === "DAY" ? "By Day" : g === "WEEK" ? "By Week" : "By Month"}
+                  </Button>
                 ))}
-              </tbody>
-            </table>
-          </CardContent>
-        </Card>
+              </div>
+            </CardHeader>
+            <CardContent className="p-0 overflow-x-auto">
+              {sweepAnalytics.rollups.length === 0 ? (
+                <div className="p-6 text-center text-xs text-muted-foreground">
+                  No AfriMoney C2C wallet transfers recorded yet.
+                </div>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-muted/30 text-[11px] text-muted-foreground uppercase">
+                    <tr>
+                      <th className="py-2.5 px-4">Period</th>
+                      <th className="py-2.5 px-4">Transfers</th>
+                      <th className="py-2.5 px-4">Cron (Auto)</th>
+                      <th className="py-2.5 px-4">Admin Manual</th>
+                      <th className="py-2.5 px-4">C2C Test</th>
+                      <th className="py-2.5 px-4 text-right">→ PRIVATE</th>
+                      <th className="py-2.5 px-4 text-right">→ DELIVERY</th>
+                      <th className="py-2.5 px-4 text-right">Total Completed</th>
+                      <th className="py-2.5 px-4 text-right">Pending / Failed</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {sweepAnalytics.rollups.map((r) => (
+                      <tr key={r.key} className="hover:bg-muted/10">
+                        <td className="py-2.5 px-4 font-mono font-bold text-[11px]">{r.label}</td>
+                        <td className="py-2.5 px-4">{r.completedCount} / {r.totalCount}</td>
+                        <td className="py-2.5 px-4 text-sky-700 font-semibold">
+                          {r.cronCount}x ({formatCurrency(r.cronAmount)})
+                        </td>
+                        <td className="py-2.5 px-4 text-indigo-700 font-semibold">
+                          {r.adminManualCount}x ({formatCurrency(r.adminManualAmount)})
+                        </td>
+                        <td className="py-2.5 px-4 text-amber-700 font-semibold">
+                          {r.testCount}x ({formatCurrency(r.testAmount)})
+                        </td>
+                        <td className="py-2.5 px-4 text-right tabular-nums">{formatCurrency(r.privateAmount)}</td>
+                        <td className="py-2.5 px-4 text-right tabular-nums">{formatCurrency(r.deliveryAmount)}</td>
+                        <td className="py-2.5 px-4 text-right font-black text-emerald-700 tabular-nums">
+                          {formatCurrency(r.completedAmount)}
+                        </td>
+                        <td className="py-2.5 px-4 text-right text-[11px] text-muted-foreground">
+                          {r.pendingCount}P / {r.failedCount}F
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Detailed C2C Wallet Transfers & Audit Logs */}
+          <Card className="rounded-2xl border shadow-sm overflow-hidden">
+            <CardHeader className="py-3.5 px-5 bg-muted/20 border-b space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-sm font-bold flex items-center gap-2">
+                    <ArrowRightLeft className="w-4 h-4 text-indigo-600" /> AfriMoney C2C Wallet Transfer Logs
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Detailed audit log of every Cron sweep, Admin Manual sweep, and Small-Amount C2C Test with gateway payloads.
+                  </CardDescription>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleExportSweepCsv}
+                  disabled={sweepAnalytics.sweeps.length === 0}
+                  className="h-8 rounded-xl text-xs font-semibold gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Export CSV
+                </Button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {(["ALL", "TODAY", "WEEK", "MONTH", "CUSTOM"] as const).map((p) => (
+                  <Button
+                    key={p}
+                    size="sm"
+                    variant={periodFilter === p ? "default" : "outline"}
+                    className="h-7 rounded-lg text-[11px] font-bold"
+                    onClick={() => {
+                      setPeriodFilter(p)
+                      setSweepPage(1)
+                    }}
+                  >
+                    {p === "ALL" ? "All Time" : p === "TODAY" ? "Today" : p === "WEEK" ? "This Week" : p === "MONTH" ? "This Month" : "Custom Range"}
+                  </Button>
+                ))}
+                {periodFilter === "CUSTOM" && (
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      type="date"
+                      value={dateFrom}
+                      onChange={(e) => {
+                        setDateFrom(e.target.value)
+                        setSweepPage(1)
+                      }}
+                      className="h-7 w-36 text-xs"
+                    />
+                    <span className="text-xs text-muted-foreground">to</span>
+                    <Input
+                      type="date"
+                      value={dateTo}
+                      onChange={(e) => {
+                        setDateTo(e.target.value)
+                        setSweepPage(1)
+                      }}
+                      className="h-7 w-36 text-xs"
+                    />
+                  </div>
+                )}
+
+                <select
+                  value={sweepTriggerFilter}
+                  onChange={(e) => {
+                    setSweepTriggerFilter(e.target.value as any)
+                    setSweepPage(1)
+                  }}
+                  className="rounded-lg border bg-background px-2.5 py-1 text-xs font-semibold h-7"
+                >
+                  <option value="ALL">All Triggers</option>
+                  <option value="CRON">Daily Cron Only</option>
+                  <option value="ADMIN_MANUAL">Admin Manual Only</option>
+                  <option value="TEST">C2C Tests Only</option>
+                </select>
+                <select
+                  value={sweepBucketFilter}
+                  onChange={(e) => {
+                    setSweepBucketFilter(e.target.value as any)
+                    setSweepPage(1)
+                  }}
+                  className="rounded-lg border bg-background px-2.5 py-1 text-xs font-semibold h-7"
+                >
+                  <option value="ALL">All Destinations</option>
+                  <option value="PRIVATE">PRIVATE (123000259)</option>
+                  <option value="DELIVERY">DELIVERY (123000261)</option>
+                  <option value="GENERAL">GENERAL (123000260)</option>
+                </select>
+                <select
+                  value={sweepStatusFilter}
+                  onChange={(e) => {
+                    setSweepStatusFilter(e.target.value as any)
+                    setSweepPage(1)
+                  }}
+                  className="rounded-lg border bg-background px-2.5 py-1 text-xs font-semibold h-7"
+                >
+                  <option value="ALL">All Statuses</option>
+                  <option value="COMPLETED">COMPLETED</option>
+                  <option value="PENDING">PENDING</option>
+                  <option value="FAILED">FAILED</option>
+                </select>
+              </div>
+            </CardHeader>
+
+            <CardContent className="p-0 overflow-x-auto">
+              {sweepAnalytics.sweeps.length === 0 ? (
+                <div className="p-8 text-center text-xs text-muted-foreground">
+                  No C2C wallet transfers match the selected period/trigger filters.
+                </div>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-muted/30 text-[11px] text-muted-foreground uppercase">
+                    <tr>
+                      <th className="py-2.5 px-4">Sweep Ref</th>
+                      <th className="py-2.5 px-4">Trigger &amp; Actor</th>
+                      <th className="py-2.5 px-4">Route</th>
+                      <th className="py-2.5 px-4 text-right">Amount</th>
+                      <th className="py-2.5 px-4">Entries</th>
+                      <th className="py-2.5 px-4">Mode / Status</th>
+                      <th className="py-2.5 px-4">External Ref (PP...)</th>
+                      <th className="py-2.5 px-4 text-right">Date &amp; Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {sweepAnalytics.sweeps.map((s) => (
+                      <tr key={s.id} className="hover:bg-muted/10">
+                        <td className="py-2.5 px-4 font-mono font-bold text-[11px]">{s.sweepRef}</td>
+                        <td className="py-2.5 px-4">
+                          <Badge
+                            variant="outline"
+                            className={`text-[10px] font-bold ${
+                              s.triggerType === "CRON"
+                                ? "border-sky-300 bg-sky-50 text-sky-800"
+                                : s.triggerType === "TEST"
+                                ? "border-amber-300 bg-amber-50 text-amber-800"
+                                : "border-indigo-300 bg-indigo-50 text-indigo-800"
+                            }`}
+                          >
+                            {s.triggerType === "CRON"
+                              ? "Daily Cron"
+                              : s.triggerType === "TEST"
+                              ? "C2C Test"
+                              : "Admin Manual"}
+                          </Badge>
+                          <div className="text-[10px] text-muted-foreground mt-0.5 truncate max-w-[160px]" title={s.initiatedByEmail || s.initiatedByLabel || ""}>
+                            {s.initiatedByLabel || "Admin"}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-4">
+                          {s.fromBucket} ({s.fromWallet}) → {s.toBucket} ({s.toWallet})
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-black tabular-nums">{formatCurrency(s.totalAmount)}</td>
+                        <td className="py-2.5 px-4">{s.entryCount}</td>
+                        <td className="py-2.5 px-4 space-x-1">
+                          <Badge variant="outline" className="text-[10px]">
+                            {s.mode}
+                          </Badge>
+                          <Badge
+                            variant="outline"
+                            className={`text-[10px] ${
+                              s.status === "PENDING"
+                                ? "border-amber-300 bg-amber-50 text-amber-800"
+                                : s.status === "FAILED"
+                                ? "border-rose-300 bg-rose-50 text-rose-700"
+                                : "border-emerald-300 bg-emerald-50 text-emerald-700"
+                            }`}
+                          >
+                            {s.status}
+                          </Badge>
+                        </td>
+                        <td className="py-2.5 px-4 font-mono text-[11px]">{s.externalTransferId || "—"}</td>
+                        <td className="py-2.5 px-4 text-right text-muted-foreground space-x-1">
+                          <span className="mr-1">{formatDate(s.createdAt)}</span>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setInspectBatch(s)}
+                            className="h-6 px-2 text-[10px] gap-1"
+                          >
+                            <FileText className="w-3 h-3" />
+                            Log
+                          </Button>
+                          {s.status === "PENDING" && (
+                            <span className="inline-flex gap-1 ml-1">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={sweeping}
+                                onClick={() => handleResolvePendingBatch(s.toBucket, "CONFIRM_COMPLETED")}
+                                className="h-6 px-2 text-[10px]"
+                              >
+                                Confirm PP
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={sweeping}
+                                onClick={() => handleResolvePendingBatch(s.toBucket, "MARK_FAILED_RELEASE")}
+                                className="h-6 px-2 text-[10px] text-rose-600"
+                              >
+                                Release
+                              </Button>
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </CardContent>
+
+            {sweepAnalytics.sweepPagination.totalPages > 1 && (
+              <div className="flex items-center justify-between px-4 py-3 border-t bg-muted/10 text-xs">
+                <span className="text-muted-foreground">
+                  Page {sweepAnalytics.sweepPagination.page} of {sweepAnalytics.sweepPagination.totalPages} ({sweepAnalytics.sweepPagination.total} transfers)
+                </span>
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={sweepPage <= 1}
+                    onClick={() => setSweepPage((p) => Math.max(1, p - 1))}
+                  >
+                    Previous
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={sweepPage >= sweepAnalytics.sweepPagination.totalPages}
+                    onClick={() => setSweepPage((p) => Math.min(sweepAnalytics.sweepPagination.totalPages, p + 1))}
+                  >
+                    Next
+                  </Button>
+                </div>
+              </div>
+            )}
+          </Card>
+
+          {/* AfriMoney CashIn Payout Logs (Seller & Rider Disbursements) */}
+          <Card className="rounded-2xl border shadow-sm overflow-hidden">
+            <CardHeader className="py-3.5 px-5 bg-muted/20 border-b space-y-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-sm font-bold flex items-center gap-2">
+                    <Banknote className="w-4 h-4 text-emerald-600" /> AfriMoney CashIn Payout Logs (Sellers &amp; Riders)
+                    <InfoHint
+                      title="Seller & Rider CashIn Payouts"
+                      text="Shows every AfriMoney CashIn transfer sent to Sellers (from MAIN 123000258) and Riders (from DELIVERY 123000261) for the selected period filter above."
+                    />
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Tracks all Seller payouts (MAIN) &amp; Rider payouts (DELIVERY) with gateway request/response logs.
+                  </CardDescription>
+                </div>
+                {sweepAnalytics.cashInSummary && (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <Badge variant="outline" className="font-semibold">
+                      Today: {sweepAnalytics.cashInSummary.today.count}x • {formatCurrency(sweepAnalytics.cashInSummary.today.amount)}
+                    </Badge>
+                    <Badge variant="outline" className="font-semibold">
+                      Week: {sweepAnalytics.cashInSummary.week.count}x • {formatCurrency(sweepAnalytics.cashInSummary.week.amount)}
+                    </Badge>
+                    <Badge variant="outline" className="font-semibold">
+                      Month: {sweepAnalytics.cashInSummary.month.count}x • {formatCurrency(sweepAnalytics.cashInSummary.month.amount)}
+                    </Badge>
+                  </div>
+                )}
+              </div>
+            </CardHeader>
+
+            <CardContent className="p-0 overflow-x-auto">
+              {!sweepAnalytics.cashInLogs || sweepAnalytics.cashInLogs.length === 0 ? (
+                <div className="p-8 text-center text-xs text-muted-foreground">
+                  No AfriMoney CashIn seller/rider payouts found for the selected time range.
+                </div>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-muted/30 text-[11px] text-muted-foreground uppercase">
+                    <tr>
+                      <th className="py-2.5 px-4">Type &amp; Beneficiary</th>
+                      <th className="py-2.5 px-4">Source Wallet</th>
+                      <th className="py-2.5 px-4 text-right">Amount</th>
+                      <th className="py-2.5 px-4">AfriMoney Ref</th>
+                      <th className="py-2.5 px-4">Status</th>
+                      <th className="py-2.5 px-4">Admin</th>
+                      <th className="py-2.5 px-4 text-right">Date &amp; Audit Log</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {sweepAnalytics.cashInLogs.map((c) => (
+                      <tr key={c.id} className="hover:bg-muted/10">
+                        <td className="py-2.5 px-4">
+                          <div className="flex items-center gap-1.5">
+                            <Badge variant="outline" className="text-[10px] font-bold">
+                              {c.sellerSector}
+                            </Badge>
+                            <span className="font-mono text-[10px] text-muted-foreground">{c.sellerId.slice(-8)}</span>
+                          </div>
+                          <div className="text-[11px] text-muted-foreground mt-0.5 max-w-xs truncate" title={c.payoutAccountSnapshot || ""}>
+                            {c.payoutAccountSnapshot || "—"}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-4">
+                          <span className="font-bold text-[11px]">
+                            {c.sourceBucket || (c.sellerSector === "RIDER" ? "DELIVERY" : "MAIN")}
+                          </span>
+                          <div className="font-mono text-[10px] text-muted-foreground">
+                            {c.sourceWallet || "—"}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-black tabular-nums">
+                          {formatCurrency(c.requestedAmount)}
+                        </td>
+                        <td className="py-2.5 px-4 font-mono text-[11px]">
+                          {c.payoutReference || "—"}
+                        </td>
+                        <td className="py-2.5 px-4">
+                          <Badge
+                            variant="outline"
+                            className={`text-[10px] ${
+                              c.status === "CASHIN_PENDING" || c.status === "PENDING"
+                                ? "border-amber-300 bg-amber-50 text-amber-800"
+                                : c.status === "REJECTED"
+                                ? "border-rose-300 bg-rose-50 text-rose-700"
+                                : "border-emerald-300 bg-emerald-50 text-emerald-700"
+                            }`}
+                          >
+                            {c.status}
+                          </Badge>
+                        </td>
+                        <td className="py-2.5 px-4 text-[11px] text-muted-foreground">
+                          {c.disbursedByLabel || "Admin"}
+                        </td>
+                        <td className="py-2.5 px-4 text-right text-muted-foreground space-x-2">
+                          <span>{formatDate(c.disbursedAt || c.requestedAt)}</span>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setInspectCashIn(c)}
+                            className="h-6 px-2 text-[10px] gap-1"
+                          >
+                            <FileText className="w-3 h-3" />
+                            View Log
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </CardContent>
+
+            {sweepAnalytics.cashInPagination && sweepAnalytics.cashInPagination.totalPages > 1 && (
+              <div className="flex items-center justify-between px-4 py-3 border-t bg-muted/10 text-xs">
+                <span className="text-muted-foreground">
+                  Page {sweepAnalytics.cashInPagination.page} of {sweepAnalytics.cashInPagination.totalPages} ({sweepAnalytics.cashInPagination.total} payouts)
+                </span>
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={cashInPage <= 1}
+                    onClick={() => setCashInPage((p) => Math.max(1, p - 1))}
+                  >
+                    Previous
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={cashInPage >= sweepAnalytics.cashInPagination.totalPages}
+                    onClick={() => setCashInPage((p) => Math.min(sweepAnalytics.cashInPagination!.totalPages, p + 1))}
+                  >
+                    Next
+                  </Button>
+                </div>
+              </div>
+            )}
+          </Card>
+        </div>
       )}
 
       {/* Split Ledger Entries Table */}
@@ -755,12 +1596,11 @@ export function AdminPlatformSplitsPanel({ onDataChanged }: { onDataChanged?: ()
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Truck className="w-4 h-4 text-indigo-600" /> Execute Wallet Sweep ({sweepModal.toBucket})
+              <Truck className="w-4 h-4 text-indigo-600" /> Transfer Commission &amp; Rider Funds ({sweepModal.toBucket})
             </DialogTitle>
             <DialogDescription className="text-xs">
-              Moves eligible AfriMoney READY_FOR_SWEEP splits from MAIN (123000258) into{" "}
-              {sweepModal.toBucket === "ALL" ? "PRIVATE & DELIVERY" : sweepModal.toBucket} via live
-              C2C_API transfer or manual portal reference.
+              Moves pending delivered order funds from MAIN (123000258) to{" "}
+              {sweepModal.toBucket === "ALL" ? "Commission (PRIVATE) & Rider Pool (DELIVERY)" : sweepModal.toBucket}. Once sent, orders are marked SWEPT so the Daily Cron never repeats them.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2">
@@ -775,7 +1615,7 @@ export function AdminPlatformSplitsPanel({ onDataChanged }: { onDataChanged?: ()
                     : "text-muted-foreground hover:text-slate-900"
                 }`}
               >
-                Live C2C API Transfer
+                Auto Transfer via AfriMoney
               </button>
               <button
                 type="button"
@@ -787,7 +1627,7 @@ export function AdminPlatformSplitsPanel({ onDataChanged }: { onDataChanged?: ()
                     : "text-muted-foreground hover:text-slate-900"
                 }`}
               >
-                Manual Reference
+                Enter Receipt Manually
               </button>
             </div>
             {sweepMode === "MANUAL" && (sweepModal.toBucket === "ALL" ? (
@@ -854,9 +1694,164 @@ export function AdminPlatformSplitsPanel({ onDataChanged }: { onDataChanged?: ()
             </Button>
             <Button onClick={handleExecuteSweep} disabled={sweeping} className="bg-indigo-600 text-white">
               {sweeping ? <Loader2 className="w-4 h-4 animate-spin mr-1" /> : null}
-              Confirm Sweep
+              Confirm &amp; Transfer Funds
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Small-Amount Live C2C Test Modal */}
+      <Dialog open={testC2CModalOpen} onOpenChange={setTestC2CModalOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <FlaskConical className="w-4 h-4 text-amber-600" /> Test Transfer (Small Amount)
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Sends a real small test transfer via AfriMoney C2C from{" "}
+              <span className="font-mono font-bold">MAIN (123000258)</span> using available live funds without affecting order split accounting.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border text-xs">
+              <span className="text-muted-foreground font-semibold">Live MAIN (123000258) Available:</span>
+              <div className="flex items-center gap-2">
+                <span className="font-black text-slate-900">
+                  {walletBalances?.MAIN?.ok && typeof walletBalances.MAIN.balance === "number"
+                    ? formatCurrency(walletBalances.MAIN.balance)
+                    : checkingBalances
+                    ? "Checking..."
+                    : "Click Refresh"}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => loadSplits(true)}
+                  disabled={checkingBalances}
+                  className="h-6 px-1.5"
+                >
+                  <RefreshCw className={`w-3 h-3 ${checkingBalances ? "animate-spin" : ""}`} />
+                </Button>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold block mb-1">Destination Wallet</label>
+              <select
+                value={testToBucket}
+                onChange={(e) => setTestToBucket(e.target.value as any)}
+                className="w-full rounded-xl border bg-background px-3 py-2 text-xs font-semibold"
+              >
+                <option value="PRIVATE">PRIVATE — Commission Pool (123000259)</option>
+                <option value="DELIVERY">DELIVERY — Rider Pool (123000261)</option>
+                <option value="GENERAL">GENERAL — Subscriptions &amp; Ads (123000260)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold block mb-1">Small Test Amount (SLE)</label>
+              <div className="flex items-center gap-2">
+                <Input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  max="500"
+                  value={testAmount}
+                  onChange={(e) => setTestAmount(e.target.value)}
+                  className="text-xs font-bold"
+                />
+                {["0.50", "1.00", "2.00"].map((preset) => (
+                  <Button
+                    key={preset}
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setTestAmount(preset)}
+                    className="h-8 px-2 text-xs font-bold"
+                  >
+                    {preset}
+                  </Button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold block mb-1">Remarks / Note</label>
+              <Input
+                value={testNote}
+                onChange={(e) => setTestNote(e.target.value)}
+                placeholder="Live small-amount C2C verification"
+                className="text-xs"
+              />
+            </div>
+
+            <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px]">
+              Validated against live MAIN balance before dispatch. Logged as <span className="font-mono">C2C_TEST</span> with <span className="font-mono">entryCount: 0</span> and full gateway audit trail in Payment Logs.
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setTestC2CModalOpen(false)} disabled={runningTestC2C}>
+              Cancel
+            </Button>
+            <Button onClick={handleExecuteTestC2C} disabled={runningTestC2C} className="bg-amber-600 hover:bg-amber-700 text-white">
+              {runningTestC2C ? <Loader2 className="w-4 h-4 animate-spin mr-1" /> : null}
+              Send Test Transfer
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* C2C Batch PaymentLog Inspector Modal */}
+      <Dialog
+        open={Boolean(inspectBatch)}
+        onOpenChange={(open) => {
+          if (!open) setInspectBatch(null)
+        }}
+      >
+        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <FileText className="w-4 h-4 text-indigo-600" /> C2C Transfer Audit Log · {inspectBatch?.sweepRef}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              {inspectBatch?.fromBucket} ({inspectBatch?.fromWallet}) → {inspectBatch?.toBucket} ({inspectBatch?.toWallet}) • {inspectBatch ? formatCurrency(inspectBatch.totalAmount) : ""} • Ref: {inspectBatch?.externalTransferId || "Pending"}
+            </DialogDescription>
+          </DialogHeader>
+          {inspectBatch && (
+            <PaymentLogsTimeline
+              paymentSection="PAYOUT"
+              correlationKey={`SWEEP:${inspectBatch.sweepRef}`}
+              entityId={inspectBatch.id}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* CashIn Payout PaymentLog Inspector Modal */}
+      <Dialog
+        open={Boolean(inspectCashIn)}
+        onOpenChange={(open) => {
+          if (!open) setInspectCashIn(null)
+        }}
+      >
+        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Banknote className="w-4 h-4 text-emerald-600" /> AfriMoney CashIn Log · {inspectCashIn?.sellerSector} ({inspectCashIn?.payoutReference || inspectCashIn?.id})
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Source: {inspectCashIn?.sourceBucket || "MAIN"} ({inspectCashIn?.sourceWallet || "123000258"}) • {inspectCashIn ? formatCurrency(inspectCashIn.requestedAmount) : ""} • {inspectCashIn?.payoutAccountSnapshot || ""}
+            </DialogDescription>
+          </DialogHeader>
+          {inspectCashIn && (
+            <PaymentLogsTimeline
+              paymentSection="PAYOUT"
+              entityId={inspectCashIn.id}
+              searchFallback={inspectCashIn.payoutReference || inspectCashIn.id}
+              title="AfriMoney CashIn Audit Timeline"
+            />
+          )}
         </DialogContent>
       </Dialog>
     </div>
