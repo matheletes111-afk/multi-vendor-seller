@@ -30,6 +30,7 @@ import {
   Menu,
   BadgeDollarSign,
   Banknote,
+  ArrowRightLeft,
   ImageIcon,
   ShoppingCart,
   Star,
@@ -94,8 +95,12 @@ function NavItem({
 
   const isActive =
     pathname === href ||
-    (href !== "/admin" && href !== "/admin/riders" && pathname?.startsWith(`${href}/`)) ||
-    (href === "/admin/riders" && pathname === "/admin/riders")
+    (href !== "/admin" &&
+      href !== "/admin/riders" &&
+      href !== "/admin/payouts" &&
+      pathname?.startsWith(`${href}/`)) ||
+    (href === "/admin/riders" && pathname === "/admin/riders") ||
+    (href === "/admin/payouts" && pathname === "/admin/payouts")
 
   return (
     <Link
@@ -193,6 +198,7 @@ export function AdminLayoutClient({
             <NavItem href="/admin" label="Dashboard" icon={<LayoutDashboard className="h-4 w-4" />} moduleKey="dashboard" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/all-sellers" label="All Sellers" icon={<Users className="h-4 w-4" />} moduleKey="all-sellers" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/payouts" label="Seller Payouts" icon={<Banknote className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />} moduleKey="payouts" isSuperAdmin={isSuper} permissions={permissions} />
+            <NavItem href="/admin/payouts/wallet-transfers" label="Afri Wallet Transfers" icon={<ArrowRightLeft className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />} moduleKey="payouts" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/payment-requests" label="Payment Requests" icon={<KeyRound className="h-4 w-4 text-amber-600 dark:text-amber-400" />} moduleKeys={PAYMENT_REQUEST_REVIEW_MODULES} isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/riders" label="Riders" icon={<Bike className="h-4 w-4" />} moduleKey="riders" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/riders/live-track" label="Live Tracking" icon={<Radio className="h-4 w-4 text-emerald-600 animate-pulse" />} moduleKey="riders" isSuperAdmin={isSuper} permissions={permissions} />

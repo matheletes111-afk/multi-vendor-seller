@@ -1369,7 +1369,7 @@ export async function verifyAfriMoneySubscriberForCashIn(
 
 export interface AfriMoneyC2CTransferParams {
   amount: number
-  toWalletRole: "PRIVATE" | "DELIVERY"
+  toWalletRole: "PRIVATE" | "DELIVERY" | "GENERAL"
   externalReferenceId: string
   remarks?: string
 }
@@ -1383,6 +1383,8 @@ export interface AfriMoneyMoneyMoveResult {
   serviceRequestId: string | null
   txnStatus: string | null
   message: string
+  durationMs?: number
+  sanitizedRequest?: Record<string, any>
   raw?: any
 }
 
@@ -1538,6 +1540,17 @@ export async function initiateAfriMoneyC2CTransfer(
     },
   }
 
+  const sanitizedRequest = {
+    ...payload,
+    senderProxy: {
+      ...payload.senderProxy,
+      mpin: "****",
+      tpin: "****",
+      pin: "****",
+    },
+  }
+
+  const startedAt = Date.now()
   try {
     const res = await callAfriMoneyGateway({
       path: normalizedPath,
@@ -1558,6 +1571,8 @@ export async function initiateAfriMoneyC2CTransfer(
       serviceRequestId: classified.serviceRequestId,
       txnStatus: classified.txnStatus,
       message: classified.message,
+      durationMs: Date.now() - startedAt,
+      sanitizedRequest,
       raw: data,
     }
   } catch (err: any) {
@@ -1570,6 +1585,8 @@ export async function initiateAfriMoneyC2CTransfer(
       serviceRequestId: null,
       txnStatus: null,
       message: err?.message || "C2C transfer failed or timed out",
+      durationMs: Date.now() - startedAt,
+      sanitizedRequest,
     }
   }
 }
