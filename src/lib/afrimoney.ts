@@ -1457,9 +1457,48 @@ function classifyAfriMoneyTransferResponse(httpStatus: number, data: any) {
   }
 }
 
+async function callAfriMoneyWith404PathFallback(params: {
+  primaryPath: string
+  fallbackPaths: string[]
+  config: AfriMoneyConfig
+  payload: Record<string, any>
+}): Promise<{
+  res: { status: number; data: any }
+  resolvedPath: string
+  attemptedPaths: string[]
+}> {
+  const candidates = Array.from(
+    new Set(
+      [params.primaryPath, ...params.fallbackPaths]
+        .map((p) => (p.startsWith("/") ? p : `/${p}`))
+        .filter(Boolean)
+    )
+  )
+  const attemptedPaths: string[] = []
+  let lastRes: { status: number; data: any } = { status: 404, data: {} }
+  let resolvedPath = candidates[0] || params.primaryPath
+
+  for (const path of candidates) {
+    attemptedPaths.push(path)
+    resolvedPath = path
+    const res = await callAfriMoneyGateway({
+      path,
+      method: "POST",
+      config: params.config,
+      payload: params.payload,
+    })
+    lastRes = res
+    if (res.status !== 404) {
+      break
+    }
+  }
+
+  return { res: lastRes, resolvedPath, attemptedPaths }
+}
+
 /**
  * Executes an AfriMoney Channel-to-Channel (`C2C`) transfer via `/c2cnew/1.0`
- * (e.g. MAIN `123000258` -> PRIVATE `123000259` or DELIVERY `123000261`).
+ * (or `/C2C/v1.0` from C2c.docx on WSO2 404).
  * Never call blindly again on timeout (`isAmbiguous === true`); run Status Enquiry first.
  */
 export async function initiateAfriMoneyC2CTransfer(
@@ -1552,15 +1591,19 @@ export async function initiateAfriMoneyC2CTransfer(
 
   const startedAt = Date.now()
   try {
-    const res = await callAfriMoneyGateway({
-      path: normalizedPath,
-      method: "POST",
+    const { res, resolvedPath, attemptedPaths } = await callAfriMoneyWith404PathFallback({
+      primaryPath: normalizedPath,
+      fallbackPaths: ["/C2C/v1.0", "/C2C/1.0", "/c2c/v1.0", "/c2c/1.0", "/c2cnew/v1.0"],
       config: senderConfig,
       payload,
     })
 
     const data = res.data || {}
     const classified = classifyAfriMoneyTransferResponse(res.status, data)
+    const msgWithPaths =
+      res.status === 404 && attemptedPaths.length > 1
+        ? `${classified.message} (tried paths: ${attemptedPaths.join(", ")})`
+        : classified.message
 
     return {
       success: classified.success,
@@ -1570,9 +1613,13 @@ export async function initiateAfriMoneyC2CTransfer(
       externalReferenceId: cleanRef,
       serviceRequestId: classified.serviceRequestId,
       txnStatus: classified.txnStatus,
-      message: classified.message,
+      message: msgWithPaths,
       durationMs: Date.now() - startedAt,
-      sanitizedRequest,
+      sanitizedRequest: {
+        ...sanitizedRequest,
+        _endpointPath: resolvedPath,
+        ...(attemptedPaths.length > 1 ? { _attemptedPaths: attemptedPaths } : {}),
+      },
       raw: data,
     }
   } catch (err: any) {
@@ -1681,15 +1728,19 @@ export async function initiateAfriMoneyCashIn(
   }
 
   try {
-    const res = await callAfriMoneyGateway({
-      path: normalizedPath,
-      method: "POST",
+    const { res, attemptedPaths } = await callAfriMoneyWith404PathFallback({
+      primaryPath: normalizedPath,
+      fallbackPaths: ["/CashIn/v1.0", "/cashin/1.0", "/cashin/v1.0"],
       config: senderConfig,
       payload,
     })
 
     const data = res.data || {}
     const classified = classifyAfriMoneyTransferResponse(res.status, data)
+    const msgWithPaths =
+      res.status === 404 && attemptedPaths.length > 1
+        ? `${classified.message} (tried paths: ${attemptedPaths.join(", ")})`
+        : classified.message
 
     return {
       success: classified.success,
@@ -1699,7 +1750,7 @@ export async function initiateAfriMoneyCashIn(
       externalReferenceId: cleanRef,
       serviceRequestId: classified.serviceRequestId,
       txnStatus: classified.txnStatus,
-      message: classified.message,
+      message: msgWithPaths,
       raw: data,
     }
   } catch (err: any) {
@@ -1744,32 +1795,68 @@ export async function queryAfriMoneyMerchantBalance(
     }
   }
 
-  const res = await callAfriMoneyGateway({
-    path: "/UserInfoJ/1.0",
-    method: "POST",
-    config,
-    payload: {
-      COMMAND: {
-        TYPE: "RBEREQ",
-        MSISDN: msisdn,
-        PROVIDER: config.provider || "101",
-        PAYID: config.payId || "12",
-        MPIN: config.merchantPin,
-        LANGUAGE1: "1",
-      },
-    },
-  })
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const res = await callAfriMoneyGateway({
+        path: "/UserInfoJ/1.0",
+        method: "POST",
+        config,
+        payload: {
+          COMMAND: {
+            TYPE: "RBEREQ",
+            MSISDN: msisdn,
+            PROVIDER: config.provider || "101",
+            PAYID: config.payId || "12",
+            MPIN: config.merchantPin,
+            LANGUAGE1: "1",
+          },
+        },
+      })
 
-  const cmd = res.data?.COMMAND ?? res.data ?? {}
-  const ok = res.status >= 200 && res.status < 300 && String(cmd?.TXNSTATUS || "") === "200"
+      const cmd = res.data?.COMMAND ?? res.data ?? {}
+      const ok = res.status >= 200 && res.status < 300 && String(cmd?.TXNSTATUS || "") === "200"
+      const detailedMsg = firstNonEmptyString(
+        cmd?.MESSAGE,
+        res.data?.message,
+        res.data?.error_description,
+        res.data?.fault?.message,
+        !ok && cmd?.TXNSTATUS ? `Gateway status ${cmd.TXNSTATUS}` : null,
+        !ok ? `HTTP ${res.status}` : null
+      )
+
+      if (ok || (res.status >= 400 && res.status < 500 && res.status !== 429 && res.status !== 408) || attempt === 1) {
+        return {
+          walletRole,
+          msisdn,
+          configured: true,
+          ok,
+          balance: parseFiniteAmount(cmd?.BALANCE),
+          frozenBalance: parseFiniteAmount(cmd?.FRBALANCE),
+          message: detailedMsg || undefined,
+          raw: res.data,
+        }
+      }
+    } catch (err: any) {
+      if (attempt === 1) {
+        return {
+          walletRole,
+          msisdn,
+          configured: true,
+          ok: false,
+          balance: null,
+          message: err?.message || "Gateway balance request failed",
+        }
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250))
+  }
+
   return {
     walletRole,
     msisdn,
     configured: true,
-    ok,
-    balance: parseFiniteAmount(cmd?.BALANCE),
-    frozenBalance: parseFiniteAmount(cmd?.FRBALANCE),
-    message: firstNonEmptyString(cmd?.MESSAGE, res.data?.message) || undefined,
-    raw: res.data,
+    ok: false,
+    balance: null,
+    message: "Balance check failed",
   }
 }
