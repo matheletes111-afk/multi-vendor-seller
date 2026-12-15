@@ -152,6 +152,10 @@ type SweepAnalytics = {
     total: number
     totalPages: number
   }
+  escrowSummary?: {
+    pendingDeliveryAmount: number
+    pendingDeliveryCount: number
+  }
 }
 
 type CashInLogItem = {
@@ -187,23 +191,23 @@ const BUCKET_META: Record<
   { title: string; subtitle: string; colorClass: string }
 > = {
   MAIN: {
-    title: "MAIN (Checkout & Sellers)",
+    title: "MAIN · Checkouts & Sellers",
     subtitle: "Receives customer payments & pays sellers",
     colorClass: "border-l-blue-500 from-blue-500/10",
   },
   PRIVATE: {
-    title: "PRIVATE (Commission)",
+    title: "PRIVATE · Platform Commission",
     subtitle: "Platform % commission minus coupons absorbed",
     colorClass: "border-l-indigo-500 from-indigo-500/10",
   },
   GENERAL: {
-    title: "GENERAL (Subscriptions & Ads)",
+    title: "GENERAL · Subscriptions & Ads",
     subtitle: "100% direct revenue from seller plans & ads",
     colorClass: "border-l-amber-500 from-amber-500/10",
   },
   DELIVERY: {
-    title: "DELIVERY (Rider Pool)",
-    subtitle: "Product & Food delivery fees for rider payouts",
+    title: "DELIVERY · Rider Pool",
+    subtitle: "Delivery fees reserved for rider payouts",
     colorClass: "border-l-emerald-500 from-emerald-500/10",
   },
 }
@@ -294,6 +298,8 @@ export function AdminPlatformSplitsPanel({
   const [testAmount, setTestAmount] = useState("0.50")
   const [testNote, setTestNote] = useState("Live small-amount C2C verification")
   const [runningTestC2C, setRunningTestC2C] = useState(false)
+  const [testModalError, setTestModalError] = useState<string | null>(null)
+  const [sweepModalError, setSweepModalError] = useState<string | null>(null)
 
   // C2C & CashIn PaymentLog Inspector Modals
   const [inspectBatch, setInspectBatch] = useState<SweepBatch | null>(null)
@@ -311,7 +317,7 @@ export function AdminPlatformSplitsPanel({
   }, [lockedGateway])
 
   const loadSplits = useCallback(
-    async (withBalances = false) => {
+    async (withBalances = false, showBalanceBanner = false) => {
       try {
         if (withBalances) setCheckingBalances(true)
         else setLoading(true)
@@ -338,20 +344,47 @@ export function AdminPlatformSplitsPanel({
         }
         if (withBalances) params.set("includeBalances", "true")
 
-        const res = await fetch(`/api/admin/payouts/splits?${params.toString()}`)
-        const json = await res.json()
-        if (json.success && json.data) {
-          setBuckets(json.data.buckets || [])
-          setEntries(json.data.entries || [])
-          setRecentSweeps(json.data.recentSweeps || [])
-          setSweepAnalytics(json.data.sweepAnalytics || null)
-          setTotalPages(json.data.pagination?.totalPages || 1)
-          if (json.data.walletBalances) {
-            setWalletBalances(json.data.walletBalances)
+        const res = await fetch(`/api/admin/payouts/splits?${params.toString()}`, {
+          cache: "no-store",
+        })
+        const json = await res.json().catch(() => null)
+        if (!res.ok || !json?.success || !json?.data) {
+          setStatusMessage({
+            text: json?.error || `Failed to load wallet data (HTTP ${res.status}).`,
+            isError: true,
+          })
+          return
+        }
+        setBuckets(json.data.buckets || [])
+        setEntries(json.data.entries || [])
+        setRecentSweeps(json.data.recentSweeps || [])
+        setSweepAnalytics(json.data.sweepAnalytics || null)
+        setTotalPages(json.data.pagination?.totalPages || 1)
+        if (json.data.walletBalances) {
+          setWalletBalances(json.data.walletBalances)
+          if (showBalanceBanner) {
+            const roles = ["MAIN", "PRIVATE", "GENERAL", "DELIVERY"] as const
+            const summary = roles
+              .map((r) => {
+                const info = json.data.walletBalances[r]
+                if (!info) return `${r}: —`
+                if (info.ok && info.balance != null) return `${r}: ${formatCurrency(info.balance)}`
+                if (!info.configured) return `${r}: PIN unset`
+                return `${r}: Error`
+              })
+              .join(" • ")
+            setStatusMessage({
+              text: `Live AfriMoney Wallet Balances Refreshed — ${summary}`,
+              isError: false,
+            })
           }
         }
-      } catch (err) {
+      } catch (err: any) {
         console.error("Failed to fetch split ledger:", err)
+        setStatusMessage({
+          text: err?.message || "Network error while checking wallet balances.",
+          isError: true,
+        })
       } finally {
         setLoading(false)
         setCheckingBalances(false)
@@ -387,22 +420,23 @@ export function AdminPlatformSplitsPanel({
   }, [loadSplits, activeGateway])
 
   const handleOpenTestC2C = async () => {
+    setTestModalError(null)
     setTestC2CModalOpen(true)
     if (!walletBalances) {
-      await loadSplits(true)
+      await loadSplits(true, false)
     }
   }
 
   const handleExecuteTestC2C = async () => {
     const numAmt = Number(testAmount)
     if (!Number.isFinite(numAmt) || numAmt <= 0 || numAmt > 500) {
-      setStatusMessage({
-        text: "Enter a small test amount between 0.01 and 500.00 SLE.",
-        isError: true,
-      })
+      const msg = "Enter a small test amount between 0.01 and 500.00 SLE."
+      setTestModalError(msg)
+      setStatusMessage({ text: msg, isError: true })
       return
     }
     setRunningTestC2C(true)
+    setTestModalError(null)
     setStatusMessage(null)
     try {
       const res = await fetch("/api/admin/payouts/sweep", {
@@ -415,13 +449,12 @@ export function AdminPlatformSplitsPanel({
           note: testNote.trim() || null,
         }),
       })
-      const json = await res.json()
+      const json = await res.json().catch(() => null)
       const first = json?.results?.[0]
-      if (!res.ok || !json.success || first?.failed) {
-        setStatusMessage({
-          text: first?.message || json.error || "Live C2C test transfer failed.",
-          isError: true,
-        })
+      if (!res.ok || !json?.success || first?.failed) {
+        const errMsg = first?.message || json?.error || "Live C2C test transfer failed."
+        setTestModalError(errMsg)
+        setStatusMessage({ text: errMsg, isError: true })
       } else {
         const refId = first?.batch?.externalTransferId || first?.batch?.sweepRef || ""
         setStatusMessage({
@@ -431,16 +464,18 @@ export function AdminPlatformSplitsPanel({
           isError: Boolean(first?.failed),
         })
         if (first?.swept) {
+          setTestModalError(null)
           setTestC2CModalOpen(false)
+        } else {
+          setTestModalError(first?.message || "Transfer is pending verification.")
         }
       }
-      await loadSplits(true)
+      await loadSplits(true, false)
       onDataChanged?.()
     } catch (err: any) {
-      setStatusMessage({
-        text: err?.message || "Failed to execute C2C test transfer.",
-        isError: true,
-      })
+      const errMsg = err?.message || "Failed to execute C2C test transfer."
+      setTestModalError(errMsg)
+      setStatusMessage({ text: errMsg, isError: true })
     } finally {
       setRunningTestC2C(false)
     }
@@ -500,19 +535,18 @@ export function AdminPlatformSplitsPanel({
   }
 
   const handleExecuteSweep = async () => {
+    setSweepModalError(null)
     if (sweepMode === "MANUAL") {
       if (sweepModal.toBucket === "ALL" && !sweepPrivateRef.trim() && !sweepDeliveryRef.trim()) {
-        setStatusMessage({
-          text: "Manual sweep requires at least one real AfriMoney C2C reference (e.g. PP...).",
-          isError: true,
-        })
+        const msg = "Enter at least one real AfriMoney C2C receipt reference (e.g. PP...)."
+        setSweepModalError(msg)
+        setStatusMessage({ text: msg, isError: true })
         return
       }
       if (sweepModal.toBucket !== "ALL" && !sweepTransferRef.trim()) {
-        setStatusMessage({
-          text: `Manual sweep for ${sweepModal.toBucket} requires the AfriMoney C2C reference (e.g. PP...).`,
-          isError: true,
-        })
+        const msg = `Enter the AfriMoney C2C receipt reference (e.g. PP...) for ${sweepModal.toBucket}.`
+        setSweepModalError(msg)
+        setStatusMessage({ text: msg, isError: true })
         return
       }
     }
@@ -540,9 +574,11 @@ export function AdminPlatformSplitsPanel({
           note: sweepNote.trim() || null,
         }),
       })
-      const json = await res.json()
-      if (!res.ok || !json.success) {
-        setStatusMessage({ text: json.error || "Sweep failed.", isError: true })
+      const json = await res.json().catch(() => null)
+      if (!res.ok || !json?.success) {
+        const errMsg = json?.error || "Transfer failed."
+        setSweepModalError(errMsg)
+        setStatusMessage({ text: errMsg, isError: true })
         return
       }
       const resultsList: any[] = json.results || []
@@ -550,25 +586,30 @@ export function AdminPlatformSplitsPanel({
       const summaryText = resultsList
         .map((r: any) =>
           r.swept
-            ? `${r.toBucket}: Swept ${formatCurrency(r.totalAmount)} (${r.entryCount} entries)`
+            ? `${r.toBucket}: Transferred ${formatCurrency(r.totalAmount)} (${r.entryCount} orders)`
             : `${r.toBucket}: ${r.message}`
         )
         .join(" • ")
       setStatusMessage({
-        text: summaryText || "Sweep batch completed.",
+        text: summaryText || "Transfer completed.",
         isError: hasFailure,
       })
       if (!hasFailure) {
+        setSweepModalError(null)
         setSweepModal({ open: false, toBucket: "ALL" })
         setSweepTransferRef("")
         setSweepPrivateRef("")
         setSweepDeliveryRef("")
         setSweepNote("")
+      } else {
+        setSweepModalError(summaryText || "One or more transfers failed.")
       }
-      await loadSplits(false)
+      await loadSplits(true, false)
       onDataChanged?.()
     } catch (err: any) {
-      setStatusMessage({ text: err?.message || "Failed to execute sweep.", isError: true })
+      const errMsg = err?.message || "Failed to execute wallet transfer."
+      setSweepModalError(errMsg)
+      setStatusMessage({ text: errMsg, isError: true })
     } finally {
       setSweeping(false)
     }
@@ -650,6 +691,175 @@ export function AdminPlatformSplitsPanel({
 
   return (
     <div className="space-y-6">
+      {statusMessage && (
+        <div
+          className={`flex items-center gap-2 p-3 rounded-xl border text-xs font-semibold ${
+            statusMessage.isError
+              ? "bg-rose-50 border-rose-200 text-rose-800"
+              : "bg-emerald-50 border-emerald-200 text-emerald-800"
+          }`}
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{statusMessage.text}</span>
+        </div>
+      )}
+
+      {/* 4-Bucket Summary Cards (Top of Page) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+        {buckets.map((b) => {
+          const meta = BUCKET_META[b.bucket]
+          const live = walletBalances?.[b.bucket]
+          const isAfriView = activeGateway === "ALL" || activeGateway === "AFRIMONEY"
+          return (
+            <Card
+              key={b.bucket}
+              className={`rounded-2xl border-none shadow-sm bg-gradient-to-br ${meta.colorClass} via-background to-background border-l-4 p-4`}
+            >
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-black tracking-tight text-slate-900">{meta.title}</p>
+                  <Badge variant="outline" className="font-mono text-[10px]">
+                    {b.walletMsisdn}
+                  </Badge>
+                </div>
+                <p className="text-[11px] text-muted-foreground">{meta.subtitle}</p>
+
+                {/* Primary Hero Balance */}
+                {isAfriView ? (
+                  <div>
+                    <div className="flex items-center gap-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                        Real AfriMoney Balance
+                      </span>
+                      <InfoHint
+                        title={`Real Balance (${b.walletMsisdn})`}
+                        text={`Actual money currently sitting inside AfriMoney account ${b.walletMsisdn} (live RBEREQ). Note: Paid orders waiting for delivery and diagnostic test funds also sit inside MAIN until delivered or moved.`}
+                      />
+                    </div>
+                    {live ? (
+                      live.ok && live.balance != null ? (
+                        <p className="text-2xl font-black text-slate-900 tabular-nums">
+                          {formatCurrency(live.balance)}
+                        </p>
+                      ) : live.configured ? (
+                        <p className="text-sm font-bold text-rose-600 mt-1">
+                          {live.message || "Balance unavailable"}
+                        </p>
+                      ) : (
+                        <div className="mt-1">
+                          <span className="inline-block text-xs font-bold text-amber-800 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-md">
+                            PIN Not Set in Amplify (AFRIMONEY_{b.bucket}_PIN)
+                          </span>
+                        </div>
+                      )
+                    ) : (
+                      <p className="text-lg font-bold text-slate-400 tabular-nums">
+                        {checkingBalances ? "Checking..." : "—"}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                      Platform Ledger Balance
+                    </span>
+                    <p className="text-2xl font-black text-slate-900 tabular-nums">
+                      {formatCurrency(b.netLiveTotal)}
+                    </p>
+                  </div>
+                )}
+
+                {/* Clear Business Accounting Breakdown */}
+                <div className="grid grid-cols-2 gap-1 text-[11px] pt-2 border-t border-muted/50">
+                  {b.bucket === "MAIN" && (
+                    <>
+                      <span className="text-muted-foreground flex items-center gap-1">
+                        Pending Delivery:
+                        <InfoHint
+                          title="Paid Orders Waiting Delivery"
+                          text="Customer AfriMoney payments already received in MAIN for orders not yet marked Delivered. Once delivered, these automatically split into Seller Payable, Commission (PRIVATE), and Rider Pool (DELIVERY)."
+                        />
+                      </span>
+                      <span className="font-bold text-sky-700 text-right tabular-nums">
+                        {formatCurrency(sweepAnalytics?.escrowSummary?.pendingDeliveryAmount || 0)}
+                      </span>
+                      <span className="text-muted-foreground">Owed to Sellers:</span>
+                      <span className="font-bold text-right tabular-nums">{formatCurrency(b.allocated)}</span>
+                      <span className="text-muted-foreground">Paid to Sellers:</span>
+                      <span className="font-bold text-emerald-600 text-right tabular-nums">
+                        {formatCurrency(b.disbursed)}
+                      </span>
+                    </>
+                  )}
+                  {(b.bucket === "PRIVATE" || b.bucket === "DELIVERY") && (
+                    <>
+                      <span className="text-muted-foreground flex items-center gap-1">
+                        Pending from MAIN:
+                        <InfoHint
+                          title="Pending Transfer from MAIN"
+                          text={`Delivered ${b.bucket === "PRIVATE" ? "platform commissions" : "rider delivery fees"} ready to transfer from MAIN (123000258) to ${b.walletMsisdn}.`}
+                        />
+                      </span>
+                      <span className="font-bold text-amber-600 text-right tabular-nums">
+                        {formatCurrency(b.readyForSweep)}
+                      </span>
+                      <span className="text-muted-foreground">Received via C2C:</span>
+                      <span className="font-bold text-indigo-600 text-right tabular-nums">
+                        {formatCurrency(b.swept)}
+                      </span>
+                      {b.bucket === "DELIVERY" && (
+                        <>
+                          <span className="text-muted-foreground">Paid to Riders:</span>
+                          <span className="font-bold text-emerald-600 text-right tabular-nums">
+                            {formatCurrency(b.disbursed)}
+                          </span>
+                        </>
+                      )}
+                    </>
+                  )}
+                  {b.bucket === "GENERAL" && (
+                    <>
+                      <span className="text-muted-foreground">Tracked Ads &amp; Plans:</span>
+                      <span className="font-bold text-amber-700 text-right tabular-nums">
+                        {formatCurrency(b.directRevenue)}
+                      </span>
+                    </>
+                  )}
+                  {b.codTestOnly !== 0 && (
+                    <>
+                      <span className="text-muted-foreground">COD (Test Only):</span>
+                      <span className="font-semibold text-slate-500 text-right tabular-nums">
+                        {formatCurrency(b.codTestOnly)}
+                      </span>
+                    </>
+                  )}
+                </div>
+
+                {(b.bucket === "PRIVATE" || b.bucket === "DELIVERY") && b.readyForSweep > 0 && (
+                  <div className="flex items-center gap-1 mt-1">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setSweepModalError(null)
+                        setSweepModal({ open: true, toBucket: b.bucket as "PRIVATE" | "DELIVERY" })
+                      }}
+                      className="w-full h-7 text-[11px] font-bold rounded-lg"
+                    >
+                      Transfer {formatCurrency(b.readyForSweep)} → {b.bucket === "PRIVATE" ? "Commission" : "Rider Pool"}
+                    </Button>
+                    <InfoHint
+                      title={b.bucket === "PRIVATE" ? "Transfer Commission" : "Transfer Rider Pool"}
+                      text={`Moves pending delivered ${b.bucket === "PRIVATE" ? "platform commissions" : "rider delivery fees"} from MAIN to ${b.bucket}. Daily Cron will skip these once transferred.`}
+                    />
+                  </div>
+                )}
+              </div>
+            </Card>
+          )
+        })}
+      </div>
+
       {/* Controls Bar */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-muted/30 p-4 rounded-2xl border">
         <div className="flex flex-wrap items-center gap-2">
@@ -694,7 +904,7 @@ export function AdminPlatformSplitsPanel({
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => loadSplits(true)}
+                onClick={() => loadSplits(true, true)}
                 disabled={checkingBalances}
                 className="h-8 rounded-xl text-xs font-semibold gap-1.5"
               >
@@ -751,7 +961,10 @@ export function AdminPlatformSplitsPanel({
               <div className="inline-flex items-center gap-1">
                 <Button
                   size="sm"
-                  onClick={() => setSweepModal({ open: true, toBucket: "ALL" })}
+                  onClick={() => {
+                    setSweepModalError(null)
+                    setSweepModal({ open: true, toBucket: "ALL" })
+                  }}
                   className="h-8 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white gap-1.5"
                 >
                   <ArrowRightLeft className="w-3.5 h-3.5" />
@@ -765,152 +978,6 @@ export function AdminPlatformSplitsPanel({
             </>
           )}
         </div>
-      </div>
-
-      {statusMessage && (
-        <div
-          className={`flex items-center gap-2 p-3 rounded-xl border text-xs font-semibold ${
-            statusMessage.isError
-              ? "bg-rose-50 border-rose-200 text-rose-800"
-              : "bg-emerald-50 border-emerald-200 text-emerald-800"
-          }`}
-        >
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{statusMessage.text}</span>
-        </div>
-      )}
-
-      {/* 4-Bucket Summary Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-        {buckets.map((b) => {
-          const meta = BUCKET_META[b.bucket]
-          const live = walletBalances?.[b.bucket]
-          return (
-            <Card
-              key={b.bucket}
-              className={`rounded-2xl border-none shadow-sm bg-gradient-to-br ${meta.colorClass} via-background to-background border-l-4 p-4`}
-            >
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs font-black tracking-tight text-slate-900">{meta.title}</p>
-                  <Badge variant="outline" className="font-mono text-[10px]">
-                    {b.walletMsisdn}
-                  </Badge>
-                </div>
-                <p className="text-[11px] text-muted-foreground">{meta.subtitle}</p>
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-1">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                        Ledger Total
-                      </span>
-                      <InfoHint
-                        title="Ledger Total vs Live Wallet"
-                        text="Ledger Total sums tracked platform orders/splits from our database. Live AfriMoney Wallet below fetches the actual real-time money sitting in AfriMoney right now."
-                      />
-                    </div>
-                    <p className="text-2xl font-black text-slate-900 tabular-nums">
-                      {formatCurrency(b.netLiveTotal)}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-1 text-[11px] pt-1 border-t border-muted/50">
-                  {b.bucket === "MAIN" && (
-                    <>
-                      <span className="text-muted-foreground">Payable:</span>
-                      <span className="font-bold text-right">{formatCurrency(b.allocated)}</span>
-                      <span className="text-muted-foreground">Disbursed:</span>
-                      <span className="font-bold text-emerald-600 text-right">
-                        {formatCurrency(b.disbursed)}
-                      </span>
-                    </>
-                  )}
-                  {(b.bucket === "PRIVATE" || b.bucket === "DELIVERY") && (
-                    <>
-                      <span className="text-muted-foreground">Ready to Sweep:</span>
-                      <span className="font-bold text-amber-600 text-right">
-                        {formatCurrency(b.readyForSweep)}
-                      </span>
-                      <span className="text-muted-foreground">Swept:</span>
-                      <span className="font-bold text-indigo-600 text-right">
-                        {formatCurrency(b.swept)}
-                      </span>
-                      {b.bucket === "DELIVERY" && (
-                        <>
-                          <span className="text-muted-foreground">Disbursed Riders:</span>
-                          <span className="font-bold text-emerald-600 text-right">
-                            {formatCurrency(b.disbursed)}
-                          </span>
-                        </>
-                      )}
-                    </>
-                  )}
-                  {b.bucket === "GENERAL" && (
-                    <>
-                      <span className="text-muted-foreground">Direct Revenue:</span>
-                      <span className="font-bold text-amber-700 text-right">
-                        {formatCurrency(b.directRevenue)}
-                      </span>
-                    </>
-                  )}
-                  {b.codTestOnly !== 0 && (
-                    <>
-                      <span className="text-muted-foreground">COD (Test Only):</span>
-                      <span className="font-semibold text-slate-500 text-right">
-                        {formatCurrency(b.codTestOnly)}
-                      </span>
-                    </>
-                  )}
-                </div>
-
-                {(activeGateway === "ALL" || activeGateway === "AFRIMONEY") && (
-                  <div className="text-[11px] bg-white/90 rounded-lg px-2.5 py-1.5 border flex items-center justify-between gap-2">
-                    <span className="text-muted-foreground font-semibold flex items-center gap-1">
-                      Live AfriMoney Wallet:
-                      <InfoHint
-                        title={`Live Balance (${b.walletMsisdn})`}
-                        text={`Real-time balance queried from AfriMoney RBEREQ for ${b.bucket} (${b.walletMsisdn}). Requires AFRIMONEY_${b.bucket}_PIN in Amplify env vars.`}
-                      />
-                    </span>
-                    <span className="font-black text-slate-900 tabular-nums">
-                      {live ? (
-                        live.ok && live.balance != null ? (
-                          formatCurrency(live.balance)
-                        ) : live.configured ? (
-                          <span className="text-rose-600 font-semibold">{live.message || "Unavailable"}</span>
-                        ) : (
-                          <span className="text-amber-700 font-semibold">MPIN unset (AFRIMONEY_{b.bucket}_PIN)</span>
-                        )
-                      ) : checkingBalances ? (
-                        "Checking..."
-                      ) : (
-                        "—"
-                      )}
-                    </span>
-                  </div>
-                )}
-
-                {(b.bucket === "PRIVATE" || b.bucket === "DELIVERY") && b.readyForSweep > 0 && (
-                  <div className="flex items-center gap-1 mt-1">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setSweepModal({ open: true, toBucket: b.bucket as "PRIVATE" | "DELIVERY" })}
-                      className="w-full h-7 text-[11px] font-bold rounded-lg"
-                    >
-                      Transfer {formatCurrency(b.readyForSweep)} → {b.bucket === "PRIVATE" ? "Commission" : "Rider Pool"}
-                    </Button>
-                    <InfoHint
-                      title={b.bucket === "PRIVATE" ? "Transfer Commission" : "Transfer Rider Pool"}
-                      text={`Moves pending delivered ${b.bucket === "PRIVATE" ? "platform commissions" : "rider delivery fees"} from MAIN to ${b.bucket}. Daily Cron will skip these once transferred.`}
-                    />
-                  </div>
-                )}
-              </div>
-            </Card>
-          )
-        })}
       </div>
 
       {/* C2C Wallet Transfer Analytics (Day / Week / Month + Cron vs Admin Manual) */}
@@ -1484,7 +1551,7 @@ export function AdminPlatformSplitsPanel({
             <div className="p-10 text-center text-xs text-muted-foreground">Loading split ledger...</div>
           ) : entries.length === 0 ? (
             <div className="p-10 text-center text-xs text-muted-foreground">
-              No split ledger rows match the current filter. Click &quot;Backfill History&quot; to import fulfilled historical records.
+              No split ledger rows match the current filter. Click &quot;Sync Past Orders&quot; to import fulfilled historical records.
             </div>
           ) : (
             <table className="w-full text-left text-xs">
@@ -1683,6 +1750,11 @@ export function AdminPlatformSplitsPanel({
                 className="text-xs"
               />
             </div>
+            {sweepModalError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold">
+                {sweepModalError}
+              </div>
+            )}
           </div>
           <DialogFooter>
             <Button
@@ -1727,7 +1799,7 @@ export function AdminPlatformSplitsPanel({
                   type="button"
                   size="sm"
                   variant="ghost"
-                  onClick={() => loadSplits(true)}
+                  onClick={() => loadSplits(true, false)}
                   disabled={checkingBalances}
                   className="h-6 px-1.5"
                 >
@@ -1789,6 +1861,11 @@ export function AdminPlatformSplitsPanel({
             <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px]">
               Validated against live MAIN balance before dispatch. Logged as <span className="font-mono">C2C_TEST</span> with <span className="font-mono">entryCount: 0</span> and full gateway audit trail in Payment Logs.
             </div>
+            {testModalError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold">
+                {testModalError}
+              </div>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setTestC2CModalOpen(false)} disabled={runningTestC2C}>
