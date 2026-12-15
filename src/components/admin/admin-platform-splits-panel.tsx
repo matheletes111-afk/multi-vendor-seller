@@ -1737,7 +1737,7 @@ export function AdminPlatformSplitsPanel({
             ))}
             {sweepMode === "C2C_API" && (
               <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-800 text-[11px] font-medium">
-                Executes live <span className="font-mono">/c2cnew/1.0</span> transfer from MAIN
+                Executes live <span className="font-mono">/c2c/1.0</span> transfer from MAIN
                 (123000258) using configured MPIN and saves the returned <span className="font-mono">PP...</span> transaction ID.
               </div>
             )}

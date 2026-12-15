@@ -132,7 +132,7 @@ export async function GET(request: NextRequest) {
     callbackVerifyStatus: process.env.AFRIMONEY_CALLBACK_VERIFY_STATUS !== "false",
     callbackStrictVerify: process.env.AFRIMONEY_CALLBACK_STRICT_VERIFY !== "false",
     bearerCode: config.bearerCode || "USSD",
-    c2cPath: config.c2cPath || "/c2cnew/1.0",
+    c2cPath: config.c2cPath || "/c2c/1.0",
     cashInPath: config.cashInPath || "/CashIn/1.0",
     c2cReady: Boolean(
       config.walletRole === "MAIN" &&
