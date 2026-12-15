@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useCallback, useEffect, useState } from "react"
+import React, { useCallback, useEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { Bell, CheckCheck, ExternalLink, RefreshCw } from "lucide-react"
 import { Button } from "@/ui/button"
@@ -42,8 +42,17 @@ export function NotificationBell({ className }: { className?: string }) {
   const [loading, setLoading] = useState(false)
   const [notifications, setNotifications] = useState<InAppNotificationItem[]>([])
   const [unreadCount, setUnreadCount] = useState(0)
+  const lastFetchedAtRef = useRef<number>(0)
 
-  const fetchNotifications = useCallback(async (silent = true) => {
+  const fetchNotifications = useCallback(async (silent = true, force = false) => {
+    const now = Date.now()
+    if (!force && now - lastFetchedAtRef.current < 15000) {
+      return
+    }
+    if (silent && typeof document !== "undefined" && document.hidden) {
+      return
+    }
+    lastFetchedAtRef.current = now
     try {
       if (!silent) setLoading(true)
       const res = await fetch("/api/notifications?limit=20", { cache: "no-store" })
@@ -61,7 +70,7 @@ export function NotificationBell({ className }: { className?: string }) {
   }, [])
 
   useEffect(() => {
-    fetchNotifications(true)
+    fetchNotifications(true, true)
     const interval = setInterval(() => fetchNotifications(true), 30000)
     const onFocus = () => fetchNotifications(true)
     window.addEventListener("focus", onFocus)
@@ -74,7 +83,7 @@ export function NotificationBell({ className }: { className?: string }) {
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen)
     if (nextOpen) {
-      fetchNotifications(false)
+      fetchNotifications(false, true)
     }
   }
 
@@ -153,7 +162,7 @@ export function NotificationBell({ className }: { className?: string }) {
               type="button"
               variant="ghost"
               size="icon"
-              onClick={() => fetchNotifications(false)}
+              onClick={() => fetchNotifications(false, true)}
               className="h-7 w-7"
               title="Refresh"
             >

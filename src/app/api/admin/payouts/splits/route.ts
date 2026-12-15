@@ -304,23 +304,27 @@ export async function GET(request: NextRequest) {
           })()
         : null
 
-    const cashInWhere: Prisma.SellerPayoutRequestWhereInput = {
-      OR: [{ payoutChannel: "AFRIMONEY_CASHIN" }, { payoutMethod: "AfriMoney" }],
-      ...(cashInPeriodDateFilter
-        ? {
-            OR: undefined,
-            AND: [
-              { OR: [{ payoutChannel: "AFRIMONEY_CASHIN" }, { payoutMethod: "AfriMoney" }] },
-              {
-                OR: [
-                  { disbursedAt: cashInPeriodDateFilter },
-                  { AND: [{ disbursedAt: null }, { requestedAt: cashInPeriodDateFilter }] },
-                ],
-              },
-            ],
-          }
-        : {}),
-    }
+    const cashInWhere: Prisma.SellerPayoutRequestWhereInput = cashInPeriodDateFilter
+      ? {
+          AND: [
+            { OR: [{ payoutChannel: "AFRIMONEY_CASHIN" }, { payoutMethod: "AfriMoney" }] },
+            {
+              OR: [
+                { disbursedAt: cashInPeriodDateFilter },
+                { AND: [{ disbursedAt: null }, { requestedAt: cashInPeriodDateFilter }] },
+              ],
+            },
+          ],
+        }
+      : {
+          OR: [{ payoutChannel: "AFRIMONEY_CASHIN" }, { payoutMethod: "AfriMoney" }],
+        }
+
+    const escrowPaymentMethodFilter = validGateway
+      ? validGateway === PaymentGateway.AFRIMONEY || validGateway === PaymentGateway.FLOAT
+        ? String(validGateway)
+        : "__NONE__"
+      : { in: ["AFRIMONEY", "FLOAT"] }
 
     const [
       grouped,
@@ -334,6 +338,8 @@ export async function GET(request: NextRequest) {
       cashInLogsRaw,
       totalCashInLogs,
       allAfriCashIns,
+      pendingEscrowOrders,
+      pendingEscrowFoodOrders,
     ] = await Promise.all([
       prisma.platformSplitLedger.groupBy({
         by: ["bucket", "settlementState"],
@@ -419,7 +425,34 @@ export async function GET(request: NextRequest) {
             take: 2000,
           })
         : Promise.resolve([]),
+      prisma.order.aggregate({
+        where: {
+          paymentStatus: "COMPLETED",
+          paymentMethod: escrowPaymentMethodFilter as any,
+          status: { notIn: ["DELIVERED", "CANCELLED"] },
+        },
+        _sum: { totalAmount: true },
+        _count: { id: true },
+      }),
+      prisma.foodOrder.aggregate({
+        where: {
+          paymentStatus: "COMPLETED",
+          paymentMethod: escrowPaymentMethodFilter as any,
+          status: { notIn: ["DELIVERED", "CANCELLED"] },
+        },
+        _sum: { totalAmount: true },
+        _count: { id: true },
+      }),
     ])
+
+    const escrowSummary = {
+      pendingDeliveryAmount: roundMoney2(
+        Number(pendingEscrowOrders._sum.totalAmount || 0) +
+          Number(pendingEscrowFoodOrders._sum.totalAmount || 0)
+      ),
+      pendingDeliveryCount:
+        (pendingEscrowOrders._count.id || 0) + (pendingEscrowFoodOrders._count.id || 0),
+    }
 
     const adminIds = Array.from(
       new Set([
@@ -689,6 +722,7 @@ export async function GET(request: NextRequest) {
             total: totalCashInLogs,
             totalPages: Math.max(1, Math.ceil(totalCashInLogs / cashInLimit)),
           },
+          escrowSummary,
         },
         entries: entries.map((e) => ({
           ...e,
