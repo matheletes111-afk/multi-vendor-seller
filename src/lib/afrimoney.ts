@@ -127,7 +127,7 @@ export function getAfriMoneyConfig(
   const provider = (process.env.AFRIMONEY_PROVIDER || "101").trim()
   const payId = (process.env.AFRIMONEY_PAYID || "12").trim()
   const bearerCode = (process.env.AFRIMONEY_BEARER_CODE || "USSD").trim()
-  const c2cPath = (process.env.AFRIMONEY_C2C_PATH || "/c2cnew/1.0").trim()
+  const c2cPath = (process.env.AFRIMONEY_C2C_PATH || "/c2c/1.0").trim()
   const cashInPath = (process.env.AFRIMONEY_CASHIN_PATH || "/CashIn/1.0").trim()
 
   return {
@@ -1419,8 +1419,13 @@ function classifyAfriMoneyTransferResponse(httpStatus: number, data: any) {
     data?.TRANSID
   )
   const serviceRequestId = firstNonEmptyString(data?.serviceRequestId, data?.originalServiceRequestId)
+  const xmlFaultMatch =
+    typeof data === "string"
+      ? data.match(/<ams:description>([^<]+)<\/ams:description>/i) ||
+        data.match(/<ams:message>([^<]+)<\/ams:message>/i)
+      : null
   const message =
-    firstNonEmptyString(data?.message, data?.error_description, data?.fault?.message) ||
+    firstNonEmptyString(data?.message, data?.error_description, data?.fault?.message, xmlFaultMatch?.[1]) ||
     `AfriMoney gateway returned HTTP ${httpStatus}`
 
   const success =
@@ -1497,8 +1502,8 @@ async function callAfriMoneyWith404PathFallback(params: {
 }
 
 /**
- * Executes an AfriMoney Channel-to-Channel (`C2C`) transfer via `/c2cnew/1.0`
- * (or `/C2C/v1.0` from C2c.docx on WSO2 404).
+ * Executes an AfriMoney Channel-to-Channel (`C2C`) transfer via `/c2c/1.0`
+ * (with automatic 404 fallback across alternate/legacy C2C paths).
  * Never call blindly again on timeout (`isAmbiguous === true`); run Status Enquiry first.
  */
 export async function initiateAfriMoneyC2CTransfer(
@@ -1550,8 +1555,8 @@ export async function initiateAfriMoneyC2CTransfer(
     }
   }
 
-  const normalizedPath = (senderConfig.c2cPath || "/c2cnew/1.0").startsWith("/")
-    ? senderConfig.c2cPath || "/c2cnew/1.0"
+  const normalizedPath = (senderConfig.c2cPath || "/c2c/1.0").startsWith("/")
+    ? senderConfig.c2cPath || "/c2c/1.0"
     : `/${senderConfig.c2cPath}`
 
   const payload = {
@@ -1593,7 +1598,7 @@ export async function initiateAfriMoneyC2CTransfer(
   try {
     const { res, resolvedPath, attemptedPaths } = await callAfriMoneyWith404PathFallback({
       primaryPath: normalizedPath,
-      fallbackPaths: ["/C2C/v1.0", "/C2C/1.0", "/c2c/v1.0", "/c2c/1.0", "/c2cnew/v1.0"],
+      fallbackPaths: ["/c2c/1.0", "/c2c/v1.0", "/C2C/1.0", "/C2C/v1.0", "/c2cnew/1.0", "/c2cnew/v1.0"],
       config: senderConfig,
       payload,
     })
