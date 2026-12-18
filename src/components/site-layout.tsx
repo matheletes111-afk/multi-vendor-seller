@@ -1416,7 +1416,10 @@ export function SiteFooter() {
               <li><Link href="/service" className={linkClass}>Services</Link></li>
               <li><Link href="/hotels" className={linkClass}>Hotels</Link></li>
               <li><Link href="/foods" className={linkClass}>Restaurants</Link></li>
-              <li><Link href="/get-app" className={linkClass}>Download App (QR)</Link></li>
+              <li><Link href="/get-app" className={linkClass}>Download App</Link></li>
+              <li><Link href="/customer-app-qr" className={linkClass}>Customer App QR</Link></li>
+              <li><Link href="/seller-app-qr" className={linkClass}>Seller / Partner App QR</Link></li>
+              <li><Link href="/app-qr" className={linkClass}>All Apps QR</Link></li>
               {canUseCart && <li><Link href="/cart" className={linkClass}>Cart</Link></li>}
               {isLoggedIn ? (
                 <>
