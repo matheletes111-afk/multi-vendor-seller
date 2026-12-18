@@ -27,7 +27,7 @@ import {
 import { useCart } from "@/app/cart/cart-context"
 import { useWishlist } from "@/app/wishlist/wishlist-context"
 import { UserRole } from "@prisma/client"
-import { ChevronDown, ChevronRight, Heart, LayoutGrid, Menu, Package, Search, ShoppingCart, Trash2, MapPin, Mail, Phone, Facebook, Twitter, Instagram, Linkedin, Youtube, User } from "lucide-react"
+import { ChevronDown, ChevronRight, Heart, LayoutGrid, Menu, Package, Search, ShoppingCart, Trash2, MapPin, Mail, Phone, Facebook, Twitter, Instagram, Linkedin, Youtube, User, QrCode, Smartphone } from "lucide-react"
 import { ReactNode } from "react"
 
 const PAGE_BACKGROUND = "bg-gradient-to-b from-violet-300 via-purple-100 to-pink-100"
@@ -1416,6 +1416,7 @@ export function SiteFooter() {
               <li><Link href="/service" className={linkClass}>Services</Link></li>
               <li><Link href="/hotels" className={linkClass}>Hotels</Link></li>
               <li><Link href="/foods" className={linkClass}>Restaurants</Link></li>
+              <li><Link href="/get-app" className={linkClass}>Download App (QR)</Link></li>
               {canUseCart && <li><Link href="/cart" className={linkClass}>Cart</Link></li>}
               {isLoggedIn ? (
                 <>
@@ -1522,6 +1523,16 @@ export function SiteFooter() {
               <a href="#" aria-label="YouTube" className="flex h-8 w-8 items-center justify-center rounded-full bg-white/80 text-slate-700 shadow-sm transition-colors hover:bg-white hover:shadow sm:h-9 sm:w-9">
                 <Youtube className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               </a>
+            </div>
+            <div className="mt-4">
+              <Link
+                href="/get-app"
+                className="inline-flex items-center gap-2 rounded-xl bg-white/90 px-3.5 py-2 text-xs font-bold text-slate-900 shadow-sm ring-1 ring-slate-900/10 transition-all hover:bg-white hover:shadow-md"
+              >
+                <QrCode className="h-4 w-4 text-blue-600" />
+                <Smartphone className="h-3.5 w-3.5 text-slate-700" />
+                <span>Get MEEEM App (Android &amp; iOS)</span>
+              </Link>
             </div>
           </div>
         </div>
