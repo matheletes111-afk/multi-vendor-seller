@@ -6,7 +6,7 @@ import { sendNotificationSms } from "./twilio-sms"
 import { sendDeliveryOtp } from "./delivery-otp"
 import { applySellerCreditForOrderLineDelivered } from "./seller-order-line-settlement"
 import { determineRequiredVehicleForItems, isRiderVehicleCompatible } from "./ai-vehicle-matcher"
-import { resolveDispatchSellerCoords } from "./order-location"
+import { resolveDispatchSellerCoords, extractOrderDropoffData } from "./order-location"
 import { notifyDeliveryMilestone } from "./notifications"
 import { scheduleActivityLog } from "./activity-logger"
 import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, DeliveryAssignmentStatus, DispatchMode, OrderStatus, Prisma, UserRole } from "@prisma/client"
@@ -14,6 +14,23 @@ import { ActivityActorGroup, ActivityCategory, ActivityChannel, ActivityStatus, 
 const OFFER_TIMEOUT_SECONDS = 60
 const NO_SHOW_TIMEOUT_MINUTES = 30
 export const MAX_ROUNDS_PER_RIDER = 5
+
+function computeResponseMetrics(offeredAt: Date | null | undefined, respondedAt: Date) {
+  if (!offeredAt) {
+    return { respondedAt, responseTimeSeconds: null as number | null }
+  }
+  const diffSec = Math.max(0, Math.round((respondedAt.getTime() - new Date(offeredAt).getTime()) / 1000))
+  return { respondedAt, responseTimeSeconds: diffSec }
+}
+
+function toFiniteCoord(val: unknown): number | null {
+  if (typeof val === "number" && Number.isFinite(val)) return val
+  if (typeof val === "string" && val.trim() !== "") {
+    const num = Number(val)
+    if (Number.isFinite(num)) return num
+  }
+  return null
+}
 
 export interface AutoDispatchOptions {
   forceRedispatch?: boolean
@@ -96,6 +113,8 @@ export async function triggerOrderAutoDispatch(
       },
       data: {
         status: DeliveryAssignmentStatus.TIMED_OUT,
+        respondedAt: now,
+        responseTimeSeconds: OFFER_TIMEOUT_SECONDS,
       },
     })
 
@@ -191,17 +210,23 @@ export async function triggerOrderAutoDispatch(
       if (pendingOffer) {
         const isOfferExpired = pendingOffer.expiresAt && pendingOffer.expiresAt < new Date()
         if (isOfferExpired) {
+          const timeoutAt = pendingOffer.expiresAt || new Date()
+          const timeoutMetrics = computeResponseMetrics(pendingOffer.offeredAt, timeoutAt)
           await prisma.riderDeliveryAssignment.update({
             where: { id: pendingOffer.id },
-            data: { status: DeliveryAssignmentStatus.TIMED_OUT },
+            data: {
+              status: DeliveryAssignmentStatus.TIMED_OUT,
+              respondedAt: timeoutMetrics.respondedAt,
+              responseTimeSeconds: timeoutMetrics.responseTimeSeconds ?? OFFER_TIMEOUT_SECONDS,
+            },
           })
           console.log(`[Dispatch] Auto-expired stale offer ${pendingOffer.id} on order ${order.id}. Continuing cascade.`)
         } else if (options?.forceRedispatch) {
           await prisma.riderDeliveryAssignment.update({
             where: { id: pendingOffer.id },
             data: {
-              status: DeliveryAssignmentStatus.TIMED_OUT,
-              cancellationReason: "Re-dispatch triggered (offer superseded by manual re-dispatch)",
+              status: DeliveryAssignmentStatus.REASSIGNED_BY_ADMIN,
+              cancellationReason: "Offer superseded by manual re-dispatch",
               cancelledAt: new Date(),
             },
           })
@@ -418,6 +443,7 @@ export async function triggerOrderAutoDispatch(
 
       // Create the OFFERED assignment
       const expiresAt = new Date(Date.now() + OFFER_TIMEOUT_SECONDS * 1000)
+      const orderDropoff = extractOrderDropoffData(order)
 
       const assignment = await prisma.riderDeliveryAssignment.create({
         data: {
@@ -431,6 +457,10 @@ export async function triggerOrderAutoDispatch(
           sellerLongitude: sellerLng,
           riderLatitudeAtOffer: selectedRider.currentLatitude,
           riderLongitudeAtOffer: selectedRider.currentLongitude,
+          pickupLatitude: sellerLat,
+          pickupLongitude: sellerLng,
+          dropoffLatitude: orderDropoff?.latitude ?? order.shippingLatitude ?? null,
+          dropoffLongitude: orderDropoff?.longitude ?? order.shippingLongitude ?? null,
           distanceKm,
           expiresAt,
           adminNotes: `Flow ${currentCycleNumber}/5 • Rider Offer #${riderAttemptCount}/5 (Pool: ${poolCandidates.length} riders)`,
@@ -482,14 +512,14 @@ export async function triggerOrderAutoDispatch(
       if (selectedRider.user?.email) {
         sendEmail({
           to: selectedRider.user.email,
-          subject: `📦 New Delivery Offer: NLe ${sellerDeliveryFee.toFixed(2)} for Order #${order.orderNumber} (Flow ${currentCycleNumber}/5)`,
-          text: `Hello ${selectedRider.user.name || "Rider"},\n\nA new delivery offer for Order #${order.orderNumber} is available from ${shopName} (Flow ${currentCycleNumber}/5 • Your Offer #${riderAttemptCount}/5).\n\n💰 Delivery Earning: NLe ${sellerDeliveryFee.toFixed(2)}\n🏪 Store: ${shopName} (${shopAddress})\n📍 Delivery Destination: ${customerAddress} (${customerName})\n\nPlease open your MEEEM Rider App to accept the delivery within ${OFFER_TIMEOUT_SECONDS} seconds!`,
+          subject: `📦 New Delivery Offer: Order #${order.orderNumber} from ${shopName} (Flow ${currentCycleNumber}/5)`,
+          text: `Hello ${selectedRider.user.name || "Rider"},\n\nA new delivery offer for Order #${order.orderNumber} is available from ${shopName} (Flow ${currentCycleNumber}/5 • Your Offer #${riderAttemptCount}/5).\n\n🏪 Store: ${shopName} (${shopAddress})\n📍 Delivery Destination: ${customerAddress} (${customerName})\n\nPlease open your MEEEM Rider App to accept the delivery within ${OFFER_TIMEOUT_SECONDS} seconds!`,
         }).catch(() => null)
       } else if (selectedRider.user?.phone) {
         sendNotificationSms({
           to: selectedRider.user.phone,
           countryCode: selectedRider.user.phoneCountryCode,
-          body: `Meeem Delivery Offer: NLe ${sellerDeliveryFee.toFixed(2)} for Order #${order.orderNumber}. Open app to accept within ${OFFER_TIMEOUT_SECONDS}s!`,
+          body: `Meeem Delivery Offer: Order #${order.orderNumber} from ${shopName} to ${customerAddress}. Open app to accept within ${OFFER_TIMEOUT_SECONDS}s!`,
         }).catch(() => null)
       }
 
@@ -534,12 +564,18 @@ export async function triggerOrderAutoDispatch(
         try {
           const current = await prisma.riderDeliveryAssignment.findUnique({
             where: { id: assignmentIdToWatch },
-            select: { status: true, orderId: true, sellerId: true },
+            select: { status: true, orderId: true, sellerId: true, offeredAt: true, expiresAt: true },
           })
           if (current && current.status === DeliveryAssignmentStatus.OFFERED) {
+            const timeoutAt = current.expiresAt || new Date()
+            const timeoutMetrics = computeResponseMetrics(current.offeredAt, timeoutAt)
             await prisma.riderDeliveryAssignment.update({
               where: { id: assignmentIdToWatch },
-              data: { status: DeliveryAssignmentStatus.TIMED_OUT },
+              data: {
+                status: DeliveryAssignmentStatus.TIMED_OUT,
+                respondedAt: timeoutMetrics.respondedAt,
+                responseTimeSeconds: timeoutMetrics.responseTimeSeconds ?? OFFER_TIMEOUT_SECONDS,
+              },
             })
 
             // Guard: Check if order is already delivered or cancelled before cascading
@@ -659,9 +695,14 @@ export async function handleRiderAcceptAssignment(
 
       // Check 60-second offer timeout
       if (assignment.expiresAt && assignment.expiresAt < new Date()) {
+        const timeoutMetrics = computeResponseMetrics(assignment.offeredAt, assignment.expiresAt)
         await tx.riderDeliveryAssignment.update({
           where: { id: assignmentId },
-          data: { status: DeliveryAssignmentStatus.TIMED_OUT },
+          data: {
+            status: DeliveryAssignmentStatus.TIMED_OUT,
+            respondedAt: timeoutMetrics.respondedAt,
+            responseTimeSeconds: timeoutMetrics.responseTimeSeconds ?? OFFER_TIMEOUT_SECONDS,
+          },
         })
         return {
           success: false,
@@ -693,7 +734,11 @@ export async function handleRiderAcceptAssignment(
       if (alreadyClaimed) {
         await tx.riderDeliveryAssignment.update({
           where: { id: assignmentId },
-          data: { status: DeliveryAssignmentStatus.TIMED_OUT },
+          data: {
+            status: DeliveryAssignmentStatus.REASSIGNED_BY_ADMIN,
+            cancellationReason: "Claimed by another rider",
+            cancelledAt: new Date(),
+          },
         })
         return {
           success: false,
@@ -703,12 +748,16 @@ export async function handleRiderAcceptAssignment(
 
       // Generate 6-digit Customer Delivery OTP
       const deliveryOtp = Math.floor(100000 + Math.random() * 900000).toString()
+      const acceptNow = new Date()
+      const acceptMetrics = computeResponseMetrics(assignment.offeredAt, acceptNow)
 
       const updatedAssignment = await tx.riderDeliveryAssignment.update({
         where: { id: assignmentId },
         data: {
           status: DeliveryAssignmentStatus.ACCEPTED,
-          acceptedAt: new Date(),
+          acceptedAt: acceptNow,
+          respondedAt: acceptMetrics.respondedAt,
+          responseTimeSeconds: acceptMetrics.responseTimeSeconds,
           deliveryOtp,
         },
       })
@@ -721,7 +770,11 @@ export async function handleRiderAcceptAssignment(
           id: { not: assignmentId },
           status: DeliveryAssignmentStatus.OFFERED,
         },
-        data: { status: DeliveryAssignmentStatus.TIMED_OUT },
+        data: {
+          status: DeliveryAssignmentStatus.REASSIGNED_BY_ADMIN,
+          cancellationReason: "Claimed by another rider",
+          cancelledAt: acceptNow,
+        },
       })
 
       // Sync order status to PROCESSING if currently PENDING or CONFIRMED
@@ -852,12 +905,17 @@ export async function handleRiderRejectAssignment(
     return { success: false, message: "Assignment not found or unauthorized" }
   }
 
+  const rejectNow = new Date()
+  const rejectMetrics = computeResponseMetrics(assignment.offeredAt, rejectNow)
+
   await prisma.riderDeliveryAssignment.update({
     where: { id: assignmentId },
     data: {
       status: DeliveryAssignmentStatus.REJECTED,
       cancellationReason: reason || "Rejected by rider",
-      cancelledAt: new Date(),
+      cancelledAt: rejectNow,
+      respondedAt: rejectMetrics.respondedAt,
+      responseTimeSeconds: rejectMetrics.responseTimeSeconds,
     },
   })
 
@@ -895,6 +953,8 @@ export async function handleRiderStatusUpdate(
     proofImage?: string
     pickupPhotos?: string[]
     cancellationReason?: string
+    latitude?: number | null
+    longitude?: number | null
   }
 ) {
   const assignment = await prisma.riderDeliveryAssignment.findUnique({
@@ -1174,15 +1234,16 @@ export async function handleRiderStatusUpdate(
             sellerCount > 1
               ? Math.round((totalHeaderShipping / sellerCount) * 100) / 100
               : Math.round(totalHeaderShipping * 100) / 100
-          const existingOrderRiderCredits = await tx.riderBalanceTransaction.findMany({
+          const existingDeliveredAssignments = await tx.riderDeliveryAssignment.findMany({
             where: {
               orderId: assignment.orderId,
-              kind: "CREDIT",
+              status: DeliveryAssignmentStatus.DELIVERED,
+              id: { not: assignment.id },
             },
-            select: { amount: true },
+            select: { deliveryFee: true },
           })
-          const alreadyCreditedTotal = existingOrderRiderCredits.reduce(
-            (sum, t) => sum + Number(t.amount),
+          const alreadyCreditedTotal = existingDeliveredAssignments.reduce(
+            (sum, t) => sum + Number(t.deliveryFee || 0),
             0
           )
           const remainingHeaderShipping = Math.max(
@@ -1192,13 +1253,14 @@ export async function handleRiderStatusUpdate(
           deliveryFee = Math.min(sellerShare, remainingHeaderShipping)
         }
 
-        const isPrepaid = assignment.order?.paymentMethod === "AFRIMONEY" || assignment.order?.paymentMethod === "FLOAT"
-        const itemsSubtotalSum = assignedItems.reduce(
-          (sum, item) => sum + (Number(item.subtotalInclGst || item.subtotal) || 0),
-          0
-        )
-        const codCollected = itemsSubtotalSum + deliveryFee
-        const riderSettlementStatus = isPrepaid ? "YET_TO_PAY" : "COD_COLLECTED_BY_RIDER"
+        // Riders are salaried and no COD cash-collection is tracked on rider ledger
+        const riderSettlementStatus = "SALARY_BASED"
+
+        const resolvedDeliveryLat =
+          toFiniteCoord(options?.latitude) ?? assignment.rider?.currentLatitude ?? assignment.dropoffLatitude ?? assignment.order?.shippingLatitude ?? null
+        const resolvedDeliveryLng =
+          toFiniteCoord(options?.longitude) ?? assignment.rider?.currentLongitude ?? assignment.dropoffLongitude ?? assignment.order?.shippingLongitude ?? null
+        const orderDropoffForDeliver = extractOrderDropoffData(assignment.order)
 
         const updatedAssignment = await tx.riderDeliveryAssignment.update({
           where: { id: assignmentId },
@@ -1207,48 +1269,14 @@ export async function handleRiderStatusUpdate(
             deliveredAt: new Date(),
             deliveryProofImage: options?.proofImage || assignment.deliveryProofImage,
             deliveryFee,
-            codAmountCollected: isPrepaid ? null : codCollected,
+            codAmountCollected: null,
             settlementStatus: riderSettlementStatus,
+            deliveryLatitude: resolvedDeliveryLat,
+            deliveryLongitude: resolvedDeliveryLng,
+            dropoffLatitude: assignment.dropoffLatitude ?? orderDropoffForDeliver?.latitude ?? assignment.order?.shippingLatitude ?? null,
+            dropoffLongitude: assignment.dropoffLongitude ?? orderDropoffForDeliver?.longitude ?? assignment.order?.shippingLongitude ?? null,
           },
         })
-
-        // Rider Balance Ledger Credit (Idempotent check via assignmentId)
-        const existingTxn = await tx.riderBalanceTransaction.findFirst({
-          where: { assignmentId: assignment.id },
-        })
-        if (!existingTxn && deliveryFee > 0) {
-          if (isPrepaid) {
-            // Online AfriMoney payment: Platform collected customer shipping payment and owes rider -> increment rider.netBalance
-            await tx.rider.update({
-              where: { id: riderId },
-              data: { netBalance: { increment: new Prisma.Decimal(deliveryFee) } },
-            })
-            await tx.riderBalanceTransaction.create({
-              data: {
-                riderId: riderId,
-                amount: new Prisma.Decimal(deliveryFee),
-                kind: "CREDIT",
-                reason: "DELIVERY_FULFILLED",
-                assignmentId: assignment.id,
-                orderId: assignment.orderId,
-                note: `Prepaid AfriMoney delivery fee credited for Order #${assignment.order?.orderNumber || assignment.orderId}`,
-              },
-            })
-          } else {
-            // Cash on Delivery: Rider collected cash directly from customer at doorstep (0 platform payout liability)
-            await tx.riderBalanceTransaction.create({
-              data: {
-                riderId: riderId,
-                amount: new Prisma.Decimal(deliveryFee),
-                kind: "CREDIT",
-                reason: "COD_DELIVERY_COLLECTED",
-                assignmentId: assignment.id,
-                orderId: assignment.orderId,
-                note: `COD delivery completed. Delivery fee SLE ${deliveryFee.toFixed(2)} collected in cash from customer for Order #${assignment.order?.orderNumber || assignment.orderId} (Cash in Hand)`,
-              },
-            })
-          }
-        }
 
         // Settle seller net earnings credit for this seller's lines only
         for (const line of deliveredLineItems) {
@@ -1384,10 +1412,21 @@ export async function handleRiderStatusUpdate(
   }
 
   // For non-DELIVERED status transitions (AT_PICKUP, PICKED_UP, OUT_FOR_DELIVERY)
+  const resolvedPickupLat =
+    newStatus === DeliveryAssignmentStatus.PICKED_UP || newStatus === DeliveryAssignmentStatus.AT_PICKUP
+      ? toFiniteCoord(options?.latitude) ?? assignment.rider?.currentLatitude ?? assignment.sellerLatitude ?? null
+      : assignment.pickupLatitude
+  const resolvedPickupLng =
+    newStatus === DeliveryAssignmentStatus.PICKED_UP || newStatus === DeliveryAssignmentStatus.AT_PICKUP
+      ? toFiniteCoord(options?.longitude) ?? assignment.rider?.currentLongitude ?? assignment.sellerLongitude ?? null
+      : assignment.pickupLongitude
+
   const assignmentUpdateData: any = {
     status: newStatus,
     pickedUpAt:
       newStatus === DeliveryAssignmentStatus.PICKED_UP ? new Date() : assignment.pickedUpAt,
+    pickupLatitude: resolvedPickupLat,
+    pickupLongitude: resolvedPickupLng,
     deliveredAt: assignment.deliveredAt,
     deliveryProofImage: options?.proofImage || assignment.deliveryProofImage,
   }
@@ -1596,6 +1635,8 @@ export async function manualAssignRiderToOrder(
   }
 
   const deliveryOtp = Math.floor(100000 + Math.random() * 900000).toString()
+  const manualDropoff = extractOrderDropoffData(order)
+  const manualNow = new Date()
 
   const assignment = await prisma.riderDeliveryAssignment.create({
     data: {
@@ -1610,9 +1651,15 @@ export async function manualAssignRiderToOrder(
       sellerLongitude: sellerLng,
       riderLatitudeAtOffer: rider.currentLatitude,
       riderLongitudeAtOffer: rider.currentLongitude,
+      pickupLatitude: sellerLat,
+      pickupLongitude: sellerLng,
+      dropoffLatitude: manualDropoff?.latitude ?? order.shippingLatitude ?? null,
+      dropoffLongitude: manualDropoff?.longitude ?? order.shippingLongitude ?? null,
       distanceKm,
       deliveryOtp,
-      acceptedAt: new Date(),
+      acceptedAt: manualNow,
+      respondedAt: manualNow,
+      responseTimeSeconds: 0,
       adminNotes,
     },
   })
@@ -1690,16 +1737,12 @@ export async function manualAssignRiderToOrder(
       tokens,
       riderId: rider.id,
       title: "🛵 Direct Delivery Assignment",
-      body: `You have been directly assigned delivery for Order #${order.orderNumber} from ${shopName} • Earning: NLe ${feeFormatted}.`,
+      body: `You have been directly assigned delivery for Order #${order.orderNumber} from ${shopName} (${customerAddress}).`,
       data: {
         type: "MANUAL_ASSIGN",
         orderId: order.id,
         orderNumber: order.orderNumber,
         assignmentId: assignment.id,
-        deliveryFee: feeFormatted,
-        deliveryEarning: feeFormatted,
-        earning: feeFormatted,
-        amount: feeFormatted,
         shopName,
         shopAddress,
         customerName,
@@ -1713,13 +1756,6 @@ export async function manualAssignRiderToOrder(
 
   // Also send direct email/SMS alert to the assigned rider
   if (rider.user?.email || rider.user?.phone) {
-    const sellerItemsForManual = order.items.filter((i) => i.sellerId === sellerId)
-    const sellerDeliveryFee = sellerItemsForManual.reduce(
-      (sum, item) => sum + (Number(item.shippingAmount) || 0),
-      0
-    ) || Number(order.shipping || 0)
-    const feeFormatted = sellerDeliveryFee.toFixed(2)
-
     const shopName =
       sellerInfo?.store?.name ||
       sellerInfo?.businessInfo?.businessName ||
@@ -1739,8 +1775,8 @@ export async function manualAssignRiderToOrder(
     if (rider.user?.email) {
       sendEmail({
         to: rider.user.email,
-        subject: `🛵 New Delivery Order Assigned: #${order.orderNumber} (Earning: NLe ${feeFormatted})`,
-        text: `Hello ${rider.user.name || "Rider"},\n\nYou have been directly assigned delivery for Order #${order.orderNumber} from ${shopName}.\n\n💰 Delivery Earning: NLe ${feeFormatted}\n🏪 Store: ${shopName} (${shopAddress})\n📍 Delivery Destination: ${customerAddress} (${customerName})\n\nPlease open your MEEEM Rider App to view pickup details.`,
+        subject: `🛵 New Delivery Order Assigned: #${order.orderNumber} (${shopName})`,
+        text: `Hello ${rider.user.name || "Rider"},\n\nYou have been directly assigned delivery for Order #${order.orderNumber} from ${shopName}.\n\n🏪 Store: ${shopName} (${shopAddress})\n📍 Delivery Destination: ${customerAddress} (${customerName})\n\nPlease open your MEEEM Rider App to view pickup details.`,
       }).catch(() => null)
     }
 
@@ -1748,7 +1784,7 @@ export async function manualAssignRiderToOrder(
       sendNotificationSms({
         to: rider.user.phone,
         countryCode: rider.user.phoneCountryCode,
-        body: `Meeem: Assigned delivery for Order #${order.orderNumber} from ${shopName} (Earning: NLe ${feeFormatted}). Open rider app for details.`,
+        body: `Meeem: Assigned delivery for Order #${order.orderNumber} from ${shopName} to ${customerAddress}. Open rider app for details.`,
       }).catch(() => null)
     }
   }
@@ -1985,9 +2021,15 @@ export async function processStaleAssignmentsAndNoShows() {
   })
 
   for (const offer of staleOffers) {
+    const timeoutAt = offer.expiresAt || now
+    const timeoutMetrics = computeResponseMetrics(offer.offeredAt, timeoutAt)
     await prisma.riderDeliveryAssignment.update({
       where: { id: offer.id },
-      data: { status: DeliveryAssignmentStatus.TIMED_OUT },
+      data: {
+        status: DeliveryAssignmentStatus.TIMED_OUT,
+        respondedAt: timeoutMetrics.respondedAt,
+        responseTimeSeconds: timeoutMetrics.responseTimeSeconds ?? OFFER_TIMEOUT_SECONDS,
+      },
     })
 
     scheduleActivityLog({

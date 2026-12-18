@@ -34,7 +34,7 @@ export async function POST(
 
     const { id } = await params
     const body = await req.json()
-    const { status, otp, proofImage, pickupPhotos, cancellationReason } = body
+    const { status, otp, proofImage, pickupPhotos, cancellationReason, latitude, longitude } = body
 
     if (!status) {
       return NextResponse.json({ error: "Status is required" }, { status: 400 })
@@ -125,6 +125,8 @@ export async function POST(
         proofImage: finalProofImage,
         pickupPhotos: finalPickupPhotos.length > 0 ? finalPickupPhotos : undefined,
         cancellationReason,
+        latitude: typeof latitude === "number" ? latitude : undefined,
+        longitude: typeof longitude === "number" ? longitude : undefined,
       }
     )
 

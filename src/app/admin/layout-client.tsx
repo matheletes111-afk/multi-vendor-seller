@@ -164,9 +164,13 @@ export function AdminLayoutClient({
   }
 
   // ── ROUTE GUARD: Check if current URL is unauthorized for this staff member ──
-  const isSuperAdminOnlyPath = SUPER_ADMIN_ONLY_PREFIXES.some(
-    (prefix) => pathname === prefix || pathname?.startsWith(`${prefix}/`)
-  )
+  const isRiderMonitoringDetail =
+    Boolean(pathname?.startsWith("/admin/riders/") && pathname?.endsWith("/monitoring"))
+  const isSuperAdminOnlyPath =
+    isRiderMonitoringDetail ||
+    SUPER_ADMIN_ONLY_PREFIXES.some(
+      (prefix) => pathname === prefix || pathname?.startsWith(`${prefix}/`)
+    )
   const isUnauthorized = isStaff && !isSuper && (isSuperAdminOnlyPath || !isPathPermitted(pathname, permissions))
 
   const navContent = (
@@ -202,6 +206,15 @@ export function AdminLayoutClient({
             <NavItem href="/admin/payment-requests" label="Payment Requests" icon={<KeyRound className="h-4 w-4 text-amber-600 dark:text-amber-400" />} moduleKeys={PAYMENT_REQUEST_REVIEW_MODULES} isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/riders" label="Riders" icon={<Bike className="h-4 w-4" />} moduleKey="riders" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/riders/live-track" label="Live Tracking" icon={<Radio className="h-4 w-4 text-emerald-600 animate-pulse" />} moduleKey="riders" isSuperAdmin={isSuper} permissions={permissions} />
+            {isSuper && (
+              <NavItem
+                href="/admin/riders/monitoring"
+                label="Rider Monitoring"
+                icon={<Activity className="h-4 w-4 text-violet-600 dark:text-violet-400" />}
+                isSuperAdminOnly={true}
+                isSuperAdmin={isSuper}
+              />
+            )}
             <NavItem href="/admin/support" label="Support Tickets" icon={<LifeBuoy className="h-4 w-4" />} moduleKey="support" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/banners" label="Banners" icon={<ImageIcon className="h-4 w-4" />} moduleKey="banners" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/subscriptions" label="Subscriptions" icon={<CreditCard className="h-4 w-4" />} moduleKey="subscriptions" isSuperAdmin={isSuper} permissions={permissions} />

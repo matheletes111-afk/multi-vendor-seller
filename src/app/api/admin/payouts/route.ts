@@ -44,8 +44,8 @@ export async function GET(_request: NextRequest) {
       }),
     ])
 
-    // 3. Fetch all sellers with netBalance > 0 across all sectors (including Riders)
-    const [productSellers, hotelSellers, restaurantSellers, riders] = await Promise.all([
+    // 3. Fetch all sellers with netBalance > 0 across seller sectors (salaried riders excluded from payout liabilities)
+    const [productSellers, hotelSellers, restaurantSellers] = await Promise.all([
       prisma.seller.findMany({
         where: { netBalance: { gt: 0 } },
         include: {
@@ -71,13 +71,6 @@ export async function GET(_request: NextRequest) {
           businessInfo: { select: { businessName: true, pocContact: true } },
           user: { select: { name: true, email: true, phone: true, phoneCountryCode: true } },
           bankDetails: true,
-        },
-        orderBy: { netBalance: "desc" },
-      }),
-      prisma.rider.findMany({
-        where: { netBalance: { gt: 0 } },
-        include: {
-          user: { select: { name: true, email: true, phone: true, phoneCountryCode: true } },
         },
         orderBy: { netBalance: "desc" },
       }),
@@ -232,26 +225,6 @@ export async function GET(_request: NextRequest) {
         netBalance: Number(r.netBalance),
         payoutMethod: r.bankDetails?.paymentOption || r.bankDetails?.preferredPayoutMethod || "AfriMoney / Bank",
         payoutAccountSnapshot: formatAccountSnapshot(r.bankDetails),
-        hasPendingRequest: pendingRequestsRaw.some((p) => p.sellerId === r.id),
-      })),
-      ...riders.map((r) => ({
-        sellerId: r.id,
-        sellerSector: "RIDER" as const,
-        storeName: `Rider: ${r.user?.name || "Delivery Partner"}`,
-        ownerName: r.user?.name || "Rider",
-        email: r.user?.email || "",
-        phone: r.user?.phone ? `${r.user?.phoneCountryCode || ""}${r.user?.phone}` : null,
-        payoutMobileNumber: r.mobileNumber || r.user?.phone || "",
-        netBalance: Number(r.netBalance),
-        payoutMethod: r.paymentOption || r.preferredPayoutMethod || r.mobileMoneyOption || "AfriMoney / Bank",
-        payoutAccountSnapshot: formatAccountSnapshot({
-          paymentOption: r.paymentOption,
-          bankName: r.bankName,
-          accountHolderName: r.accountHolderName,
-          accountNumber: r.accountNumber,
-          mobileNumber: r.mobileNumber,
-          mobileMoneyOption: r.mobileMoneyOption,
-        }),
         hasPendingRequest: pendingRequestsRaw.some((p) => p.sellerId === r.id),
       })),
     ].sort((a, b) => b.netBalance - a.netBalance)

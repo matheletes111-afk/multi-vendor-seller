@@ -9,12 +9,16 @@ export async function GET(request: NextRequest) {
   if (!authStatus.ok || !authStatus.userId) {
     return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 })
   }
-  try {
-    const data = await getSellerPayoutStatus({ sellerSector: "RIDER", userId: authStatus.userId })
-    return NextResponse.json({ success: true, data })
-  } catch (err: any) {
-    return NextResponse.json({ success: false, error: err.message || "Failed to load payout status" }, { status: 400 })
-  }
+  return NextResponse.json({
+    success: true,
+    data: {
+      isSalaryBased: true,
+      hidePaymentSection: true,
+      availablePayoutBalance: 0,
+      requests: [],
+      message: "Riders are paid directly by the company via internal cash salary.",
+    },
+  })
 }
 
 export async function POST(request: NextRequest) {
@@ -22,16 +26,13 @@ export async function POST(request: NextRequest) {
   if (!authStatus.ok || !authStatus.userId) {
     return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 })
   }
-  try {
-    const body = await request.json().catch(() => ({}))
-    const payoutRequest = await requestSellerPayout({
-      sellerSector: "RIDER",
-      userId: authStatus.userId,
-      sellerNote: body.sellerNote,
-    })
-    return NextResponse.json({ success: true, payoutRequest })
-  } catch (err: any) {
-    return NextResponse.json({ success: false, error: err.message || "Failed to request payout" }, { status: 400 })
-  }
+  return NextResponse.json(
+    {
+      success: false,
+      isSalaryBased: true,
+      error: "Self-service payout requests are disabled because riders are on company salary.",
+    },
+    { status: 403 }
+  )
 }
 

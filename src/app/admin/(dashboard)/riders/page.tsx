@@ -1,6 +1,6 @@
 import { Suspense } from "react"
 import { auth } from "@/lib/auth"
-import { isAdmin } from "@/lib/rbac"
+import { isAdmin, isSuperAdmin } from "@/lib/rbac"
 import { redirect } from "next/navigation"
 import { RidersClient } from "./riders-client"
 
@@ -17,7 +17,7 @@ export default async function AdminRidersPage() {
 
   return (
     <Suspense fallback={<div className="p-8 text-center text-muted-foreground">Loading riders directory...</div>}>
-      <RidersClient />
+      <RidersClient isSuperAdmin={isSuperAdmin(session.user)} />
     </Suspense>
   )
 }

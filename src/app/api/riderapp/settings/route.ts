@@ -113,6 +113,9 @@ export async function GET() {
       user,
       rider: user.rider,
       paymentLock,
+      isSalaryBased: true,
+      hidePaymentSection: true,
+      requiresBankSanction: false,
       stats: {
         completedDeliveriesCount,
         totalEarnings,
@@ -157,11 +160,17 @@ export async function POST(request: Request) {
     let phone: string | null = null
     let phoneCountryCode: string | null = null
     let vehicleTypes: string[] = []
+    let hasVehicleTypes = false
     let vehicleName: string | null = null
+    let hasVehicleName = false
     let vehicleNumber: string | null = null
+    let hasVehicleNumber = false
     let drivingLicenseNo: string | null = null
+    let hasDrivingLicenseNo = false
     let selectedZones: string[] = []
+    let hasSelectedZones = false
     let selectedLocations: string[] = []
+    let hasSelectedLocations = false
     let currentPassword: string | null = null
     let newPassword: string | null = null
     let hasPaymentField = false
@@ -187,9 +196,18 @@ export async function POST(request: Request) {
       if (formData.has("email")) email = formData.get("email") as string | null
       phone = formData.get("phone") as string | null
       phoneCountryCode = formData.get("phoneCountryCode") as string | null
-      vehicleName = formData.get("vehicleName") as string | null
-      vehicleNumber = formData.get("vehicleNumber") as string | null
-      drivingLicenseNo = formData.get("drivingLicenseNo") as string | null
+      if (formData.has("vehicleName")) {
+        hasVehicleName = true
+        vehicleName = formData.get("vehicleName") as string | null
+      }
+      if (formData.has("vehicleNumber")) {
+        hasVehicleNumber = true
+        vehicleNumber = formData.get("vehicleNumber") as string | null
+      }
+      if (formData.has("drivingLicenseNo")) {
+        hasDrivingLicenseNo = true
+        drivingLicenseNo = formData.get("drivingLicenseNo") as string | null
+      }
       currentPassword = formData.get("currentPassword") as string | null
       newPassword = formData.get("newPassword") as string | null
 
@@ -218,32 +236,41 @@ export async function POST(request: Request) {
 
       const singleVehicle = (formData.get("vehicleType") as string | null)?.trim()
       const rawVehicleTypes = formData.get("vehicleTypes")
-      if (singleVehicle) {
-        vehicleTypes = [singleVehicle]
-      } else if (rawVehicleTypes) {
-        try {
-          const parsed = JSON.parse(rawVehicleTypes as string)
-          vehicleTypes = Array.isArray(parsed) ? parsed.slice(0, 1) : [String(parsed)]
-        } catch {
-          vehicleTypes = (rawVehicleTypes as string).split(",").map((s) => s.trim()).filter(Boolean).slice(0, 1)
+      if (formData.has("vehicleType") || formData.has("vehicleTypes")) {
+        hasVehicleTypes = true
+        if (singleVehicle) {
+          vehicleTypes = [singleVehicle]
+        } else if (rawVehicleTypes) {
+          try {
+            const parsed = JSON.parse(rawVehicleTypes as string)
+            vehicleTypes = Array.isArray(parsed) ? parsed.slice(0, 1) : [String(parsed)]
+          } catch {
+            vehicleTypes = (rawVehicleTypes as string).split(",").map((s) => s.trim()).filter(Boolean).slice(0, 1)
+          }
         }
       }
 
-      const rawZones = formData.get("selectedZones")
-      if (rawZones) {
-        try {
-          selectedZones = JSON.parse(rawZones as string)
-        } catch {
-          selectedZones = (rawZones as string).split(",").map((s) => s.trim()).filter(Boolean)
+      if (formData.has("selectedZones")) {
+        hasSelectedZones = true
+        const rawZones = formData.get("selectedZones")
+        if (rawZones) {
+          try {
+            selectedZones = JSON.parse(rawZones as string)
+          } catch {
+            selectedZones = (rawZones as string).split(",").map((s) => s.trim()).filter(Boolean)
+          }
         }
       }
 
-      const rawLocations = formData.get("selectedLocations")
-      if (rawLocations) {
-        try {
-          selectedLocations = JSON.parse(rawLocations as string)
-        } catch {
-          selectedLocations = (rawLocations as string).split(",").map((s) => s.trim()).filter(Boolean)
+      if (formData.has("selectedLocations")) {
+        hasSelectedLocations = true
+        const rawLocations = formData.get("selectedLocations")
+        if (rawLocations) {
+          try {
+            selectedLocations = JSON.parse(rawLocations as string)
+          } catch {
+            selectedLocations = (rawLocations as string).split(",").map((s) => s.trim()).filter(Boolean)
+          }
         }
       }
 
@@ -342,18 +369,36 @@ export async function POST(request: Request) {
       if ("email" in body) email = body.email || null
       phone = body.phone || null
       phoneCountryCode = body.phoneCountryCode || null
-      vehicleName = body.vehicleName || null
-      vehicleNumber = body.vehicleNumber || null
-      drivingLicenseNo = body.drivingLicenseNo || null
-      if (body.vehicleType) {
-        vehicleTypes = [String(body.vehicleType).trim()]
-      } else if (body.vehicleTypes) {
-        vehicleTypes = Array.isArray(body.vehicleTypes) ? body.vehicleTypes.slice(0, 1) : [String(body.vehicleTypes)]
-      } else {
-        vehicleTypes = []
+      if ("vehicleName" in body) {
+        hasVehicleName = true
+        vehicleName = body.vehicleName || null
       }
-      selectedZones = body.selectedZones || []
-      selectedLocations = body.selectedLocations || []
+      if ("vehicleNumber" in body) {
+        hasVehicleNumber = true
+        vehicleNumber = body.vehicleNumber || null
+      }
+      if ("drivingLicenseNo" in body) {
+        hasDrivingLicenseNo = true
+        drivingLicenseNo = body.drivingLicenseNo || null
+      }
+      if ("vehicleType" in body || "vehicleTypes" in body) {
+        hasVehicleTypes = true
+        if (body.vehicleType) {
+          vehicleTypes = [String(body.vehicleType).trim()]
+        } else if (body.vehicleTypes) {
+          vehicleTypes = Array.isArray(body.vehicleTypes) ? body.vehicleTypes.slice(0, 1) : [String(body.vehicleTypes)]
+        } else {
+          vehicleTypes = []
+        }
+      }
+      if ("selectedZones" in body) {
+        hasSelectedZones = true
+        selectedZones = Array.isArray(body.selectedZones) ? body.selectedZones : []
+      }
+      if ("selectedLocations" in body) {
+        hasSelectedLocations = true
+        selectedLocations = Array.isArray(body.selectedLocations) ? body.selectedLocations : []
+      }
       currentPassword = body.currentPassword || null
       newPassword = body.newPassword || null
       if (body.profileImageUrl) profileImageUrl = body.profileImageUrl
@@ -486,16 +531,16 @@ export async function POST(request: Request) {
     })
 
     const riderUpdateData: any = {
-      vehicleTypes: vehicleTypes,
-      vehicleName: vehicleName?.trim() || null,
-      vehicleNumber: vehicleNumber?.trim() || null,
-      drivingLicenseNo: drivingLicenseNo?.trim() || null,
+      ...(hasVehicleTypes ? { vehicleTypes } : {}),
+      ...(hasVehicleName ? { vehicleName: vehicleName?.trim() || null } : {}),
+      ...(hasVehicleNumber ? { vehicleNumber: vehicleNumber?.trim() || null } : {}),
+      ...(hasDrivingLicenseNo ? { drivingLicenseNo: drivingLicenseNo?.trim() || null } : {}),
       profileImage: profileImageUrl,
       drivingLicenseDoc: drivingLicenseDocUrl,
       nationalIdDoc: nationalIdDocUrl,
       vehicleInsuranceDoc: vehicleInsuranceDocUrl,
-      selectedZones: selectedZones,
-      selectedLocations: selectedLocations,
+      ...(hasSelectedZones ? { selectedZones } : {}),
+      ...(hasSelectedLocations ? { selectedLocations } : {}),
     }
 
     if (shouldApplyPaymentUpdate) {
@@ -530,17 +575,21 @@ export async function POST(request: Request) {
         vehicleInsuranceDoc: vehicleInsuranceDocUrl,
         selectedZones: selectedZones,
         selectedLocations: selectedLocations,
-        paymentOption: parsedPayment.paymentOption,
-        preferredPayoutMethod: parsedPayment.preferredPayoutMethod,
-        bankName: parsedPayment.bankName,
-        bankAddress: parsedPayment.bankAddress,
-        accountHolderName: parsedPayment.accountHolderName,
-        accountNumber: parsedPayment.accountNumber,
-        bbanNumber: parsedPayment.bbanNumber,
-        branchName: parsedPayment.branchName,
-        mobileMoneyOption: parsedPayment.mobileMoneyOption,
-        mobileNumber: parsedPayment.mobileNumber,
-        agentNumber: parsedPayment.agentNumber,
+        ...(shouldApplyPaymentUpdate
+          ? {
+              paymentOption: parsedPayment.paymentOption,
+              preferredPayoutMethod: parsedPayment.preferredPayoutMethod,
+              bankName: parsedPayment.bankName,
+              bankAddress: parsedPayment.bankAddress,
+              accountHolderName: parsedPayment.accountHolderName,
+              accountNumber: parsedPayment.accountNumber,
+              bbanNumber: parsedPayment.bbanNumber,
+              branchName: parsedPayment.branchName,
+              mobileMoneyOption: parsedPayment.mobileMoneyOption,
+              mobileNumber: parsedPayment.mobileNumber,
+              agentNumber: parsedPayment.agentNumber,
+            }
+          : {}),
       },
       update: riderUpdateData,
     })
@@ -574,6 +623,9 @@ export async function POST(request: Request) {
       success: true,
       message: "Settings updated successfully!",
       rider: updatedRider,
+      isSalaryBased: true,
+      hidePaymentSection: true,
+      requiresBankSanction: false,
       passwordHash: userUpdates.password || undefined,
     })
   } catch (error) {

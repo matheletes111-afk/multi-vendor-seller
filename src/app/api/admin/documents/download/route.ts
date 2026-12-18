@@ -169,6 +169,34 @@ async function readStreamToBuffer(body: any): Promise<Buffer> {
   return Buffer.concat(chunks)
 }
 
+async function fetchSafeRemoteResponse(initialUrl: URL, maxRedirects = 3): Promise<Response> {
+  let currentUrl = initialUrl
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    await assertSafeRemoteUrl(currentUrl)
+    const response = await fetch(currentUrl.toString(), {
+      method: "GET",
+      redirect: "manual",
+      signal: AbortSignal.timeout(15000),
+    })
+
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get("location")
+      if (!location) {
+        throw new Error(`Upstream redirect missing location (${response.status})`)
+      }
+      if (hop === maxRedirects) {
+        throw new Error("Too many upstream redirects")
+      }
+      currentUrl = new URL(location, currentUrl)
+      continue
+    }
+
+    return response
+  }
+
+  throw new Error("Too many upstream redirects")
+}
+
 async function loadSourceDocument(rawUrl: string): Promise<{ buffer: Buffer; contentType: string | null }> {
   // 1. Local storage fallback (/uploads/...)
   if (rawUrl.startsWith("/")) {
@@ -209,13 +237,8 @@ async function loadSourceDocument(rawUrl: string): Promise<{ buffer: Buffer; con
     }
   }
 
-  // 3. Remote HTTPS/HTTP fetch with SSRF validation
-  await assertSafeRemoteUrl(parsed)
-  const response = await fetch(parsed.toString(), {
-    method: "GET",
-    redirect: "error",
-    signal: AbortSignal.timeout(15000),
-  })
+  // 3. Remote HTTPS/HTTP fetch with SSRF validation (follows up to 3 validated redirects)
+  const response = await fetchSafeRemoteResponse(parsed, 3)
   if (!response.ok) {
     throw new Error(`Upstream fetch failed with status ${response.status}`)
   }

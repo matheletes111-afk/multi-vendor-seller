@@ -2167,11 +2167,19 @@ model RiderDeliveryAssignment {
   sellerLongitude       Float?
   riderLatitudeAtOffer  Float?
   riderLongitudeAtOffer Float?
+  pickupLatitude        Float?
+  pickupLongitude       Float?
+  dropoffLatitude       Float?
+  dropoffLongitude      Float?
+  deliveryLatitude      Float?
+  deliveryLongitude     Float?
   distanceKm            Float?                   // Distance from seller shop to rider when offered
 
   // Timestamps & SLA Tracking
   offeredAt             DateTime                 @default(now())
   expiresAt             DateTime?                // 60 seconds from offer
+  respondedAt           DateTime?                // Timestamp of ACCEPT, REJECT, or TIMED_OUT
+  responseTimeSeconds   Int?                     // Seconds elapsed between offeredAt and respondedAt
   acceptedAt            DateTime?
   pickedUpAt            DateTime?
   deliveredAt           DateTime?
@@ -2206,6 +2214,8 @@ model RiderDeliveryAssignment {
   @@index([riderId])
   @@index([sellerId])
   @@index([status])
+  @@index([offeredAt])
+  @@index([deliveredAt])
   @@map("rider_delivery_assignments")
 }
 

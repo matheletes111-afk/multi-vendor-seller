@@ -19,12 +19,7 @@ import {
   Search,
   Filter,
   X,
-  Calendar,
-  CreditCard,
-  Banknote,
   ArrowUpDown,
-  DollarSign,
-  ChevronDown,
 } from "lucide-react"
 import { Button } from "@/ui/button"
 import { Badge } from "@/ui/badge"
@@ -56,7 +51,6 @@ export function RiderOrdersClient({
   const [periodFilter, setPeriodFilter] = useState<string>(initialPeriod || "all")
   const [startDate, setStartDate] = useState<string>(initialStartDate || "")
   const [endDate, setEndDate] = useState<string>(initialEndDate || "")
-  const [paymentMethodFilter, setPaymentMethodFilter] = useState<string>("ALL")
   const [sortBy, setSortBy] = useState<string>("newest")
   const [searchQuery, setSearchQuery] = useState<string>("")
   const [showFilters, setShowFilters] = useState<boolean>(
@@ -78,7 +72,6 @@ export function RiderOrdersClient({
     completed: 0,
     cancelled: 0,
   })
-  const [totalEarnings, setTotalEarnings] = useState<number>(0)
   const [loading, setLoading] = useState(true)
   const [actionLoading, setActionLoading] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -109,7 +102,6 @@ export function RiderOrdersClient({
         if (startDate) params.set("startDate", startDate)
         if (endDate) params.set("endDate", endDate)
       }
-      if (paymentMethodFilter && paymentMethodFilter !== "ALL") params.set("paymentMethod", paymentMethodFilter)
       if (sortBy && sortBy !== "newest") params.set("sortBy", sortBy)
       if (searchQuery.trim()) params.set("search", searchQuery.trim())
 
@@ -120,7 +112,6 @@ export function RiderOrdersClient({
         setAssignments(data.assignments || [])
         if (data.counts) setCounts(data.counts)
         if (data.deliveryStats) setDeliveryStats(data.deliveryStats)
-        if (typeof data.totalEarnings === "number") setTotalEarnings(data.totalEarnings)
       } else {
         setError(data.error || "Failed to load orders")
       }
@@ -129,7 +120,7 @@ export function RiderOrdersClient({
     } finally {
       setLoading(false)
     }
-  }, [tab, statusFilter, periodFilter, startDate, endDate, paymentMethodFilter, sortBy, searchQuery])
+  }, [tab, statusFilter, periodFilter, startDate, endDate, sortBy, searchQuery])
 
   useEffect(() => {
     const handler = setTimeout(() => {
@@ -195,7 +186,6 @@ export function RiderOrdersClient({
     periodFilter !== "all" ||
     startDate.length > 0 ||
     endDate.length > 0 ||
-    paymentMethodFilter !== "ALL" ||
     sortBy !== "newest" ||
     searchQuery.trim().length > 0
 
@@ -204,7 +194,6 @@ export function RiderOrdersClient({
     setPeriodFilter("all")
     setStartDate("")
     setEndDate("")
-    setPaymentMethodFilter("ALL")
     setSortBy("newest")
     setSearchQuery("")
   }
@@ -259,30 +248,26 @@ export function RiderOrdersClient({
         {[
           {
             id: "today",
-            title: "Daily Deliveries (Today)",
+            title: "Daily Trips (Today)",
             count: deliveryStats?.daily?.deliveredCount ?? 0,
-            earnings: deliveryStats?.daily?.earnings ?? 0,
             tone: "border-blue-500/25 bg-blue-500/5 text-blue-700 dark:text-blue-400",
           },
           {
             id: "week",
-            title: "Weekly Deliveries (7D)",
+            title: "Weekly Trips (7D)",
             count: deliveryStats?.weekly?.deliveredCount ?? 0,
-            earnings: deliveryStats?.weekly?.earnings ?? 0,
             tone: "border-emerald-500/25 bg-emerald-500/5 text-emerald-700 dark:text-emerald-400",
           },
           {
             id: "month",
-            title: "Monthly (This Month)",
+            title: "Monthly Trips",
             count: deliveryStats?.monthly?.deliveredCount ?? 0,
-            earnings: deliveryStats?.monthly?.earnings ?? 0,
             tone: "border-violet-500/25 bg-violet-500/5 text-violet-700 dark:text-violet-400",
           },
           {
             id: "custom",
             title: "Custom Date Range",
             count: deliveryStats?.custom?.deliveredCount ?? counts.completed,
-            earnings: deliveryStats?.custom?.earnings ?? 0,
             isCustomButton: true,
             tone: "border-amber-500/25 bg-amber-500/5 text-amber-700 dark:text-amber-400",
           },
@@ -313,12 +298,12 @@ export function RiderOrdersClient({
                 <span className="text-xl font-black text-foreground tabular-nums">
                   {card.isCustomButton && !deliveryStats?.custom
                     ? "Pick Dates"
-                    : `${card.count} delivered`}
+                    : `${card.count} trip${card.count === 1 ? "" : "s"}`}
                 </span>
                 <span className="text-[11px] font-bold tabular-nums">
                   {card.isCustomButton && !deliveryStats?.custom
                     ? "Filter →"
-                    : formatCurrency(card.earnings)}
+                    : "Completed →"}
                 </span>
               </div>
             </button>
@@ -398,7 +383,6 @@ export function RiderOrdersClient({
               >
                 <option value="newest">Newest First</option>
                 <option value="oldest">Oldest First</option>
-                <option value="earning_desc">Highest Earning</option>
                 <option value="distance_asc">Shortest Distance</option>
                 <option value="distance_desc">Longest Distance</option>
               </select>
@@ -456,22 +440,8 @@ export function RiderOrdersClient({
               </select>
             </div>
 
-            {/* Payment Method */}
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-muted-foreground">Payment Method</label>
-              <select
-                value={paymentMethodFilter}
-                onChange={(e) => setPaymentMethodFilter(e.target.value)}
-                className="w-full h-9 px-3 rounded-xl border bg-background text-xs font-medium text-foreground focus:outline-none"
-              >
-                <option value="ALL">All Payment Types</option>
-                <option value="COD">Cash on Delivery (Collect Cash)</option>
-                <option value="PREPAID">Prepaid / Online (Do not collect cash)</option>
-              </select>
-            </div>
-
             {/* Clear Button */}
-            <div className="flex items-end">
+            <div className="flex items-end sm:col-span-2 lg:col-span-1">
               <Button
                 variant="outline"
                 size="sm"
@@ -547,12 +517,6 @@ export function RiderOrdersClient({
                 />
               </Badge>
             )}
-            {paymentMethodFilter !== "ALL" && (
-              <Badge variant="secondary" className="gap-1 rounded-lg px-2 py-0.5">
-                Payment: {paymentMethodFilter}
-                <X className="w-3 h-3 cursor-pointer" onClick={() => setPaymentMethodFilter("ALL")} />
-              </Badge>
-            )}
             {sortBy !== "newest" && (
               <Badge variant="secondary" className="gap-1 rounded-lg px-2 py-0.5">
                 Sorted: {sortBy.replace(/_/g, " ")}
@@ -569,19 +533,11 @@ export function RiderOrdersClient({
         )}
       </div>
 
-      {/* Orders Count & Total Earnings Summary Bar */}
+      {/* Trips Count Bar */}
       <div className="flex items-center justify-between px-1 text-xs">
         <span className="font-bold text-foreground">
-          Showing {assignments.length} {assignments.length === 1 ? "delivery" : "deliveries"}
+          Showing {assignments.length} {assignments.length === 1 ? "trip" : "trips"}
         </span>
-        {totalEarnings > 0 && (
-          <span className="text-muted-foreground">
-            Total delivery charges:{" "}
-            <span className="font-bold text-emerald-600 dark:text-emerald-400">
-              {formatCurrency(totalEarnings)}
-            </span>
-          </span>
-        )}
       </div>
 
       {/* Content Area - Full width responsive grid */}
@@ -635,10 +591,14 @@ export function RiderOrdersClient({
           {assignments.map((assignment) => {
             const order = assignment.order
             const shopName =
+              assignment.seller?.store?.name ||
+              assignment.seller?.businessInfo?.businessName ||
               order?.seller?.store?.name ||
               order?.seller?.businessInfo?.businessName ||
               "Seller Store"
             const shopPhone =
+              assignment.seller?.user?.phone ||
+              assignment.seller?.businessInfo?.pocContact ||
               order?.seller?.user?.phone ||
               order?.seller?.businessInfo?.pocContact ||
               ""
@@ -655,7 +615,7 @@ export function RiderOrdersClient({
 
             const isOffered = assignment.status === "OFFERED"
             const isDelivered = assignment.status === "DELIVERED"
-            const isCod = (order?.paymentMethod || "").toUpperCase() === "COD"
+            const displayOrderAmount = Number(assignment.packageAmount ?? order?.totalAmount ?? 0)
 
             return (
               <div
@@ -694,19 +654,11 @@ export function RiderOrdersClient({
                     </Badge>
                   </div>
 
-                  {/* Payment Method Badge */}
+                  {/* Order Amount & Delivery OTP */}
                   <div className="flex items-center gap-2 text-[11px]">
-                    {isCod ? (
-                      <span className="inline-flex items-center gap-1 font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 px-2 py-0.5 rounded-md border border-amber-200 dark:border-amber-900">
-                        <Banknote className="w-3 h-3" />
-                        COD: Collect {formatCurrency(Number(order?.totalAmount || 0))}
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-900">
-                        <CreditCard className="w-3 h-3" />
-                        Prepaid (Do not collect cash)
-                      </span>
-                    )}
+                    <span className="inline-flex items-center gap-1 font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800/80 px-2.5 py-0.5 rounded-md border border-slate-200 dark:border-slate-700">
+                      Order Amount: {formatCurrency(displayOrderAmount)}
+                    </span>
 
                     {assignment.deliveryOtp && (
                       <span className="font-mono text-[10px] font-bold bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 px-2 py-0.5 rounded-md border border-blue-200 dark:border-blue-900 ml-auto">
@@ -766,15 +718,15 @@ export function RiderOrdersClient({
                     </div>
                   </div>
 
-                  {/* Items preview & Delivery Earning */}
+                  {/* Items preview & Order Amount */}
                   <div className="pt-2 border-t border-border/60 flex items-center justify-between text-[11px]">
                     <span className="text-muted-foreground">
                       {order?.items?.length || 1} item{(order?.items?.length || 1) > 1 ? "s" : ""}
                     </span>
                     <div className="flex items-center gap-1.5">
-                      <span className="text-muted-foreground">Earning:</span>
-                      <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                        {formatCurrency(Number((assignment as any).earningForThisDelivery || order?.items?.reduce((s: number, i: any) => s + (i.shippingAmount || 0), 0) || order?.shipping || 0))}
+                      <span className="text-muted-foreground">Order Amount:</span>
+                      <span className="font-bold text-foreground">
+                        {formatCurrency(displayOrderAmount)}
                       </span>
                     </div>
                   </div>

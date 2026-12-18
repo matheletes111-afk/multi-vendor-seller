@@ -186,3 +186,20 @@ What Rider Mobile Developer Needs to Implement for Login:
 1. Add an "Email OTP" login tab/option alongside "Password" and "SMS OTP" on the Rider App login screen.
 2. Include the same mobile app security headers on `POST /mobileapi/rider/auth/email-otp/send-otp` as used on `phone-otp/send-otp`.
 3. Pass `deviceId`, `platform`, `deviceToken`, and `userAgent` to `POST /mobileapi/rider/auth/email-otp/verify-otp` so push notifications and 2-phone device tracking register automatically on login.
+
+--------------------------------------------------------------------------------
+4. SALARY MODE, HIDE PAYMENT SECTION, BANKLESS APPROVAL & TRIP MONITORING UPDATES
+--------------------------------------------------------------------------------
+Refer to the dedicated specification document:
+- `txt/MOBILE_RIDER_SALARY_MODE_AND_ONBOARD_PROFILE_CHANGES_DOC.txt`
+
+Summary of Mobile Changes:
+- `POST /mobileapi/rider/onboarding`, `GET/PATCH /mobileapi/rider/profile`, and
+  `GET/POST /mobileapi/rider/settings` now return `isSalaryBased: true`,
+  `hidePaymentSection: true`, and `requiresBankSanction: false`, with `paymentLock.isLocked: false`.
+- Omit/hide Bank, Orange Money, AfriMoney, Wallet/Payout Request, and COD Cash
+  Collected UI sections in the Rider App.
+- Show Total Trips and Trip Details (with `orderTotalAmount` per trip) on the
+  trips history screen (`GET /mobileapi/rider/revenue`).
+- Pass optional `latitude` / `longitude` when calling
+  `POST /mobileapi/rider/orders/:id/status` for accurate pickup and delivery trip locations.

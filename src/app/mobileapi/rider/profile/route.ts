@@ -44,6 +44,9 @@ export async function GET(request: NextRequest) {
           vehicleType: vehicleTypeResult,
         } : null,
         paymentLock,
+        isSalaryBased: true,
+        hidePaymentSection: true,
+        requiresBankSanction: false,
       },
     })
   } catch (error) {
@@ -261,6 +264,9 @@ export async function PATCH(request: NextRequest) {
           ...updatedRider,
           vehicleType: updatedVehicleType,
         },
+        isSalaryBased: true,
+        hidePaymentSection: true,
+        requiresBankSanction: false,
       },
     })
   } catch (error) {

@@ -60,6 +60,8 @@ export async function POST(
     let proofImage: string | undefined
     let rawPickupPhotos: any[] = []
     let cancellationReason: string | undefined
+    let latitude: number | undefined
+    let longitude: number | undefined
 
     const contentType = request.headers.get("content-type") || ""
     if (contentType.includes("multipart/form-data")) {
@@ -67,6 +69,14 @@ export async function POST(
       status = (formData.get("status") as string) || ""
       otp = (formData.get("otp") as string) || undefined
       cancellationReason = (formData.get("cancellationReason") as string) || (formData.get("cancellation_reason") as string) || undefined
+      const rawLat = formData.get("latitude") ?? formData.get("lat")
+      const rawLng = formData.get("longitude") ?? formData.get("lng")
+      if (rawLat !== null && String(rawLat).trim() !== "" && Number.isFinite(Number(rawLat))) {
+        latitude = Number(rawLat)
+      }
+      if (rawLng !== null && String(rawLng).trim() !== "" && Number.isFinite(Number(rawLng))) {
+        longitude = Number(rawLng)
+      }
 
       // Support binary File or string for proofImage in multipart
       const rawProof = formData.get("proofImage") || formData.get("proof_image")
@@ -126,6 +136,14 @@ export async function POST(
       otp = body.otp
       proofImage = body.proofImage || body.proof_image
       cancellationReason = body.cancellationReason || body.cancellation_reason
+      const rawLat = body.latitude ?? body.lat
+      const rawLng = body.longitude ?? body.lng
+      if (rawLat !== undefined && rawLat !== null && String(rawLat).trim() !== "" && Number.isFinite(Number(rawLat))) {
+        latitude = Number(rawLat)
+      }
+      if (rawLng !== undefined && rawLng !== null && String(rawLng).trim() !== "" && Number.isFinite(Number(rawLng))) {
+        longitude = Number(rawLng)
+      }
 
       const candidatePhotos =
         body.pickupPhotos ??
@@ -227,6 +245,8 @@ export async function POST(
         proofImage: finalProofImage || undefined,
         pickupPhotos: finalPickupPhotos.length > 0 ? finalPickupPhotos : undefined,
         cancellationReason,
+        latitude,
+        longitude,
       }
     )
 

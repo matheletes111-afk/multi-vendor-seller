@@ -172,7 +172,8 @@ export async function getPartnerPaymentLockState(
 ): Promise<PartnerPaymentLockState> {
   const officialSupportEmail = getOfficialSupportEmail()
 
-  if (!isAccepted || !partnerId) {
+  // Riders operate on company salary (internal cash), so payment/bank lock is disabled for riders.
+  if (!isAccepted || !partnerId || partnerType === PaymentPartnerType.RIDER) {
     return {
       isAccepted: Boolean(isAccepted),
       isLocked: false,

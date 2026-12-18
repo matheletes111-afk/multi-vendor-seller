@@ -652,3 +652,40 @@ export async function getRiderDeliveryStats(
 
   return computeRiderDeliveryStatsFromAssignments(assignments, options)
 }
+
+/**
+ * Computes the accurate package Order Amount for a rider delivery assignment.
+ * On single-seller orders, preserves the exact order totalAmount; on multi-vendor orders,
+ * sums only the items belonging to this rider's seller package plus its delivery fee.
+ */
+export function computeAssignmentPackageOrderAmount(
+  assignment: any,
+  assignedItems: any[]
+): number {
+  const allItems = Array.isArray(assignment?.order?.items) ? assignment.order.items : []
+  const isFullOrderForRider =
+    allItems.length > 0 && assignedItems.length === allItems.length
+
+  if (isFullOrderForRider && Number(assignment?.order?.totalAmount || 0) > 0) {
+    return Number(Number(assignment.order.totalAmount).toFixed(2))
+  }
+
+  if (assignedItems.length > 0) {
+    const itemsSubtotal = assignedItems.reduce(
+      (sum: number, item: any) =>
+        sum + (Number(item.subtotalInclGst ?? item.subtotal ?? (Number(item.price || 0) * Number(item.quantity || 1))) || 0),
+      0
+    )
+    const itemsShipping = assignedItems.reduce(
+      (sum: number, item: any) => sum + (Number(item.shippingAmount) || 0),
+      0
+    )
+    const fee =
+      itemsShipping > 0
+        ? itemsShipping
+        : Number(assignment?.deliveryFee || calculateRiderAssignmentFee(assignment) || 0)
+    return Number((itemsSubtotal + fee).toFixed(2))
+  }
+
+  return Number(Number(assignment?.order?.totalAmount || 0).toFixed(2))
+}
