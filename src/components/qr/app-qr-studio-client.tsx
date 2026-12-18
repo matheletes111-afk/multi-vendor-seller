@@ -4,8 +4,6 @@ import React, { useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import QRCode from "qrcode"
 import {
-  Check,
-  Copy,
   Download,
   ExternalLink,
   FileCode2,
@@ -18,7 +16,6 @@ import {
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/ui/button"
-import { Input } from "@/ui/input"
 import {
   MEEEM_APP_CHOOSER_PATH,
   MEEEM_APP_QR_PATH,
@@ -227,7 +224,6 @@ function buildPosterSvgString(
   const qrTranslateX = qrX + qrPadding
   const qrTranslateY = qrY + qrPadding
 
-  const safeDisplayUrl = escapeXml(text.replace(/^https?:\/\//i, ""))
   const safeTitle = escapeXml(cfg.posterTitle)
   const safeSub = escapeXml(cfg.posterSubtitle)
   const safeTagline = escapeXml(cfg.footerTagline)
@@ -260,12 +256,7 @@ function buildPosterSvgString(
     `<text x="380" y="${isPoster ? 1228 : 1008}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="28" font-weight="700" fill="#ffffff">Android Play Store</text>`,
     `<rect x="630" y="${isPoster ? 1175 : 955}" width="380" height="84" rx="22" fill="rgba(255,255,255,0.14)" stroke="rgba(255,255,255,0.28)" stroke-width="2"/>`,
     `<text x="820" y="${isPoster ? 1228 : 1008}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="28" font-weight="700" fill="#ffffff">Apple App Store</text>`,
-    `<text x="${width / 2}" y="${isPoster ? 1360 : 1105}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="26" font-weight="700" fill="#ffffff">${safeDisplayUrl}</text>`,
-    ...(isPoster
-      ? [
-          `<text x="${width / 2}" y="1430" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="23" font-weight="500" fill="${cfg.taglineColor}">${safeTagline}</text>`,
-        ]
-      : []),
+    `<text x="${width / 2}" y="${isPoster ? 1365 : 1125}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="25" font-weight="600" fill="${cfg.taglineColor}">${safeTagline}</text>`,
     `</svg>`,
   ].join("\n")
 }
@@ -276,24 +267,15 @@ export function AppQrStudioClient({
   variant?: QrStudioVariant
 }) {
   const cfg = VARIANT_CONFIGS[variant]
-  const [targetUrl, setTargetUrl] = useState<string>(`https://meeemsl.com${cfg.scanPath}`)
-  const [currentOriginUrl, setCurrentOriginUrl] = useState<string>("")
+  const [effectiveUrl, setEffectiveUrl] = useState<string>(`https://meeemsl.com${cfg.scanPath}`)
   const [template, setTemplate] = useState<TemplateStyle>("poster")
-  const [copied, setCopied] = useState(false)
   const [downloading, setDownloading] = useState<string | null>(null)
 
   useEffect(() => {
     if (typeof window !== "undefined") {
-      const url = `${window.location.origin}${cfg.scanPath}`
-      setCurrentOriginUrl(url)
-      setTargetUrl(url)
+      setEffectiveUrl(`${window.location.origin}${cfg.scanPath}`)
     }
   }, [cfg.scanPath])
-
-  const effectiveUrl = useMemo(() => {
-    const trimmed = targetUrl.trim()
-    return trimmed || `https://meeemsl.com${cfg.scanPath}`
-  }, [targetUrl, cfg.scanPath])
 
   const qrSvg = useMemo(() => {
     try {
@@ -302,16 +284,6 @@ export function AppQrStudioClient({
       return ""
     }
   }, [effectiveUrl])
-
-  const handleCopyUrl = async () => {
-    try {
-      await navigator.clipboard.writeText(effectiveUrl)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1800)
-    } catch {
-      // Ignore clipboard failure
-    }
-  }
 
   const handleDownloadQrSvg = () => {
     setDownloading("qr-svg")
@@ -543,9 +515,9 @@ export function AppQrStudioClient({
       ctx.fillText("Apple • App Store", 1100, storeY + 63)
 
       ctx.fillStyle = "#ffffff"
-      ctx.font = `700 ${isPoster ? 34 : 30}px Arial, Helvetica, sans-serif`
+      ctx.font = `700 ${isPoster ? 32 : 28}px Arial, Helvetica, sans-serif`
       ctx.fillText(
-        effectiveUrl.replace(/^https?:\/\//i, ""),
+        "Point your phone camera here to install",
         width / 2,
         isPoster ? 1860 : 1365,
         width - 140
@@ -633,7 +605,7 @@ export function AppQrStudioClient({
             <Link href={cfg.scanPath}>
               <Button variant="outline" size="sm" className="rounded-xl gap-1.5 text-xs font-bold bg-white">
                 <ExternalLink className="h-3.5 w-3.5 text-blue-600" />
-                Test Scan Target ({cfg.scanPath})
+                Preview Scan Page
               </Button>
             </Link>
             <Button
@@ -754,8 +726,8 @@ export function AppQrStudioClient({
                     Apple • App Store
                   </div>
                 </div>
-                <p className="text-[11px] font-mono font-semibold text-blue-100 truncate">
-                  {effectiveUrl.replace(/^https?:\/\//i, "")}
+                <p className="text-[11px] font-medium text-blue-100">
+                  {cfg.footerTagline}
                 </p>
               </div>
             </div>
@@ -805,52 +777,6 @@ export function AppQrStudioClient({
                       <div className="text-[11px] text-slate-500">{item.desc}</div>
                     </button>
                   ))}
-                </div>
-              </div>
-
-              {/* Target Destination URL Control */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                    QR Scan Target URL
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    {currentOriginUrl && (
-                      <button
-                        type="button"
-                        onClick={() => setTargetUrl(currentOriginUrl)}
-                        className="text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
-                      >
-                        Current Site
-                      </button>
-                    )}
-                    <span className="text-slate-300">•</span>
-                    <button
-                      type="button"
-                      onClick={() => setTargetUrl(`https://meeemsl.com${cfg.scanPath}`)}
-                      className="text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
-                    >
-                      meeemsl.com
-                    </button>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Input
-                    value={targetUrl}
-                    onChange={(e) => setTargetUrl(e.target.value)}
-                    placeholder={`https://meeemsl.com${cfg.scanPath}`}
-                    className="h-10 rounded-xl text-xs font-mono bg-slate-50"
-                  />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={handleCopyUrl}
-                    className="h-10 rounded-xl px-3 text-xs font-bold shrink-0 gap-1.5"
-                  >
-                    {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-                    {copied ? "Copied" : "Copy"}
-                  </Button>
                 </div>
               </div>
 
