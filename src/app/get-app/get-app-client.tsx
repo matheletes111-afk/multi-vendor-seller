@@ -17,6 +17,7 @@ import {
 import { cn } from "@/lib/utils"
 import {
   MEEEM_APP_STORE_LINKS,
+  detectClientDevicePlatform,
   type DevicePlatform,
   type MeeemAppType,
 } from "@/lib/app-download-links"
@@ -60,14 +61,15 @@ export function GetAppClient() {
   const [promptShake, setPromptShake] = useState(false)
 
   useEffect(() => {
-    if (typeof window === "undefined") return
-    const ua = navigator.userAgent.toLowerCase()
-    const isIpadOsDesktopMode =
-      /macintosh/.test(ua) && typeof navigator.maxTouchPoints === "number" && navigator.maxTouchPoints > 1
-    if (/iphone|ipad|ipod/.test(ua) || isIpadOsDesktopMode) {
-      setDetectedPlatform("ios")
-    } else if (/android/.test(ua)) {
-      setDetectedPlatform("android")
+    let active = true
+    detectClientDevicePlatform().then((detected) => {
+      if (!active) return
+      if (detected === "android" || detected === "ios") {
+        setDetectedPlatform(detected)
+      }
+    })
+    return () => {
+      active = false
     }
   }, [])
 

@@ -14,6 +14,8 @@ import { cn } from "@/lib/utils"
 import {
   MEEEM_APP_CHOOSER_PATH,
   MEEEM_APP_STORE_LINKS,
+  detectClientDevicePlatform,
+  type DevicePlatform,
   type MeeemAppType,
 } from "@/lib/app-download-links"
 
@@ -50,52 +52,66 @@ function AppleLogoIcon({ className }: { className?: string }) {
   )
 }
 
-export function SmartAppRedirectClient({ appType }: { appType: MeeemAppType }) {
+export function SmartAppRedirectClient({
+  appType,
+  serverDetectedDevice = null,
+}: {
+  appType: MeeemAppType
+  serverDetectedDevice?: DevicePlatform | null
+}) {
   const app = MEEEM_APP_STORE_LINKS[appType]
-  const [device, setDevice] = useState<DetectedDevice>("checking")
+  const [device, setDevice] = useState<DetectedDevice>(serverDetectedDevice || "checking")
   const [redirectTriggered, setRedirectTriggered] = useState(false)
   const [showFallbackHint, setShowFallbackHint] = useState(false)
 
   useEffect(() => {
-    if (typeof window === "undefined") return
+    let active = true
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null
 
-    const ua = navigator.userAgent.toLowerCase()
-    const isIpadOsDesktopMode =
-      /macintosh/.test(ua) && typeof navigator.maxTouchPoints === "number" && navigator.maxTouchPoints > 1
-    const isIos = /iphone|ipad|ipod/.test(ua) || isIpadOsDesktopMode
-    const isAndroid = /android/.test(ua)
+    async function runDetectAndRedirect() {
+      const clientDetected = await detectClientDevicePlatform()
+      if (!active) return
 
-    let detected: DetectedDevice = "desktop"
-    let redirectUrl: string | null = null
+      const resolved: DetectedDevice =
+        clientDetected !== "desktop"
+          ? clientDetected
+          : serverDetectedDevice || "desktop"
 
-    if (isAndroid) {
-      detected = "android"
-      redirectUrl = app.androidUrl
-    } else if (isIos) {
-      detected = "ios"
-      redirectUrl = app.iosUrl
-    }
+      setDevice(resolved)
 
-    setDevice(detected)
+      const redirectUrl =
+        resolved === "android"
+          ? app.androidUrl
+          : resolved === "ios"
+            ? app.iosUrl
+            : null
 
-    if (redirectUrl) {
-      const timer = setTimeout(() => {
-        setRedirectTriggered(true)
-        try {
-          window.location.href = redirectUrl!
-        } catch {
-          setShowFallbackHint(true)
-        }
-      }, 450)
-      const fallbackTimer = setTimeout(() => {
-        setShowFallbackHint(true)
-      }, 2800)
-      return () => {
-        clearTimeout(timer)
-        clearTimeout(fallbackTimer)
+      if (redirectUrl) {
+        timer = setTimeout(() => {
+          if (!active) return
+          setRedirectTriggered(true)
+          try {
+            window.location.href = redirectUrl
+          } catch {
+            setShowFallbackHint(true)
+          }
+        }, 250)
+
+        fallbackTimer = setTimeout(() => {
+          if (active) setShowFallbackHint(true)
+        }, 2500)
       }
     }
-  }, [app.androidUrl, app.iosUrl])
+
+    runDetectAndRedirect()
+
+    return () => {
+      active = false
+      if (timer) clearTimeout(timer)
+      if (fallbackTimer) clearTimeout(fallbackTimer)
+    }
+  }, [app.androidUrl, app.iosUrl, serverDetectedDevice])
 
   const primaryAutoUrl =
     device === "android" ? app.androidUrl : device === "ios" ? app.iosUrl : null
