@@ -1,0 +1,245 @@
+================================================================================
+MEEEM MULTI-VENDOR PLATFORM - MOBILE DEVELOPER API SPECIFICATION
+PANEL: DELIVERY RIDER MOBILE APP (iOS & ANDROID)
+SUBJECT: SALARY MODE (HIDE PAYMENT/BANK & COD), ONBOARDING, PROFILE UPDATE,
+         BANKLESS APPROVAL & TRIP/LOCATION TRACKING
+DATE: DECEMBER 2026
+================================================================================
+
+--------------------------------------------------------------------------------
+1. EXECUTIVE SUMMARY
+--------------------------------------------------------------------------------
+Riders are now paid salary directly by the company (internal cash), and COD
+cash-collection tracking is removed from the Rider UI flow.
+
+Key Behavioral Changes for Mobile Rider App:
+  1. Hide Payment / Bank / Mobile-Wallet Section:
+     - Remove/hide the Bank, Orange Money, and AfriMoney input section from
+       Rider Onboarding, Profile/Settings, and Payout Request screens.
+     - Payment fields are no longer required in onboarding or profile updates.
+     - Payment lock (`paymentLock.isLocked`) is permanently `false` (`EDITABLE`)
+       for `RIDER` accounts so profile/document/zone updates are never blocked.
+  2. Bankless Rider Approval:
+     - Admin approval now requires only personal/vehicle details, KYC documents
+       (`nationalIdDoc`, `drivingLicenseDoc`, `vehicleInsuranceDoc`), and
+       delivery zones (`selectedZones`, `selectedLocations`). No bank sanction or
+       payout verification is required.
+  3. Trip-Only Revenue/Trips View (No Amount Totals / No COD Section):
+     - Hide rider wallet balance, earnings totals, COD cash collected cards,
+       ledger tab, and "Request Payout" button from the Rider App.
+     - Show **Total Trips** (`deliveredCount`, `inProgressCount`,
+       `totalDeliveriesCount`) and **Trip Details** (order number, pickup/dropoff
+       addresses, distance, items, proof status, and each order's `orderTotalAmount`).
+  4. Order Status GPS Snapshot for Trip Location & Response Time Tracking:
+     - When calling `POST /mobileapi/rider/orders/:id/status` (especially for
+       `AT_PICKUP`, `PICKED_UP`, `DELIVERED`), send current `latitude` and
+       `longitude` in JSON or multipart form-data so Super Admin Trip Monitoring
+       records exact pickup and delivery coordinates.
+
+--------------------------------------------------------------------------------
+2. GLOBAL SALARY-MODE FLAGS RETURNED BY RIDER APIS
+--------------------------------------------------------------------------------
+The following endpoints return explicit flags so the mobile app can toggle UI:
+  * `GET  /mobileapi/rider/profile`
+  * `PATCH /mobileapi/rider/profile`
+  * `GET  /mobileapi/rider/settings`
+  * `POST / PUT / PATCH /mobileapi/rider/settings`
+  * `POST /mobileapi/rider/onboarding`
+  * `GET  /mobileapi/rider/revenue`
+  * `GET  /mobileapi/rider/payout-requests`
+
+Flags included in JSON payload (`data`):
+{
+  "isSalaryBased": true,
+  "hidePaymentSection": true,
+  "requiresBankSanction": false
+}
+
+And `paymentLock` for riders always resolves to:
+{
+  "isAccepted": true,
+  "isLocked": false,
+  "lockStatus": "EDITABLE",
+  "activeRequestId": null,
+  "unlockExpiresAt": null,
+  "pendingRequest": null,
+  "lastRejectedRequest": null
+}
+
+Mobile UI Rule:
+  - Whenever `hidePaymentSection === true` (or `isSalaryBased === true`), hide:
+    * Onboarding payment/bank/wallet step or section
+    * Settings -> Payout & Bank tab / screen
+    * Wallet balance, earnings cards, COD cash collected cards, and Request Payout UI
+
+--------------------------------------------------------------------------------
+3. RIDER ONBOARDING API CHANGES (PAYMENT FIELDS REMOVED / OPTIONAL)
+--------------------------------------------------------------------------------
+Endpoint: POST /mobileapi/rider/onboarding
+Auth: Bearer <mobile_access_token>
+Content-Type: multipart/form-data OR application/json
+
+Request Fields (Only Profile, Vehicle, KYC Docs, and Zones needed):
+  * `name`                 (string)  - Full legal name
+  * `phone`                (string)  - Mobile number
+  * `phoneCountryCode`     (string)  - e.g. "+232"
+  * `newPassword`          (string, optional) - Min 6 chars (first-login password setup)
+  * `vehicleType`          (string)  - Single operated type: "2_WHEELER" | "3_WHEELER" | "4_WHEELER"
+  * `vehicleTypes`         (JSON string / array, optional)
+  * `vehicleName`          (string, optional) - Brand / model
+  * `vehicleNumber`        (string, optional) - Plate number
+  * `drivingLicenseNo`     (string, optional) - License number
+  * `selectedZones`        (JSON string / array) - e.g. ["ZONE 1", "ZONE 2"]
+  * `selectedLocations`    (JSON string / array) - e.g. ["Goderich", "Lumley"]
+  * `profileImage`         (File, optional) or `profileImageUrl` (string, optional)
+  * `nationalIdDoc`        (File, optional) or `nationalIdDocUrl` (string, optional)
+  * `drivingLicenseDoc`    (File, optional) or `drivingLicenseDocUrl` (string, optional)
+  * `vehicleInsuranceDoc`  (File, optional) or `vehicleInsuranceDocUrl` (string, optional)
+
+Backward Compatibility Note:
+  - Payment fields (`paymentOption`, `bankName`, `accountHolderName`,
+    `accountNumber`, `bbanNumber`, `branchName`, `bankAddress`, `mobileNumber`,
+    `agentNumber`) are NO LONGER REQUIRED and are NOT persisted unless
+    explicitly sent by legacy clients. Even if sent, payment lock does NOT block.
+
+Success Response (200 OK):
+{
+  "success": true,
+  "message": "Rider onboarding completed successfully!",
+  "data": {
+    "rider": { "...": "..." },
+    "tokens": { "accessToken": "...", "refreshToken": "...", "expiresIn": 604800 },
+    "onboardingCompleted": true,
+    "isSalaryBased": true,
+    "hidePaymentSection": true,
+    "requiresBankSanction": false
+  }
+}
+
+--------------------------------------------------------------------------------
+4. RIDER PROFILE & SETTINGS UPDATE APIS
+--------------------------------------------------------------------------------
+A. Profile Endpoint
+  * GET  /mobileapi/rider/profile
+  * PATCH /mobileapi/rider/profile (application/json)
+
+B. Settings Endpoint
+  * GET  /mobileapi/rider/settings
+  * POST / PUT / PATCH /mobileapi/rider/settings (multipart/form-data OR application/json)
+
+Updatable Fields (Without Payment / Bank Fields):
+  * `name`, `email`, `phone`, `phoneCountryCode`
+  * `currentPassword`, `newPassword` (settings endpoint)
+  * `vehicleType` / `vehicleTypes`, `vehicleName`, `vehicleNumber`, `drivingLicenseNo`
+  * `selectedZones`, `selectedLocations`
+  * `isOnline` (profile PATCH)
+  * Documents (settings endpoint): `profileImage`, `nationalIdDoc`,
+    `drivingLicenseDoc`, `vehicleInsuranceDoc` (File or `*Url`)
+
+Important Behavioral Notes:
+  - Do NOT show "Payment Details Locked / Request Unlock" banners for riders.
+  - Do NOT send `paymentOption` or empty bank fields when updating profile or
+    settings; omit all payment keys from the request payload.
+  - Approved riders can freely update their profile, phone, email, vehicle,
+    KYC documents, and delivery zones without triggering any `403` payment lock.
+
+Sample `PATCH /mobileapi/rider/profile` Request:
+{
+  "name": "Samuel Koroma",
+  "vehicleType": "2_WHEELER",
+  "vehicleName": "Honda CB Shine 125",
+  "vehicleNumber": "SL-204-AB",
+  "selectedZones": ["ZONE 2"],
+  "selectedLocations": ["Goderich", "Lumley"]
+}
+
+Sample Response (200 OK):
+{
+  "success": true,
+  "message": "Profile updated successfully.",
+  "data": {
+    "rider": { "...": "..." },
+    "isSalaryBased": true,
+    "hidePaymentSection": true,
+    "requiresBankSanction": false
+  }
+}
+
+--------------------------------------------------------------------------------
+5. PAYOUT REQUESTS & TRIPS / REVENUE ENDPOINTS
+--------------------------------------------------------------------------------
+A. Payout Requests (`GET / POST /mobileapi/rider/payout-requests`)
+  * `GET /mobileapi/rider/payout-requests` returns:
+    {
+      "success": true,
+      "data": {
+        "isSalaryBased": true,
+        "hidePaymentSection": true,
+        "availablePayoutBalance": 0,
+        "requests": [],
+        "message": "Riders are paid directly by the company via internal cash salary."
+      }
+    }
+  * `POST /mobileapi/rider/payout-requests` returns `403 Forbidden`:
+    {
+      "success": false,
+      "isSalaryBased": true,
+      "error": "Self-service payout requests are disabled because riders are on company salary."
+    }
+  -> Hide the "Request Payout" button and Payout History screen in the Rider App.
+
+B. Trips & Delivery Log (`GET /mobileapi/rider/revenue`)
+  * Query Params: `status=all|delivered|inprogress`, `period=all|today|yesterday|week|this_week|month|last_30_days|custom`, `startDate`, `endDate`, `search`
+  * New fields in `data`:
+    - `isSalaryBased`: `true`
+    - `hidePaymentSection`: `true`
+    - `hideAmounts`: `true`
+    - Each item in `data.deliveries[]` now includes `orderTotalAmount` (number)
+      so the Trip Details list can display each order's total amount without
+      showing rider earnings, wallet balances, or COD cash collected sections.
+  * Mobile UI Rule for "My Trips" & Orders screens:
+    - Display `summary.deliveredCount`, `summary.inProgressCount`,
+      `summary.totalDeliveriesCount`, and `deliveryStats` (trip counts only).
+    - Do NOT render `netBalance`, `availablePayoutBalance`, `totalDeliveredRevenue`,
+      `prepaidDeliveredRevenue`, `codDeliveredRevenue`, `codCashCollectedTotal`,
+      `deliveryCharge`, `totalAmount` (rider earning), or `recentTransactions`.
+    - On each trip row/card (`/mobileapi/rider/revenue`), show order number,
+      date/time, distanceKm, store pickup location, customer drop-off location,
+      items list, proof status, and `Order Amount: delivery.orderTotalAmount`
+      (scoped to this rider's assigned seller package on multi-vendor orders).
+    - On `/mobileapi/rider/orders` and `/mobileapi/rider/orders/:id`, prefer
+      `assignment.packageAmount` (fallback `assignment.order.totalAmount`) for
+      displaying each order's amount without rider earning or COD sections.
+
+--------------------------------------------------------------------------------
+6. TRIP ORDER STATUS & LOCATION CAPTURE (FOR SUPER ADMIN MONITORING)
+--------------------------------------------------------------------------------
+Endpoint: POST /mobileapi/rider/orders/:id/status
+Content-Type: multipart/form-data OR application/json
+
+New Optional GPS Parameters:
+  * `latitude`  (or `lat`)  - Rider current GPS latitude at action time
+  * `longitude` (or `lng`)  - Rider current GPS longitude at action time
+
+Example JSON Payload (`DELIVERED`):
+{
+  "status": "DELIVERED",
+  "otp": "482910",
+  "proofImage": "data:image/jpeg;base64,...",
+  "latitude": 8.463210,
+  "longitude": -13.277840
+}
+
+Backend Behavior:
+  * `POST /mobileapi/rider/orders/:id/accept` and `POST /mobileapi/rider/orders/:id/reject`
+    automatically record `respondedAt` and `responseTimeSeconds` (seconds from
+    `offeredAt`).
+  * 60-second ignored offers (`TIMED_OUT`) automatically record `respondedAt`
+    and `responseTimeSeconds` for Super Admin non-acceptance monitoring.
+  * `AT_PICKUP` / `PICKED_UP` record `pickupLatitude` / `pickupLongitude`
+    (from `latitude`/`longitude` if sent, falling back to rider's last GPS or
+    seller coordinates).
+  * `DELIVERED` records `deliveryLatitude` / `deliveryLongitude` (from
+    `latitude`/`longitude` if sent, falling back to rider's last GPS or order
+    shipping coordinates).
+================================================================================

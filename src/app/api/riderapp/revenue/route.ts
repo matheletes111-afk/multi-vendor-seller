@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import {
+  computeAssignmentPackageOrderAmount,
   computeRiderDeliveryStatsFromAssignments,
   parseRiderDateRange,
 } from "@/lib/rider-delivery-stats"
@@ -206,6 +207,7 @@ export async function GET(req: NextRequest) {
         distanceKm: a.distanceKm,
         deliveryCharge,
         totalAmount, // Null if in progress, number if delivered
+        orderTotalAmount: computeAssignmentPackageOrderAmount(a, assignedItems),
         store: {
           id: assignedSeller?.id || null,
           name:
@@ -308,6 +310,9 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
+      isSalaryBased: true,
+      hidePaymentSection: true,
+      hideAmounts: true,
       summary: {
         netBalance: Number(rider.netBalance),
         availablePayoutBalance: Number(rider.netBalance),

@@ -8,6 +8,7 @@ import {
 } from "@/lib/order-location"
 import {
   buildRiderAssignmentDateWhere,
+  computeAssignmentPackageOrderAmount,
   getRiderDeliveryStats,
   parseRiderDateRange,
 } from "@/lib/rider-delivery-stats"
@@ -46,13 +47,18 @@ export async function GET(request: NextRequest) {
     const dateFilter = parsedRange.prismaFilter
 
     // Auto-expire stale OFFERED assignments on the fly
+    const expireNow = new Date()
     await prisma.riderDeliveryAssignment.updateMany({
       where: {
         riderId: authResult.rider.id,
         status: "OFFERED",
-        expiresAt: { lt: new Date() },
+        expiresAt: { lt: expireNow },
       },
-      data: { status: "TIMED_OUT" },
+      data: {
+        status: "TIMED_OUT",
+        respondedAt: expireNow,
+        responseTimeSeconds: 60,
+      },
     }).catch(() => null)
 
     const activeStatuses: DeliveryAssignmentStatus[] = [
@@ -198,10 +204,12 @@ export async function GET(request: NextRequest) {
         0
       )
       const earningForThisDelivery = itemsShippingSum > 0 ? itemsShippingSum : Number(a.order?.shipping || 0)
+      const packageAmount = computeAssignmentPackageOrderAmount(a, filteredItems)
       const enriched = buildEnrichedAssignmentPayload(a, resolvedLocations[idx])
 
       return {
         ...enriched,
+        packageAmount,
         earningForThisDelivery,
         deliveryFee: earningForThisDelivery,
         deliveryEarning: earningForThisDelivery,

@@ -8,6 +8,7 @@ import {
 } from "@/lib/order-location"
 import {
   buildRiderAssignmentDateWhere,
+  computeAssignmentPackageOrderAmount,
   getRiderDeliveryStats,
   parseRiderDateRange,
 } from "@/lib/rider-delivery-stats"
@@ -234,10 +235,12 @@ export async function GET(req: NextRequest) {
           (sum, item) => sum + (Number((item as any).shippingAmount) || 0),
           0
         ) || Number(a.order?.shipping || 0)
+      const packageAmount = computeAssignmentPackageOrderAmount(a, assignedItems)
       const enriched = buildEnrichedAssignmentPayload(a, resolvedLocations[idx])
 
       return {
         ...enriched,
+        packageAmount,
         earningForThisDelivery,
         order: enriched.order
           ? {

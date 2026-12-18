@@ -108,7 +108,7 @@ export function SellerDetailsView({
           <CardContent className="pt-6 space-y-4 flex-1">
             {seller.user?.image && (
               <div className="pb-2">
-                <DocumentThumbnail url={seller.user.image} title="Profile Picture" />
+                <DocumentThumbnail url={seller.user.image} title="Profile Picture" mimeType="image/*" />
               </div>
             )}
             <div className="space-y-4">

@@ -38,6 +38,7 @@ export function DocumentThumbnail({ url, title, mimeType }: DocumentViewerProps)
   const [open, setOpen] = useState(false)
   const [downloadingFormat, setDownloadingFormat] = useState<DownloadFormat | null>(null)
   const [downloadError, setDownloadError] = useState<string | null>(null)
+  const [probedAsImage, setProbedAsImage] = useState(false)
 
   if (!url) {
     const isOpt = title?.toLowerCase().includes("optional")
@@ -51,7 +52,11 @@ export function DocumentThumbnail({ url, title, mimeType }: DocumentViewerProps)
   }
 
   const isPdf = isPdfUrl(url) || (!isImageUrl(url) && Boolean(mimeType?.includes("pdf")))
-  const isImage = isImageUrl(url) || (!isPdf && Boolean(mimeType?.startsWith("image/")))
+  const hasExplicitNonImageExt = /\.(pdf|docx?|xlsx?|csv|zip|rar|txt|json|xml)(\?.*)?$/i.test(url)
+  const isImage =
+    isImageUrl(url) ||
+    (!isPdf && Boolean(mimeType?.startsWith("image/"))) ||
+    (!isPdf && probedAsImage)
 
   const handleDownload = async (format: DownloadFormat) => {
     if (downloadingFormat) return
@@ -115,6 +120,15 @@ export function DocumentThumbnail({ url, title, mimeType }: DocumentViewerProps)
           <img src={url} alt={title} className="w-full h-full object-cover opacity-80 group-hover:opacity-100 scale-100 group-hover:scale-105 transition-all duration-500" />
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center bg-slate-500/5 text-slate-500 gap-1 p-2">
+            {!hasExplicitNonImageExt && (
+              /* eslint-disable-next-line @next/next/no-img-element */
+              <img
+                src={url}
+                alt=""
+                className="hidden"
+                onLoad={() => setProbedAsImage(true)}
+              />
+            )}
             <FileText className="h-7 w-7 text-slate-400" />
             <span className="text-[9px] font-medium uppercase tracking-wider text-center text-slate-400">Document</span>
           </div>

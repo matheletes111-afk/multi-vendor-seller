@@ -183,16 +183,16 @@ export function RiderDashboardClient({ user: initialUser }: { user: any }) {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
         <div className="p-5 rounded-2xl bg-gradient-to-br from-emerald-500/10 to-teal-500/10 border border-emerald-500/20 shadow-xs space-y-2">
           <div className="flex items-center justify-between text-emerald-600 dark:text-emerald-400">
-            <span className="text-xs font-bold uppercase tracking-wider">Total Earnings</span>
+            <span className="text-xs font-bold uppercase tracking-wider">Total Trips</span>
             <div className="p-2 rounded-xl bg-emerald-500/20 text-emerald-600">
               <Truck className="w-4 h-4" />
             </div>
           </div>
           <div className="text-2xl font-black text-foreground">
-            {formatCurrency(Number(data?.stats?.totalEarnings || 0))}
+            {data?.stats?.completedDeliveriesCount || 0}
           </div>
           <p className="text-[11px] text-emerald-600 font-semibold">
-            {data?.stats?.completedDeliveriesCount || 0} completed deliveries
+            completed delivery trips
           </p>
         </div>
 
@@ -279,6 +279,8 @@ export function RiderDashboardClient({ user: initialUser }: { user: any }) {
       {/* Daily, Weekly, Monthly & Custom Date Range Delivery Breakdown */}
       <RiderDeliveryStatsSection
         initialStats={data?.stats?.deliveryStats || data?.deliveryStats || null}
+        subtitle="Monitor your completed delivery trips across today, weekly, monthly, or any custom date range."
+        hideAmounts={true}
       />
 
       {/* Main Action Grid */}

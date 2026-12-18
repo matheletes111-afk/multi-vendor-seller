@@ -294,25 +294,39 @@ export async function POST(request: Request) {
       agentNumber = body.agentNumber || null
     }
 
-    // Process and normalize payout & payment details
-    const parsedPayment = validateAndFormatPaymentDetails(
-      {
-        paymentOption: paymentOption || user.rider?.paymentOption || "Bank",
-        bankName: bankName !== null ? bankName : user.rider?.bankName,
-        accountHolderName: accountHolderName !== null ? accountHolderName : user.rider?.accountHolderName,
-        accountNumber: accountNumber !== null ? accountNumber : user.rider?.accountNumber,
-        bbanNumber: bbanNumber !== null ? bbanNumber : user.rider?.bbanNumber,
-        branchName: branchName !== null ? branchName : user.rider?.branchName,
-        bankAddress: bankAddress !== null ? bankAddress : user.rider?.bankAddress,
-        mobileNumber: mobileNumber !== null ? mobileNumber : user.rider?.mobileNumber,
-        agentNumber: agentNumber !== null ? agentNumber : user.rider?.agentNumber,
-      },
-      { requireFields: false }
-    ).data
+    // Process and normalize payout & payment details only if explicitly provided (riders are salary-based)
+    const hasExplicitPaymentInput = Boolean(
+      paymentOption ||
+      bankName ||
+      accountHolderName ||
+      accountNumber ||
+      bbanNumber ||
+      branchName ||
+      bankAddress ||
+      mobileNumber ||
+      agentNumber
+    )
+
+    const parsedPayment = hasExplicitPaymentInput
+      ? validateAndFormatPaymentDetails(
+          {
+            paymentOption: paymentOption || user.rider?.paymentOption || "Bank",
+            bankName: bankName !== null ? bankName : user.rider?.bankName,
+            accountHolderName: accountHolderName !== null ? accountHolderName : user.rider?.accountHolderName,
+            accountNumber: accountNumber !== null ? accountNumber : user.rider?.accountNumber,
+            bbanNumber: bbanNumber !== null ? bbanNumber : user.rider?.bbanNumber,
+            branchName: branchName !== null ? branchName : user.rider?.branchName,
+            bankAddress: bankAddress !== null ? bankAddress : user.rider?.bankAddress,
+            mobileNumber: mobileNumber !== null ? mobileNumber : user.rider?.mobileNumber,
+            agentNumber: agentNumber !== null ? agentNumber : user.rider?.agentNumber,
+          },
+          { requireFields: false }
+        ).data
+      : null
 
     let activePaymentUnlockId: string | null = null
-    let shouldApplyPaymentUpdate = true
-    if (user.rider) {
+    let shouldApplyPaymentUpdate = Boolean(hasExplicitPaymentInput && parsedPayment)
+    if (hasExplicitPaymentInput && parsedPayment && user.rider) {
       const paymentGuard = await authorizePartnerPaymentUpdate({
         partnerType: PaymentPartnerType.RIDER,
         partnerId: user.rider.id,
@@ -381,17 +395,21 @@ export async function POST(request: Request) {
         selectedZones: selectedZones,
         selectedLocations: selectedLocations,
         adminFeedback: null,
-        paymentOption: parsedPayment.paymentOption,
-        preferredPayoutMethod: parsedPayment.preferredPayoutMethod,
-        bankName: parsedPayment.bankName,
-        bankAddress: parsedPayment.bankAddress,
-        accountHolderName: parsedPayment.accountHolderName,
-        accountNumber: parsedPayment.accountNumber,
-        bbanNumber: parsedPayment.bbanNumber,
-        branchName: parsedPayment.branchName,
-        mobileMoneyOption: parsedPayment.mobileMoneyOption,
-        mobileNumber: parsedPayment.mobileNumber,
-        agentNumber: parsedPayment.agentNumber,
+        ...(parsedPayment
+          ? {
+              paymentOption: parsedPayment.paymentOption,
+              preferredPayoutMethod: parsedPayment.preferredPayoutMethod,
+              bankName: parsedPayment.bankName,
+              bankAddress: parsedPayment.bankAddress,
+              accountHolderName: parsedPayment.accountHolderName,
+              accountNumber: parsedPayment.accountNumber,
+              bbanNumber: parsedPayment.bbanNumber,
+              branchName: parsedPayment.branchName,
+              mobileMoneyOption: parsedPayment.mobileMoneyOption,
+              mobileNumber: parsedPayment.mobileNumber,
+              agentNumber: parsedPayment.agentNumber,
+            }
+          : {}),
       },
       update: {
         onboardingCompleted: true,
@@ -410,7 +428,7 @@ export async function POST(request: Request) {
         vehicleInsuranceDoc: vehicleInsuranceDocUrl,
         selectedZones: selectedZones,
         selectedLocations: selectedLocations,
-        ...(shouldApplyPaymentUpdate
+        ...(shouldApplyPaymentUpdate && parsedPayment
           ? {
               paymentOption: parsedPayment.paymentOption,
               preferredPayoutMethod: parsedPayment.preferredPayoutMethod,
@@ -428,7 +446,7 @@ export async function POST(request: Request) {
       },
     })
 
-    if (shouldApplyPaymentUpdate && activePaymentUnlockId) {
+    if (shouldApplyPaymentUpdate && activePaymentUnlockId && parsedPayment) {
       await finalizePartnerPaymentUnlock(activePaymentUnlockId, parsedPayment)
     }
 
@@ -458,6 +476,9 @@ export async function POST(request: Request) {
       success: true,
       message: "Onboarding completed successfully!",
       rider,
+      isSalaryBased: true,
+      hidePaymentSection: true,
+      requiresBankSanction: false,
       passwordHash: userUpdates.password || undefined,
     })
   } catch (error: any) {

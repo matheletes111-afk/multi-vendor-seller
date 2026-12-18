@@ -307,21 +307,35 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Process payment details if provided
-    const parsedPayment = validateAndFormatPaymentDetails(
-      {
-        paymentOption: paymentOption || "Bank",
-        bankName,
-        accountHolderName,
-        accountNumber,
-        bbanNumber,
-        branchName,
-        bankAddress,
-        mobileNumber,
-        agentNumber,
-      },
-      { requireFields: false }
-    ).data
+    const hasExplicitPayment = Boolean(
+      paymentOption ||
+      bankName ||
+      accountHolderName ||
+      accountNumber ||
+      bbanNumber ||
+      branchName ||
+      bankAddress ||
+      mobileNumber ||
+      agentNumber
+    )
+
+    // Process payment details only if explicitly provided (riders are salary-based)
+    const parsedPayment = hasExplicitPayment
+      ? validateAndFormatPaymentDetails(
+          {
+            paymentOption: paymentOption || "Bank",
+            bankName,
+            accountHolderName,
+            accountNumber,
+            bbanNumber,
+            branchName,
+            bankAddress,
+            mobileNumber,
+            agentNumber,
+          },
+          { requireFields: false }
+        ).data
+      : null
 
     // Generate random 10-character password
     const temporaryPassword = crypto.randomBytes(5).toString("hex") + "!9A"
@@ -344,17 +358,21 @@ export async function POST(request: NextRequest) {
             createdByAdmin: true,
             onboardingCompleted: false,
             isFirstLogin: true,
-            paymentOption: parsedPayment.paymentOption,
-            preferredPayoutMethod: parsedPayment.preferredPayoutMethod,
-            bankName: parsedPayment.bankName,
-            bankAddress: parsedPayment.bankAddress,
-            accountHolderName: parsedPayment.accountHolderName,
-            accountNumber: parsedPayment.accountNumber,
-            bbanNumber: parsedPayment.bbanNumber,
-            branchName: parsedPayment.branchName,
-            mobileMoneyOption: parsedPayment.mobileMoneyOption,
-            mobileNumber: parsedPayment.mobileNumber,
-            agentNumber: parsedPayment.agentNumber,
+            ...(parsedPayment
+              ? {
+                  paymentOption: parsedPayment.paymentOption,
+                  preferredPayoutMethod: parsedPayment.preferredPayoutMethod,
+                  bankName: parsedPayment.bankName,
+                  bankAddress: parsedPayment.bankAddress,
+                  accountHolderName: parsedPayment.accountHolderName,
+                  accountNumber: parsedPayment.accountNumber,
+                  bbanNumber: parsedPayment.bbanNumber,
+                  branchName: parsedPayment.branchName,
+                  mobileMoneyOption: parsedPayment.mobileMoneyOption,
+                  mobileNumber: parsedPayment.mobileNumber,
+                  agentNumber: parsedPayment.agentNumber,
+                }
+              : {}),
           },
         },
       },

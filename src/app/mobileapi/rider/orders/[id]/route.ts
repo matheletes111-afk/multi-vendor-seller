@@ -5,6 +5,7 @@ import {
   buildEnrichedAssignmentPayload,
   resolveAssignmentLocations,
 } from "@/lib/order-location"
+import { computeAssignmentPackageOrderAmount } from "@/lib/rider-delivery-stats"
 
 export async function GET(
   request: NextRequest,
@@ -94,11 +95,13 @@ export async function GET(
       0
     )
     const earningForThisDelivery = itemsShippingSum > 0 ? itemsShippingSum : Number(assignment.order?.shipping || 0)
+    const packageAmount = computeAssignmentPackageOrderAmount(assignment, filteredItems)
     const resolved = await resolveAssignmentLocations(assignment)
     const enriched = buildEnrichedAssignmentPayload(assignment, resolved)
 
     const responseData = {
       ...enriched,
+      packageAmount,
       earningForThisDelivery,
       deliveryFee: earningForThisDelivery,
       deliveryEarning: earningForThisDelivery,

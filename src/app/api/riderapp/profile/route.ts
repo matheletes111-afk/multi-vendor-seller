@@ -36,6 +36,9 @@ export async function GET() {
       success: true,
       user,
       rider: user.rider,
+      isSalaryBased: true,
+      hidePaymentSection: true,
+      requiresBankSanction: false,
     })
   } catch (error) {
     console.error("Rider profile GET error:", error)
@@ -134,6 +137,9 @@ export async function PATCH(request: Request) {
       success: true,
       message: "Profile updated successfully.",
       rider: updatedRider,
+      isSalaryBased: true,
+      hidePaymentSection: true,
+      requiresBankSanction: false,
     })
   } catch (error) {
     console.error("Rider profile PATCH error:", error)

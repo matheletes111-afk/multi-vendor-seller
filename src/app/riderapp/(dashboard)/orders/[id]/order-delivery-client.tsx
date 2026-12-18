@@ -151,6 +151,27 @@ export function RiderOrderDeliveryClient({ assignmentId }: { assignmentId: strin
   ) => {
     try {
       setActionLoading(true)
+      let currentCoords: { latitude: number; longitude: number } | null = null
+      if (typeof navigator !== "undefined" && navigator.geolocation) {
+        currentCoords = await new Promise((resolve) => {
+          const timer = setTimeout(() => resolve(null), 2000)
+          navigator.geolocation.getCurrentPosition(
+            (pos) => {
+              clearTimeout(timer)
+              resolve({
+                latitude: pos.coords.latitude,
+                longitude: pos.coords.longitude,
+              })
+            },
+            () => {
+              clearTimeout(timer)
+              resolve(null)
+            },
+            { enableHighAccuracy: true, timeout: 1800, maximumAge: 15000 }
+          )
+        })
+      }
+
       const res = await fetch(`/api/riderapp/orders/${assignmentId}/status`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -160,6 +181,7 @@ export function RiderOrderDeliveryClient({ assignmentId }: { assignmentId: strin
           proofImage: extraData?.proofImage ?? proofImageBase64,
           pickupPhotos: extraData?.pickupPhotos ?? (pickupPhotosBase64.length > 0 ? pickupPhotosBase64 : undefined),
           cancellationReason: extraData?.cancellationReason,
+          ...(currentCoords ? { latitude: currentCoords.latitude, longitude: currentCoords.longitude } : {}),
         }),
       })
 
@@ -541,16 +563,10 @@ export function RiderOrderDeliveryClient({ assignmentId }: { assignmentId: strin
         </div>
 
         <div className="pt-3 border-t border-border/80 space-y-2 text-xs font-bold">
-          <div className="flex items-center justify-between text-muted-foreground">
-            <span>Customer Order Total</span>
-            <span className="text-foreground">
-              {formatCurrency(Number(order?.totalAmount || 0))}
-            </span>
-          </div>
-          <div className="flex items-center justify-between p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300">
-            <span>Your Delivery Fee Earning</span>
-            <span className="text-base font-black text-emerald-600 dark:text-emerald-400">
-              {formatCurrency(Number((assignment as any).earningForThisDelivery || order?.items?.reduce((s: number, i: any) => s + (i.shippingAmount || 0), 0) || order?.shipping || 0))}
+          <div className="flex items-center justify-between p-3 rounded-2xl bg-muted/40 border border-border/70">
+            <span className="text-muted-foreground">Order Amount</span>
+            <span className="text-base font-black text-foreground">
+              {formatCurrency(Number(assignment?.packageAmount ?? order?.totalAmount ?? 0))}
             </span>
           </div>
         </div>

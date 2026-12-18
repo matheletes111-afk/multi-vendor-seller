@@ -62,6 +62,7 @@ interface RiderDeliveryStatsSectionProps {
   subtitle?: string
   showBreakdownTimeline?: boolean
   hideOrdersLinks?: boolean
+  hideAmounts?: boolean
   controlledPeriod?: string
   onPeriodSelected?: (selection: {
     period: string
@@ -91,6 +92,7 @@ export function RiderDeliveryStatsSection({
   subtitle = "Monitor completed deliveries and earnings across today, weekly, monthly, or any custom date range.",
   showBreakdownTimeline = true,
   hideOrdersLinks = false,
+  hideAmounts = false,
   controlledPeriod,
   onPeriodSelected,
 }: RiderDeliveryStatsSectionProps) {
@@ -210,7 +212,9 @@ export function RiderDeliveryStatsSection({
       title: "Weekly Deliveries",
       badgeText: "Last 7 Days",
       bucket: weekly,
-      subLine: `Mon–Today: ${thisWeek.deliveredCount} delivered (${formatCurrency(thisWeek.earnings)})`,
+      subLine: hideAmounts
+        ? `Mon–Today: ${thisWeek.deliveredCount} delivered`
+        : `Mon–Today: ${thisWeek.deliveredCount} delivered (${formatCurrency(thisWeek.earnings)})`,
       accent:
         "from-emerald-500/15 via-emerald-500/5 to-teal-500/10 border-emerald-500/25 text-emerald-600 dark:text-emerald-400",
       iconBg: "bg-emerald-500/20 text-emerald-600 dark:text-emerald-400",
@@ -222,7 +226,9 @@ export function RiderDeliveryStatsSection({
       title: "Monthly Deliveries",
       badgeText: "This Month",
       bucket: monthly,
-      subLine: `Last 30 days: ${last30Days.deliveredCount} delivered (${formatCurrency(last30Days.earnings)})`,
+      subLine: hideAmounts
+        ? `Last 30 days: ${last30Days.deliveredCount} delivered`
+        : `Last 30 days: ${last30Days.deliveredCount} delivered (${formatCurrency(last30Days.earnings)})`,
       accent:
         "from-violet-500/15 via-violet-500/5 to-purple-500/10 border-violet-500/25 text-violet-600 dark:text-violet-400",
       iconBg: "bg-violet-500/20 text-violet-600 dark:text-violet-400",
@@ -336,9 +342,11 @@ export function RiderDeliveryStatsSection({
                     {card.bucket.deliveredCount === 1 ? "delivery" : "deliveries"}
                   </span>
                 </div>
-                <span className="text-xs font-extrabold text-foreground tabular-nums">
-                  {formatCurrency(card.bucket.earnings || 0)}
-                </span>
+                {!hideAmounts && (
+                  <span className="text-xs font-extrabold text-foreground tabular-nums">
+                    {formatCurrency(card.bucket.earnings || 0)}
+                  </span>
+                )}
               </div>
 
               <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/50 text-[11px] text-muted-foreground">
@@ -448,10 +456,14 @@ export function RiderDeliveryStatsSection({
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 {selectedRange.deliveredCount} Delivered
               </span>
-              <span className="text-muted-foreground">·</span>
-              <span className="text-foreground font-bold">
-                {formatCurrency(selectedRange.earnings || 0)}
-              </span>
+              {!hideAmounts && (
+                <>
+                  <span className="text-muted-foreground">·</span>
+                  <span className="text-foreground font-bold">
+                    {formatCurrency(selectedRange.earnings || 0)}
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
@@ -489,9 +501,11 @@ export function RiderDeliveryStatsSection({
                       style={{ width: `${barPct}%` }}
                     />
                   </div>
-                  <div className="text-[10px] font-semibold text-muted-foreground tabular-nums truncate">
-                    {formatCurrency(day.earnings || 0)}
-                  </div>
+                  {!hideAmounts && (
+                    <div className="text-[10px] font-semibold text-muted-foreground tabular-nums truncate">
+                      {formatCurrency(day.earnings || 0)}
+                    </div>
+                  )}
                 </div>
               )
             })}
