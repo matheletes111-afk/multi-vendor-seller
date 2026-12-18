@@ -142,6 +142,9 @@ Important Behavioral Notes:
     settings; omit all payment keys from the request payload.
   - Approved riders can freely update their profile, phone, email, vehicle,
     KYC documents, and delivery zones without triggering any `403` payment lock.
+  - Partial updates (sending only `name`, `profileImage`, or `newPassword`)
+    safely preserve existing `vehicleType`/`vehicleTypes`, `vehicleNumber`,
+    `drivingLicenseNo`, `selectedZones`, and `selectedLocations` when omitted.
 
 Sample `PATCH /mobileapi/rider/profile` Request:
 {

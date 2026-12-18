@@ -49,10 +49,12 @@ Backend Changes:
       "longitude": -13.277840,
       "phone": "+23278999111"
     },
+    "packageAmount": 325.0,
     "earningForThisDelivery": 25.0,
     "deliveryFee": 25.0,
     "order": {
       "orderNumber": "meeem00000103",
+      "totalAmount": 325.0,
       "shippingLatitude": 8.463210,
       "shippingLongitude": -13.277840,
       "dropoffLatitude": 8.463210,
@@ -200,6 +202,11 @@ Summary of Mobile Changes:
 - Omit/hide Bank, Orange Money, AfriMoney, Wallet/Payout Request, and COD Cash
   Collected UI sections in the Rider App.
 - Show Total Trips and Trip Details (with `orderTotalAmount` per trip) on the
-  trips history screen (`GET /mobileapi/rider/revenue`).
+  trips history screen (`GET /mobileapi/rider/revenue`), and `packageAmount`
+  (fallback `order.totalAmount`) on orders list/detail screens
+  (`GET /mobileapi/rider/orders`, `GET /mobileapi/rider/orders/:id`).
+- Partial updates on `POST / PUT / PATCH /mobileapi/rider/settings` safely
+  preserve any omitted fields (`vehicleTypes`, `selectedZones`, etc.).
+- Push, Email, and SMS dispatch alerts no longer mention per-trip earnings.
 - Pass optional `latitude` / `longitude` when calling
   `POST /mobileapi/rider/orders/:id/status` for accurate pickup and delivery trip locations.
