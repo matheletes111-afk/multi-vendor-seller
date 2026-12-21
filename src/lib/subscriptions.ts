@@ -10,6 +10,14 @@ import {
 } from "@/lib/afrimoney"
 import { shouldRunAfriMoneyVerifyPollEnquiry } from "@/lib/afrimoney-reconcile"
 import {
+  ORANGEMONEY_WEBPAY_REUSE_WINDOW_MS,
+  buildOrangeMoneyOrderId,
+  buildOrangeMoneyUrls,
+  createOrangeMoneyWebPayment,
+  getOrangeMoneyConfig,
+  isOrangeWebPayTokenExpired,
+} from "@/lib/orangemoney"
+import {
   createFlotPaymentLink,
   verifyFlotPaymentAttempt,
   normalizeFlotPaymentType,
@@ -535,6 +543,10 @@ export interface ActivateOrQueuePurchaseInput {
   afriFtxnId?: string | null
   afriMsisdn?: string | null
   flotOrderId?: string | null
+  omOrderId?: string | null
+  omPayToken?: string | null
+  omTxnId?: string | null
+  omPaymentUrl?: string | null
   paidAt?: Date | null
   adminGrantedBy?: string | null
   note?: string | null
@@ -753,6 +765,10 @@ export async function promoteQueuedPackIfExists(sellerType: PlanType, sellerId: 
         afriFtxnId: queuedPurchase.afriFtxnId,
         afriMsisdn: queuedPurchase.afriMsisdn,
         flotOrderId: queuedPurchase.flotOrderId,
+        omOrderId: queuedPurchase.omOrderId,
+        omPayToken: queuedPurchase.omPayToken,
+        omTxnId: queuedPurchase.omTxnId,
+        omPaymentUrl: queuedPurchase.omPaymentUrl,
       },
       include: { plan: true },
     })
@@ -772,6 +788,10 @@ export async function promoteQueuedPackIfExists(sellerType: PlanType, sellerId: 
         afriFtxnId: queuedPurchase.afriFtxnId,
         afriMsisdn: queuedPurchase.afriMsisdn,
         flotOrderId: queuedPurchase.flotOrderId,
+        omOrderId: queuedPurchase.omOrderId,
+        omPayToken: queuedPurchase.omPayToken,
+        omTxnId: queuedPurchase.omTxnId,
+        omPaymentUrl: queuedPurchase.omPaymentUrl,
       },
       include: { plan: true },
     })
@@ -791,6 +811,10 @@ export async function promoteQueuedPackIfExists(sellerType: PlanType, sellerId: 
         afriFtxnId: queuedPurchase.afriFtxnId,
         afriMsisdn: queuedPurchase.afriMsisdn,
         flotOrderId: queuedPurchase.flotOrderId,
+        omOrderId: queuedPurchase.omOrderId,
+        omPayToken: queuedPurchase.omPayToken,
+        omTxnId: queuedPurchase.omTxnId,
+        omPaymentUrl: queuedPurchase.omPaymentUrl,
       },
       include: { plan: true },
     })
@@ -825,6 +849,10 @@ export async function activateOrQueuePurchase(input: ActivateOrQueuePurchaseInpu
     afriFtxnId = null,
     afriMsisdn = null,
     flotOrderId = null,
+    omOrderId = null,
+    omPayToken = null,
+    omTxnId = null,
+    omPaymentUrl = null,
     paidAt = new Date(),
     adminGrantedBy = null,
     note = null,
@@ -982,6 +1010,10 @@ export async function activateOrQueuePurchase(input: ActivateOrQueuePurchaseInpu
         afriFtxnId: afriFtxnId || existingPurchase.afriFtxnId,
         afriMsisdn: afriMsisdn || existingPurchase.afriMsisdn,
         flotOrderId: flotOrderId || existingPurchase.flotOrderId,
+        omOrderId: omOrderId || existingPurchase.omOrderId,
+        omPayToken: omPayToken || existingPurchase.omPayToken,
+        omTxnId: omTxnId || existingPurchase.omTxnId,
+        omPaymentUrl: omPaymentUrl || existingPurchase.omPaymentUrl,
         paidAt: paidAt || now,
         adminGrantedBy: adminGrantedBy || existingPurchase.adminGrantedBy,
         note: note || existingPurchase.note,
@@ -1011,6 +1043,10 @@ export async function activateOrQueuePurchase(input: ActivateOrQueuePurchaseInpu
         afriFtxnId,
         afriMsisdn,
         flotOrderId,
+        omOrderId,
+        omPayToken,
+        omTxnId,
+        omPaymentUrl,
         paidAt: paidAt || now,
         adminGrantedBy,
         note,
@@ -1088,6 +1124,10 @@ export async function activateOrQueuePurchase(input: ActivateOrQueuePurchaseInpu
           afriFtxnId,
           afriMsisdn,
           flotOrderId,
+          omOrderId,
+          omPayToken,
+          omTxnId,
+          omPaymentUrl,
         },
         update: {
           planId: plan.id,
@@ -1102,6 +1142,10 @@ export async function activateOrQueuePurchase(input: ActivateOrQueuePurchaseInpu
           afriFtxnId: afriFtxnId || undefined,
           afriMsisdn: afriMsisdn || undefined,
           flotOrderId: flotOrderId || undefined,
+          omOrderId: omOrderId || undefined,
+          omPayToken: omPayToken || undefined,
+          omTxnId: omTxnId || undefined,
+          omPaymentUrl: omPaymentUrl || undefined,
         },
       })
     } else if (sellerType === PlanType.HOTEL) {
@@ -1121,6 +1165,10 @@ export async function activateOrQueuePurchase(input: ActivateOrQueuePurchaseInpu
           afriFtxnId,
           afriMsisdn,
           flotOrderId,
+          omOrderId,
+          omPayToken,
+          omTxnId,
+          omPaymentUrl,
         },
         update: {
           planId: plan.id,
@@ -1135,6 +1183,10 @@ export async function activateOrQueuePurchase(input: ActivateOrQueuePurchaseInpu
           afriFtxnId: afriFtxnId || undefined,
           afriMsisdn: afriMsisdn || undefined,
           flotOrderId: flotOrderId || undefined,
+          omOrderId: omOrderId || undefined,
+          omPayToken: omPayToken || undefined,
+          omTxnId: omTxnId || undefined,
+          omPaymentUrl: omPaymentUrl || undefined,
         },
       })
     } else {
@@ -1154,6 +1206,10 @@ export async function activateOrQueuePurchase(input: ActivateOrQueuePurchaseInpu
           afriFtxnId,
           afriMsisdn,
           flotOrderId,
+          omOrderId,
+          omPayToken,
+          omTxnId,
+          omPaymentUrl,
         },
         update: {
           planId: plan.id,
@@ -1168,6 +1224,10 @@ export async function activateOrQueuePurchase(input: ActivateOrQueuePurchaseInpu
           afriFtxnId: afriFtxnId || undefined,
           afriMsisdn: afriMsisdn || undefined,
           flotOrderId: flotOrderId || undefined,
+          omOrderId: omOrderId || undefined,
+          omPayToken: omPayToken || undefined,
+          omTxnId: omTxnId || undefined,
+          omPaymentUrl: omPaymentUrl || undefined,
         },
       })
     }
@@ -1206,6 +1266,9 @@ export async function activateOrQueuePurchase(input: ActivateOrQueuePurchaseInpu
         gatewayTxnId: afriTxnId || null,
         gatewayFtxnId: afriFtxnId || null,
         flotOrderId: flotOrderId || null,
+        omOrderId: omOrderId || null,
+        omPayToken: omPayToken || null,
+        omTxnId: omTxnId || null,
         message: `Subscription ${purchase.id} (${plan.displayName || plan.name}) ${targetStatus === "QUEUED" ? "queued" : "activated"} via ${paymentMethod}`,
         responsePayload: {
           sellerType,
@@ -1764,6 +1827,330 @@ export async function initiateAfriMoneySubscriptionPayment(
   }
 }
 
+export interface InitiateOrangeMoneySubscriptionParams {
+  sellerType: PlanType
+  sellerId: string
+  planId: string
+  couponCode?: string | null
+  userId?: string
+  forceNewToken?: boolean
+}
+
+export interface InitiateOrangeMoneySubscriptionResult {
+  success: boolean
+  purchaseId?: string
+  status?: "ACTIVE" | "QUEUED"
+  omOrderId?: string
+  omPayToken?: string
+  omPaymentUrl?: string
+  currency?: string
+  reused?: boolean
+  payableAmount: number
+  planName?: string
+  message: string
+  error?: string
+}
+
+/**
+ * Initiate an Orange Money WebPay Subscription Payment (GENERAL bucket).
+ */
+export async function initiateOrangeMoneySubscriptionPayment(
+  params: InitiateOrangeMoneySubscriptionParams
+): Promise<InitiateOrangeMoneySubscriptionResult> {
+  const { sellerType, sellerId, planId, couponCode, userId, forceNewToken } = params
+
+  const plan = await prisma.plan.findUnique({ where: { id: planId } })
+  if (!plan) {
+    return { success: false, payableAmount: 0, message: "Plan not found", error: "Plan not found" }
+  }
+
+  if (plan.type !== sellerType && !(sellerType === PlanType.PRODUCT_SERVICE && plan.type === PlanType.PRODUCT_SERVICE)) {
+    return {
+      success: false,
+      payableAmount: 0,
+      message: `Plan type mismatch: expected ${sellerType}, got ${plan.type}`,
+      error: "Plan type mismatch",
+    }
+  }
+
+  if (plan.price <= 0) {
+    return {
+      success: false,
+      payableAmount: 0,
+      message: "The free introductory trial plan cannot be repurchased. Please select a paid package.",
+      error: "The free trial plan cannot be repurchased.",
+    }
+  }
+
+  let discountAmount = 0
+  const normalizedCoupon = couponCode?.trim() ? couponCode.trim().toUpperCase() : null
+  if (normalizedCoupon) {
+    const couponValidation = await validateSellerCoupon({
+      code: normalizedCoupon,
+      amount: plan.price,
+      userId: userId || sellerId,
+    })
+    if (!couponValidation.valid) {
+      return {
+        success: false,
+        payableAmount: plan.price,
+        message: couponValidation.error || "Invalid coupon code",
+        error: couponValidation.error || "Invalid coupon code",
+      }
+    }
+    discountAmount = couponValidation.discountAmount || 0
+  }
+
+  const payableAmount = Math.max(0, plan.price - discountAmount)
+  const durationDays = plan.duration || 30
+  const planSnapshot = createPlanSnapshot(plan)
+
+  if (payableAmount === 0) {
+    const activation = await activateOrQueuePurchase({
+      sellerType,
+      sellerId: sellerType === PlanType.PRODUCT_SERVICE ? sellerId : undefined,
+      hotelSellerId: sellerType === PlanType.HOTEL ? sellerId : undefined,
+      restaurantSellerId: sellerType === PlanType.RESTAURANT ? sellerId : undefined,
+      planId: plan.id,
+      durationDays,
+      paymentMethod: "COUPON_100_PERCENT",
+      price: plan.price,
+      paidPrice: 0,
+      discountAmount,
+      couponCode: normalizedCoupon,
+      paidAt: new Date(),
+    })
+
+    return {
+      success: true,
+      purchaseId: activation.purchase.id,
+      status: activation.status,
+      payableAmount: 0,
+      planName: plan.displayName || plan.name,
+      message:
+        activation.status === "QUEUED"
+          ? "100% coupon applied! Your pack has been queued successfully."
+          : "100% coupon applied! Your plan is activated successfully.",
+    }
+  }
+
+  const generalConfig = getOrangeMoneyConfig("GENERAL")
+  const fifteenMinutesAgo = new Date(Date.now() - 15 * 60 * 1000)
+  const existingPending = await prisma.subscriptionPurchase.findFirst({
+    where: {
+      sellerType,
+      sellerId: sellerType === PlanType.PRODUCT_SERVICE ? sellerId : null,
+      hotelSellerId: sellerType === PlanType.HOTEL ? sellerId : null,
+      restaurantSellerId: sellerType === PlanType.RESTAURANT ? sellerId : null,
+      status: SubscriptionLedgerStatus.PENDING_PAYMENT,
+      createdAt: { gte: fifteenMinutesAgo },
+    },
+    include: { plan: true },
+  })
+
+  if (
+    existingPending &&
+    !forceNewToken &&
+    existingPending.paymentMethod === "ORANGE_MONEY" &&
+    existingPending.planId === plan.id &&
+    Math.abs(Number(existingPending.paidPrice) - payableAmount) < 0.01 &&
+    (existingPending.couponCode || null) === normalizedCoupon &&
+    existingPending.omOrderId &&
+    existingPending.omPayToken &&
+    existingPending.omPaymentUrl &&
+    Date.now() - existingPending.updatedAt.getTime() < ORANGEMONEY_WEBPAY_REUSE_WINDOW_MS &&
+    !isOrangeWebPayTokenExpired(existingPending.updatedAt)
+  ) {
+    return {
+      success: true,
+      purchaseId: existingPending.id,
+      omOrderId: existingPending.omOrderId,
+      omPayToken: existingPending.omPayToken,
+      omPaymentUrl: existingPending.omPaymentUrl,
+      currency: generalConfig.currency,
+      reused: true,
+      payableAmount,
+      planName: plan.displayName || plan.name,
+      message: "Reusing your active Orange Money WebPay checkout link.",
+    }
+  }
+
+  let compactPrefix: "SUBP" | "SUBH" | "SUBR" = "SUBP"
+  if (sellerType === PlanType.HOTEL) compactPrefix = "SUBH"
+  if (sellerType === PlanType.RESTAURANT) compactPrefix = "SUBR"
+
+  let purchase: any
+  if (existingPending) {
+    purchase = await prisma.subscriptionPurchase.update({
+      where: { id: existingPending.id },
+      data: {
+        planId: plan.id,
+        planSnapshot: planSnapshot as any,
+        durationDays,
+        price: plan.price,
+        paidPrice: payableAmount,
+        discountAmount,
+        couponCode: normalizedCoupon,
+        paymentMethod: "ORANGE_MONEY",
+        omMerchantWallet: generalConfig.channelMsisdn || null,
+        accountBucket: "GENERAL",
+      },
+      include: { plan: true },
+    })
+  } else {
+    purchase = await prisma.subscriptionPurchase.create({
+      data: {
+        sellerType,
+        sellerId: sellerType === PlanType.PRODUCT_SERVICE ? sellerId : null,
+        hotelSellerId: sellerType === PlanType.HOTEL ? sellerId : null,
+        restaurantSellerId: sellerType === PlanType.RESTAURANT ? sellerId : null,
+        planId: plan.id,
+        planSnapshot: planSnapshot as any,
+        durationDays,
+        price: plan.price,
+        paidPrice: payableAmount,
+        discountAmount,
+        couponCode: normalizedCoupon,
+        status: SubscriptionLedgerStatus.PENDING_PAYMENT,
+        paymentMethod: "ORANGE_MONEY",
+        omMerchantWallet: generalConfig.channelMsisdn || null,
+        accountBucket: "GENERAL",
+      },
+      include: { plan: true },
+    })
+  }
+
+  const omOrderId = buildOrangeMoneyOrderId(compactPrefix, purchase.id)
+  const urls = buildOrangeMoneyUrls({ type: "sub", entityId: purchase.id })
+
+  await logPaymentEvent({
+    paymentSection: "SUBSCRIPTION",
+    entityId: purchase.id,
+    entityRef: plan.displayName || plan.name,
+    subscriptionPurchaseId: purchase.id,
+    userId: userId || null,
+    gateway: "ORANGE_MONEY",
+    subMethod: sellerType,
+    eventType: "INITIATED",
+    status: "INITIATED",
+    source: "Subscription Orange Money Initiation",
+    amount: payableAmount,
+    currency: generalConfig.currency,
+    omOrderId,
+    merchantWallet: generalConfig.channelMsisdn || null,
+    accountBucket: "GENERAL",
+    message: `Initiating Orange Money WebPay subscription purchase for ${plan.displayName || plan.name}`,
+    requestPayload: {
+      sellerType,
+      sellerId,
+      planId: plan.id,
+      amount: payableAmount,
+      order_id: omOrderId,
+      return_url: urls.returnUrl,
+      cancel_url: urls.cancelUrl,
+      notif_url: urls.notifUrl,
+    },
+  })
+
+  const webPayRes = await createOrangeMoneyWebPayment(
+    {
+      orderId: omOrderId,
+      amount: payableAmount,
+      returnUrl: urls.returnUrl,
+      cancelUrl: urls.cancelUrl,
+      notifUrl: urls.notifUrl,
+      reference: `MEEEM Sub ${plan.displayName || plan.name}`,
+      lang: "en",
+    },
+    generalConfig
+  )
+
+  if (!webPayRes.success || !webPayRes.payToken || !webPayRes.paymentUrl) {
+    await logPaymentEvent({
+      paymentSection: "SUBSCRIPTION",
+      entityId: purchase.id,
+      entityRef: plan.displayName || plan.name,
+      subscriptionPurchaseId: purchase.id,
+      userId: userId || null,
+      gateway: "ORANGE_MONEY",
+      subMethod: sellerType,
+      eventType: "GATEWAY_REJECTED",
+      status: "FAILED",
+      previousStatus: "INITIATED",
+      source: "Subscription Orange Money Initiation",
+      amount: payableAmount,
+      currency: generalConfig.currency,
+      omOrderId,
+      httpStatus: webPayRes.httpStatus,
+      gatewayStatusCode: webPayRes.errorCode || String(webPayRes.httpStatus),
+      durationMs: webPayRes.durationMs,
+      errorReason: webPayRes.errorMessage || "Failed to initialize Orange Money WebPay session",
+      responsePayload: webPayRes.raw,
+    })
+    return {
+      success: false,
+      purchaseId: purchase.id,
+      omOrderId,
+      payableAmount,
+      planName: plan.displayName || plan.name,
+      message: webPayRes.errorMessage || "Failed to initialize Orange Money WebPay session",
+      error: webPayRes.errorMessage || "Failed to initialize Orange Money WebPay session",
+    }
+  }
+
+  await prisma.subscriptionPurchase.update({
+    where: { id: purchase.id },
+    data: {
+      paymentMethod: "ORANGE_MONEY",
+      omOrderId: webPayRes.orderId,
+      omPayToken: webPayRes.payToken,
+      omNotifToken: webPayRes.notifToken,
+      omPaymentUrl: webPayRes.paymentUrl,
+      omMerchantWallet: generalConfig.channelMsisdn || null,
+      omAmountSent: webPayRes.amountSent,
+      accountBucket: "GENERAL",
+    },
+  })
+
+  await logPaymentEvent({
+    paymentSection: "SUBSCRIPTION",
+    entityId: purchase.id,
+    entityRef: plan.displayName || plan.name,
+    subscriptionPurchaseId: purchase.id,
+    userId: userId || null,
+    gateway: "ORANGE_MONEY",
+    subMethod: sellerType,
+    eventType: "HOLD_PENDING",
+    status: "PENDING",
+    previousStatus: "INITIATED",
+    source: "Subscription Orange Money Initiation",
+    amount: payableAmount,
+    currency: generalConfig.currency,
+    omOrderId: webPayRes.orderId,
+    omPayToken: webPayRes.payToken,
+    merchantWallet: generalConfig.channelMsisdn || null,
+    accountBucket: "GENERAL",
+    httpStatus: webPayRes.httpStatus,
+    gatewayStatusCode: String(webPayRes.httpStatus),
+    durationMs: webPayRes.durationMs,
+    message: "Orange Money WebPay subscription checkout session created",
+    responsePayload: { ...webPayRes.raw, notif_token: undefined },
+  })
+
+  return {
+    success: true,
+    purchaseId: purchase.id,
+    omOrderId: webPayRes.orderId,
+    omPayToken: webPayRes.payToken,
+    omPaymentUrl: webPayRes.paymentUrl,
+    currency: webPayRes.currency,
+    reused: false,
+    payableAmount,
+    planName: plan.displayName || plan.name,
+    message: "Orange Money WebPay link ready. Redirecting to complete payment.",
+  }
+}
+
 /**
  * 3-second polling / verification endpoint helper.
  * Returns live status of a SubscriptionPurchase (PENDING_PAYMENT, ACTIVE, QUEUED, FAILED).
@@ -1787,6 +2174,50 @@ export async function verifySubscriptionPaymentStatus(
     (purchase.status === SubscriptionLedgerStatus.FAILED && Boolean(options.allowRecheckFailed))
 
   if (canQueryGateway) {
+    if (purchase.paymentMethod === "ORANGE_MONEY" && purchase.omOrderId && purchase.omPayToken) {
+      const { reconcileOrangeMoneySubscriptionPurchase } = await import("@/lib/orangemoney-reconcile")
+      await reconcileOrangeMoneySubscriptionPurchase(purchase.id, {
+        allowRecheckFailed: options.allowRecheckFailed,
+      }).catch(() => null)
+      const reloaded = await prisma.subscriptionPurchase.findUnique({
+        where: { id: purchase.id },
+        include: { plan: true },
+      })
+      if (reloaded) {
+        return {
+          success: true,
+          purchaseId: reloaded.id,
+          status: reloaded.status,
+          isReady:
+            reloaded.status === SubscriptionLedgerStatus.ACTIVE ||
+            reloaded.status === SubscriptionLedgerStatus.QUEUED,
+          isFailed:
+            reloaded.status === SubscriptionLedgerStatus.FAILED ||
+            reloaded.status === SubscriptionLedgerStatus.CANCELLED,
+          planName: reloaded.plan?.displayName || reloaded.plan?.name,
+          periodStart: reloaded.periodStart,
+          periodEnd: reloaded.periodEnd,
+          durationDays: reloaded.durationDays,
+          paidPrice: reloaded.paidPrice,
+          paymentMethod: reloaded.paymentMethod,
+          flotOrderId: reloaded.flotOrderId,
+          afriTxnId: reloaded.afriTxnId,
+          omOrderId: reloaded.omOrderId,
+          omPayToken: reloaded.omPayToken,
+          omTxnId: reloaded.omTxnId,
+          omPaymentUrl: reloaded.omPaymentUrl,
+          message:
+            reloaded.status === SubscriptionLedgerStatus.ACTIVE
+              ? "Subscription pack activated successfully!"
+              : reloaded.status === SubscriptionLedgerStatus.QUEUED
+              ? "Subscription pack queued successfully! It will start automatically when your current pack ends."
+              : reloaded.status === SubscriptionLedgerStatus.PENDING_PAYMENT
+              ? "Payment is still processing on Orange Money WebPay. Please finish checkout or click Re-check Status."
+              : "Payment was not completed.",
+        }
+      }
+    }
+
     if (purchase.paymentMethod === "FLOAT" && purchase.flotOrderId) {
       await reconcileFloatSubscriptionPurchase(purchase.id).catch(() => null)
       const reloaded = await prisma.subscriptionPurchase.findUnique({
@@ -2034,13 +2465,17 @@ export async function verifySubscriptionPaymentStatus(
     paymentMethod: purchase.paymentMethod,
     flotOrderId: purchase.flotOrderId,
     afriTxnId: purchase.afriTxnId,
+    omOrderId: purchase.omOrderId,
+    omPayToken: purchase.omPayToken,
+    omTxnId: purchase.omTxnId,
+    omPaymentUrl: purchase.omPaymentUrl,
     message:
       purchase.status === SubscriptionLedgerStatus.ACTIVE
         ? "Subscription pack activated successfully!"
         : purchase.status === SubscriptionLedgerStatus.QUEUED
         ? "Subscription pack queued successfully! It will start automatically when your current pack ends."
         : purchase.status === SubscriptionLedgerStatus.PENDING_PAYMENT
-        ? "Payment is still processing. Please enter your AfriMoney PIN on your phone or complete card payment."
+        ? "Payment is still processing. Please complete your mobile money or card payment."
         : "Payment was not completed.",
   }
 }

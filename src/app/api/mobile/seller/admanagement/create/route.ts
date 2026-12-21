@@ -98,7 +98,14 @@ export async function POST(request: NextRequest) {
         totalBudget: numBudget,
         payableAmount: Math.max(0, numBudget - discountAmount),
         paymentStatus: Math.max(0, numBudget - discountAmount) <= 0 ? "COMPLETED" : "PENDING",
-        paymentMethod: Math.max(0, numBudget - discountAmount) <= 0 ? "COUPON_100_PERCENT" : (body.paymentMethod?.toUpperCase() === "FLOAT" ? "FLOAT" : "AFRIMONEY"),
+        paymentMethod:
+          Math.max(0, numBudget - discountAmount) <= 0
+            ? "COUPON_100_PERCENT"
+            : body.paymentMethod?.toUpperCase() === "FLOAT"
+            ? "FLOAT"
+            : body.paymentMethod?.toUpperCase() === "ORANGE_MONEY"
+            ? "ORANGE_MONEY"
+            : "AFRIMONEY",
         paidAt: Math.max(0, numBudget - discountAmount) <= 0 ? new Date() : null,
         spentAmount: 0,
         maxCpc: numMaxCpc,
@@ -116,9 +123,29 @@ export async function POST(request: NextRequest) {
       })
     }
 
+    let paymentUrl: string | null = null
+    let omPaymentUrl: string | null = null
+    let omOrderId: string | null = null
+    let omPayToken: string | null = null
+    if (createdAd.paymentMethod === "ORANGE_MONEY" && createdAd.payableAmount && Number(createdAd.payableAmount) > 0) {
+      const { initiateOrangeMoneyAdPayment } = await import("@/lib/ad-payment")
+      const omRes = await initiateOrangeMoneyAdPayment({ adId: createdAd.id, userId }).catch(() => null)
+      if (omRes?.success && omRes.omPaymentUrl) {
+        omPaymentUrl = omRes.omPaymentUrl
+        omOrderId = omRes.omOrderId || null
+        omPayToken = omRes.omPayToken || null
+        paymentUrl = omRes.omPaymentUrl
+      }
+    }
+
     return NextResponse.json({
       success: true,
       adId: createdAd.id,
+      paymentMethod: createdAd.paymentMethod,
+      paymentUrl,
+      omPaymentUrl,
+      omOrderId,
+      omPayToken,
       totalBudget: numBudget,
       discountAmount,
       finalPaidBudget: Math.max(0, numBudget - discountAmount),

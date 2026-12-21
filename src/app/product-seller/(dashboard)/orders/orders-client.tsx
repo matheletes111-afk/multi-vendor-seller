@@ -46,6 +46,8 @@ type Order = {
   paymentStatus?: string | null
   afriTxnId?: string | null
   flotOrderId?: string | null
+  omOrderId?: string | null
+  omTxnId?: string | null
   createdAt: string
   customer: { name: string | null; email: string | null }
   items: Array<{
@@ -332,6 +334,10 @@ export function OrdersClient() {
                           {order.paymentMethod === "FLOAT" || order.flotOrderId ? (
                             <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200">
                               💳 Float
+                            </span>
+                          ) : order.paymentMethod === "ORANGE_MONEY" || order.omTxnId || order.omOrderId ? (
+                            <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-800 border border-orange-200">
+                              🟠 Orange Money
                             </span>
                           ) : order.paymentMethod === "AFRIMONEY" || order.afriTxnId ? (
                             <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">

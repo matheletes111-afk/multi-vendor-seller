@@ -7,6 +7,7 @@ import {
 } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
 import { getAfriMoneyBucketMsisdn } from "@/lib/afrimoney"
+import { getOrangeMoneyBucketMsisdn } from "@/lib/orangemoney"
 
 export type SplitDbClient = Prisma.TransactionClient | typeof prisma
 
@@ -17,9 +18,26 @@ export function roundMoney2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100
 }
 
+export function isPrepaidGatewayMethod(rawMethod?: string | null): boolean {
+  const upper = (rawMethod || "").trim().toUpperCase()
+  return (
+    upper === "AFRIMONEY" ||
+    upper === "AFRI_MONEY" ||
+    upper === "FLOAT" ||
+    upper === "FLOT" ||
+    upper === "ORANGE_MONEY" ||
+    upper === "ORANGEMONEY" ||
+    upper === "OM" ||
+    upper === "STRIPE"
+  )
+}
+
 export function normalizeSplitGateway(rawMethod?: string | null): PaymentGateway {
   const upper = (rawMethod || "").trim().toUpperCase()
-  if (upper === "AFRIMONEY") return PaymentGateway.AFRIMONEY
+  if (upper === "AFRIMONEY" || upper === "AFRI_MONEY") return PaymentGateway.AFRIMONEY
+  if (upper === "ORANGE_MONEY" || upper === "ORANGEMONEY" || upper === "OM") {
+    return PaymentGateway.ORANGE_MONEY
+  }
   if (upper === "FLOAT" || upper === "FLOT") return PaymentGateway.FLOAT
   if (upper === "COD" || upper === "PAY_ON_ARRIVAL" || upper === "CASH") return PaymentGateway.COD
   if (upper === "APPLE_IAP" || upper === "APPLE") return PaymentGateway.APPLE_IAP
@@ -37,6 +55,9 @@ export function resolveWalletAccountNumberForSplit(
 ): string {
   if (gateway === PaymentGateway.AFRIMONEY) {
     return getAfriMoneyBucketMsisdn(bucket)
+  }
+  if (gateway === PaymentGateway.ORANGE_MONEY) {
+    return getOrangeMoneyBucketMsisdn(bucket)
   }
   if (gateway === PaymentGateway.FLOAT) {
     return process.env.FLOT_MERCHANT_ID?.trim() || "FLOAT_SINGLE"
@@ -61,7 +82,8 @@ export function resolveDefaultSettlementState(params: {
     return PlatformSplitSettlementState.DIRECT_REVENUE
   }
   if (
-    params.gateway === PaymentGateway.AFRIMONEY &&
+    (params.gateway === PaymentGateway.AFRIMONEY ||
+      params.gateway === PaymentGateway.ORANGE_MONEY) &&
     (params.bucket === PlatformAccountBucket.PRIVATE ||
       params.bucket === PlatformAccountBucket.DELIVERY)
   ) {
@@ -543,7 +565,8 @@ export async function recordHotelBookingConfirmedSplitTx(
   // pre-stay cancellations don't reverse already-swept commission batches.
   const isFutureStay = Boolean(params.checkInDate && params.checkInDate.getTime() > Date.now())
   const hotelPrivateState =
-    gateway === PaymentGateway.AFRIMONEY && isFutureStay
+    (gateway === PaymentGateway.AFRIMONEY || gateway === PaymentGateway.ORANGE_MONEY) &&
+    isFutureStay
       ? PlatformSplitSettlementState.ALLOCATED
       : undefined
 
@@ -871,16 +894,77 @@ export async function recordReturnOrExchangeSplitAdjustmentTx(
 export function resolveAllowedGatewaysForPayoutChannel(
   payoutChannel?: string | null
 ): PaymentGateway[] | undefined {
-  if (payoutChannel === "AFRIMONEY_CASHIN") {
+  if (payoutChannel === "AFRIMONEY_CASHIN" || payoutChannel === "AFRIMONEY_MANUAL") {
     return [PaymentGateway.AFRIMONEY]
   }
   if (payoutChannel === "FLOAT_MANUAL") {
     return [PaymentGateway.FLOAT]
   }
+  if (
+    payoutChannel === "ORANGE_MONEY" ||
+    payoutChannel === "ORANGE_MONEY_P2P" ||
+    payoutChannel === "ORANGE_MONEY_MANUAL"
+  ) {
+    return [PaymentGateway.ORANGE_MONEY]
+  }
   if (payoutChannel) {
-    return [PaymentGateway.AFRIMONEY, PaymentGateway.FLOAT]
+    return [PaymentGateway.ORANGE_MONEY, PaymentGateway.AFRIMONEY, PaymentGateway.FLOAT]
   }
   return undefined
+}
+
+export async function computeUnsettledNonAfriSplitLiabilityTx(
+  db: SplitDbClient,
+  params: {
+    sellerSector: "PRODUCT" | "SERVICE" | "HOTEL" | "RESTAURANT" | "RIDER"
+    sellerId: string
+  }
+): Promise<{ total: number; floatAmount: number; orangeMoneyAmount: number }> {
+  const bucket =
+    params.sellerSector === "RIDER" ? PlatformAccountBucket.DELIVERY : PlatformAccountBucket.MAIN
+  const ownerWhere: Prisma.PlatformSplitLedgerWhereInput =
+    params.sellerSector === "HOTEL"
+      ? { hotelSellerId: params.sellerId }
+      : params.sellerSector === "RESTAURANT"
+      ? { restaurantSellerId: params.sellerId }
+      : params.sellerSector === "RIDER"
+      ? { riderId: params.sellerId }
+      : { sellerId: params.sellerId }
+
+  const rows = await db.platformSplitLedger.findMany({
+    where: {
+      ...ownerWhere,
+      bucket,
+      gateway: { in: [PaymentGateway.FLOAT, PaymentGateway.ORANGE_MONEY] },
+      payoutRequestId: null,
+      settlementState: {
+        in:
+          bucket === PlatformAccountBucket.DELIVERY
+            ? [
+                PlatformSplitSettlementState.ALLOCATED,
+                PlatformSplitSettlementState.SWEPT,
+                PlatformSplitSettlementState.READY_FOR_SWEEP,
+              ]
+            : [PlatformSplitSettlementState.ALLOCATED],
+      },
+    },
+    select: { gateway: true, splitAmount: true },
+  })
+
+  let floatRaw = 0
+  let orangeRaw = 0
+  for (const r of rows) {
+    const amt = Number(r.splitAmount)
+    if (r.gateway === PaymentGateway.ORANGE_MONEY) orangeRaw += amt
+    else floatRaw += amt
+  }
+  const floatAmount = Math.max(0, roundMoney2(floatRaw))
+  const orangeMoneyAmount = Math.max(0, roundMoney2(orangeRaw))
+  return {
+    total: roundMoney2(floatAmount + orangeMoneyAmount),
+    floatAmount,
+    orangeMoneyAmount,
+  }
 }
 
 export async function computeUnsettledFloatSplitLiabilityTx(
@@ -1163,6 +1247,8 @@ export function resolvePayoutChannelAndSource(
   const sourceWallet =
     payoutChannel === "AFRIMONEY_MANUAL"
       ? getAfriMoneyBucketMsisdn(sourceBucket)
+      : payoutChannel === "ORANGE_MONEY"
+      ? getOrangeMoneyBucketMsisdn(sourceBucket)
       : payoutChannel === "FLOAT_MANUAL"
       ? process.env.FLOT_MERCHANT_ID?.trim() || "FLOAT_SINGLE"
       : payoutChannel

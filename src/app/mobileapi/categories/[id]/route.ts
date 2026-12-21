@@ -2,6 +2,8 @@ import { NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { activeProductSellerWhere } from "@/lib/subscriptions"
 import { getRequestPublicOrigin, toFirstPublicMediaUrl, toPublicMediaUrl, toPublicMediaUrlList } from "@/lib/media-url"
+import { estimateMobileShippingCharge, loadMobileShippingConfig } from "@/lib/mobile-shipping-estimate"
+import { pickRepresentativeBrowseVariant } from "@/lib/browse-variant"
 
 export const dynamic = "force-dynamic"
 
@@ -214,8 +216,15 @@ export async function GET(request: Request): Promise<NextResponse<SuccessRespons
         variants: {
           orderBy: { price: "asc" },
           select: {
+            id: true,
             price: true,
             discount: true,
+            stock: true,
+            deliveryDays: true,
+            weight: true,
+            height: true,
+            width: true,
+            depth: true,
           }
         },
       },
@@ -235,39 +244,41 @@ export async function GET(request: Request): Promise<NextResponse<SuccessRespons
       ratingAggs.map((r) => [r.productId, parseFloat(Number(r._avg.rating ?? 0).toFixed(1))])
     ) as Record<string, number>
 
-    // Get total products count
-    const productsCount = await prisma.product.count({
-      where: { 
-        categoryId: id,
-        isActive: true,
-        isDeleted: false,
-        seller: {
-          isApproved: true,
-          isSuspended: false,
+    // Get total products count & global shipping brackets
+    const [productsCount, shippingConfig] = await Promise.all([
+      prisma.product.count({
+        where: { 
+          categoryId: id,
+          isActive: true,
+          isDeleted: false,
+          seller: {
+            isApproved: true,
+            isSuspended: false,
+          }
         }
-      }
-    })
+      }),
+      loadMobileShippingConfig(),
+    ])
 
-    // Transform products to include min/max price
+    // Transform products consistently using the representative variant
     const transformedProducts = products.map(product => {
       const prices = product.variants.map(v => v.price)
       const minPrice = prices.length > 0 ? Math.min(...prices) : 0
       const maxPrice = prices.length > 0 ? Math.max(...prices) : 0
-      
-      const discounts = product.variants
-        .filter(v => v.discount)
-        .map(v => v.discount)
-      const bestDiscount = discounts.length > 0 ? Math.max(...discounts as number[]) : null
 
-      const firstVariant = product.variants[0]
-      const basePrice = firstVariant?.price ?? 0
-      const disc = firstVariant?.discount ?? 0
+      const { variant: repVariant, totalStock, discountPercent } = pickRepresentativeBrowseVariant(product.variants)
+      const basePrice = repVariant?.price ?? 0
+      const disc = repVariant?.discount ?? 0
       const finalPrice = Math.max(0, basePrice - disc)
+      const deliveryDays = repVariant?.deliveryDays ?? 7
+      const estimatedDeliveryCharge = estimateMobileShippingCharge(repVariant, shippingConfig)
       const reviewsCount = product._count?.reviews ?? 0
       const averageRating = ratingMap[product.id] ?? 0.0
 
       return {
         id: product.id,
+        defaultVariantId: repVariant?.id ?? null,
+        variantId: repVariant?.id ?? null,
         name: product.name,
         slug: product.slug,
         images: toPublicMediaUrlList(product.images, origin),
@@ -275,11 +286,20 @@ export async function GET(request: Request): Promise<NextResponse<SuccessRespons
         createdAt: product.createdAt,
         category: product.category,
         seller: product.seller,
-        variants: product.variants.slice(0, 1),
+        variants: repVariant ? [{ price: repVariant.price, discount: repVariant.discount }] : product.variants.slice(0, 1),
         price: finalPrice,
+        originalPrice: disc > 0 ? basePrice : null,
         minPrice,
         maxPrice,
-        discount: bestDiscount,
+        discount: disc > 0 ? disc : null,
+        discountPercent,
+        discountPercentage: discountPercent,
+        deliveryDays,
+        delivery_days: deliveryDays,
+        estimatedDeliveryDays: deliveryDays,
+        estimatedDeliveryCharge,
+        estimated_delivery_charge: estimatedDeliveryCharge,
+        inStock: product.variants.length > 0 ? totalStock > 0 : true,
         averageRating,
         reviewsCount,
         totalReviews: reviewsCount,

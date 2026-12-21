@@ -30,7 +30,7 @@ function toSafeString(val: any): string {
   return String(val)
 }
 
-function formatCurrency(val: any, currency = "$"): string {
+function formatCurrency(val: any, currency = "NLe "): string {
   if (val === null || val === undefined || val === "") return `${currency}0.00`
   const num = typeof val === "number" ? val : parseFloat(String(val))
   if (isNaN(num)) return `${currency}0.00`
@@ -183,9 +183,9 @@ export async function exportSubscriptionsToExcel(subs: any[], customFilename?: s
       "Auto Renew": s.autoRenew ? "Yes" : "No",
       "Start Date": formatDate(s.startDate || s.createdAt),
       "End Date": formatDate(s.endDate || s.expiresAt),
-      "Payment Method": toSafeString(s.paymentMethod || (s.flotOrderId ? "FLOAT" : s.afriTxnId ? "AFRIMONEY" : "Direct Payment")),
+      "Payment Method": toSafeString(s.paymentMethod || (s.flotOrderId ? "FLOAT" : s.omOrderId ? "ORANGE_MONEY" : s.afriTxnId ? "AFRIMONEY" : "Direct Payment")),
       "Payment Status": toSafeString(s.paymentStatus || (s.status === "ACTIVE" ? "PAID" : "PENDING")),
-      "Transaction / Order ID": toSafeString(s.flotOrderId || s.afriTxnId || s.afriFtxnId || s.latestTransactionId),
+      "Transaction / Order ID": toSafeString(s.flotOrderId || s.omTxnId || s.omOrderId || s.afriTxnId || s.afriFtxnId || s.latestTransactionId),
       "Created Date": formatDate(s.createdAt),
     }
   })
@@ -217,8 +217,8 @@ export async function exportAdsToExcel(ads: any[], customFilename?: string) {
       "Status": toSafeString(ad.status),
       "Target Item / Link": toSafeString(targetEntity),
       "Payment Status": toSafeString(ad.paymentStatus || "PENDING"),
-      "Payment Method": toSafeString(ad.paymentMethod || (ad.flotOrderId ? "FLOAT" : "AFRIMONEY")),
-      "Transaction / Order ID": toSafeString(ad.flotOrderId || ad.afriTxnId || ad.afriFtxnId),
+      "Payment Method": toSafeString(ad.paymentMethod || (ad.flotOrderId ? "FLOAT" : ad.omOrderId ? "ORANGE_MONEY" : "AFRIMONEY")),
+      "Transaction / Order ID": toSafeString(ad.flotOrderId || ad.omTxnId || ad.omOrderId || ad.afriTxnId || ad.afriFtxnId),
       "Budget / Spent Amount": formatCurrency(ad.spentAmount ?? ad.budget ?? 0),
       "Total Budget": formatCurrency(ad.totalBudget ?? ad.budget ?? 0),
       "Impressions": toSafeString(ad.impressions ?? 0),
@@ -305,9 +305,18 @@ export async function exportProductsToExcel(products: any[], customFilename?: st
 
   const rows: Record<string, string>[] = products.map((p, idx) => {
     const variants = Array.isArray(p.variants) ? p.variants : []
-    const basePrice = variants.length > 0 ? variants[0].price : (p.price ?? 0)
-    const totalStock = variants.reduce((sum: number, v: any) => sum + (v.stockQuantity ?? 0), 0)
+    const repVar = variants.length > 0 ? variants[0] : null
+    const basePrice = repVar ? (repVar.price ?? 0) : (p.price ?? 0)
+    const discountAmt = repVar ? (repVar.discount ?? 0) : 0
+    const finalPrice = Math.max(0, basePrice - discountAmt)
+    const totalStock = variants.reduce((sum: number, v: any) => sum + (v.stock ?? v.stockQuantity ?? 0), 0)
     const skus = variants.map((v: any) => v.sku).filter(Boolean).join(", ")
+    const deliveryDaysValues = variants.map((v: any) => v.deliveryDays ?? 7)
+    const deliveryDaysText = deliveryDaysValues.length > 0
+      ? Math.min(...deliveryDaysValues) === Math.max(...deliveryDaysValues)
+        ? `${Math.min(...deliveryDaysValues)} day(s)`
+        : `${Math.min(...deliveryDaysValues)}-${Math.max(...deliveryDaysValues)} days`
+      : "7 days"
 
     return {
       "SL No": String(idx + 1),
@@ -321,6 +330,9 @@ export async function exportProductsToExcel(products: any[], customFilename?: st
       "Status": p.isActive ? "Active" : "Inactive",
       "Condition": toSafeString(p.condition || "NEW"),
       "Base Price": formatCurrency(basePrice),
+      "Discount": formatCurrency(discountAmt),
+      "Selling Price": formatCurrency(finalPrice),
+      "Expected Delivery": deliveryDaysText,
       "Variants Count": String(variants.length),
       "Total Stock Quantity": String(totalStock),
       "Total Orders / Sold": toSafeString(p._count?.orderItems ?? 0),
@@ -367,6 +379,9 @@ export async function exportServicesToExcel(services: any[], customFilename?: st
   const filename = customFilename || `services_export_${timestamp}.xlsx`
 
   const rows: Record<string, string>[] = services.map((s, idx) => {
+    const base = s.basePrice ?? s.price ?? 0
+    const disc = s.discount ?? 0
+    const netPrice = s.basePrice != null ? Math.max(0, base - disc) : (s.price ?? 0)
     return {
       "SL No": String(idx + 1),
       "Service ID": toSafeString(s.id),
@@ -376,8 +391,10 @@ export async function exportServicesToExcel(services: any[], customFilename?: st
       "Provider Email": toSafeString(s.seller?.user?.email),
       "Provider Phone": toSafeString(s.seller?.user?.phone || s.seller?.store?.phone),
       "Status": s.isActive ? "Active" : "Inactive",
-      "Pricing Model": toSafeString(s.pricingModel || s.priceType || "Fixed"),
-      "Price": formatCurrency(s.price),
+      "Pricing Model": toSafeString(s.serviceType || s.pricingModel || s.priceType || "Fixed"),
+      "Base Price": formatCurrency(base),
+      "Discount": formatCurrency(disc),
+      "Final Price": formatCurrency(netPrice),
       "Duration": toSafeString(s.duration ? `${s.duration} mins` : "Flexible"),
       "City / Area": toSafeString(s.city || s.seller?.store?.city),
       "Total Orders / Bookings": toSafeString(s._count?.orderItems ?? 0),
@@ -417,13 +434,13 @@ export async function exportOrdersToExcel(orders: any[], customFilename?: string
       "Tax (GST)": formatCurrency(o.tax ?? 0),
       "Shipping Fee": formatCurrency(o.shipping ?? 0),
       "Coupon Code": toSafeString(o.couponCode || "None"),
-      "Coupon Discount": o.couponDiscount ? formatCurrency(o.couponDiscount) : "$0.00",
+      "Coupon Discount": o.couponDiscount ? formatCurrency(o.couponDiscount) : "NLe 0.00",
       "Total Amount": formatCurrency(o.totalAmount),
       "Commission Amount": formatCurrency(o.commission ?? 0),
       "Commission Rate (%)": `${toSafeString(o.commissionRate ?? 10)}%`,
       "Payment Method": toSafeString(o.paymentMethod || "COD"),
       "Payment Status": toSafeString(o.paymentStatus || "PENDING"),
-      "Transaction / Gateway Ref": toSafeString(o.flotOrderId || o.afriTxnId || "N/A"),
+      "Transaction / Gateway Ref": toSafeString(o.flotOrderId || o.omTxnId || o.omOrderId || o.afriTxnId || "N/A"),
       "Order Date": formatDate(o.createdAt),
     }
   })
@@ -490,13 +507,13 @@ export async function exportBookingsToExcel(bookings: any[], customFilename?: st
       "Booking Status": toSafeString(b.status),
       "Subtotal": formatCurrency(b.subtotal ?? b.totalPrice ?? 0),
       "Coupon Code": toSafeString(b.couponCode || "None"),
-      "Coupon Discount": b.couponDiscount ? formatCurrency(b.couponDiscount) : "$0.00",
+      "Coupon Discount": b.couponDiscount ? formatCurrency(b.couponDiscount) : "NLe 0.00",
       "Total Price": formatCurrency(b.totalPrice ?? b.totalAmount ?? 0),
       "Commission Amount": formatCurrency(b.commissionAmount ?? 0),
       "Seller Net Payout": formatCurrency(b.sellerNetPayout ?? b.sellerNet ?? 0),
       "Payment Method": toSafeString(b.paymentMethod || "COD"),
       "Payment Status": toSafeString(b.paymentStatus || "PENDING"),
-      "Transaction / Gateway Ref": toSafeString(b.flotOrderId || b.afriTxnId || "N/A"),
+      "Transaction / Gateway Ref": toSafeString(b.flotOrderId || b.omTxnId || b.omOrderId || b.afriTxnId || "N/A"),
       "Special Requests": toSafeString(b.specialRequests || "None"),
       "Booked At": formatDate(b.createdAt),
     }
@@ -567,13 +584,13 @@ export async function exportRestaurantOrdersToExcel(orders: any[], customFilenam
       "Subtotal": formatCurrency(o.subtotal ?? 0),
       "Delivery Fee": formatCurrency(o.deliveryFee ?? 0),
       "Coupon Code": toSafeString(o.couponCode || "None"),
-      "Coupon Discount": o.couponDiscount ? formatCurrency(o.couponDiscount) : "$0.00",
+      "Coupon Discount": o.couponDiscount ? formatCurrency(o.couponDiscount) : "NLe 0.00",
       "Total Amount": formatCurrency(o.totalAmount ?? 0),
       "Commission Amount": formatCurrency(o.commissionAmount ?? 0),
       "Seller Net Payout": formatCurrency(o.sellerNetPayout ?? o.sellerNet ?? 0),
       "Payment Method": toSafeString(o.paymentMethod || "COD"),
       "Payment Status": toSafeString(o.paymentStatus || "PENDING"),
-      "Transaction / Gateway Ref": toSafeString(o.flotOrderId || o.afriTxnId || "N/A"),
+      "Transaction / Gateway Ref": toSafeString(o.flotOrderId || o.omTxnId || o.omOrderId || o.afriTxnId || "N/A"),
       "Special Instructions": toSafeString(o.specialInstructions || "None"),
       "Order Placed At": formatDate(o.createdAt),
     }

@@ -46,14 +46,16 @@ export function NewAdForm({
   const searchParams = useSearchParams()
 
   // Payment Modal state after ad creation
-  const [chosenPaymentMethod, setChosenPaymentMethod] = useState<"AFRIMONEY" | "FLOAT">("AFRIMONEY")
+  const [chosenPaymentMethod, setChosenPaymentMethod] = useState<"AFRIMONEY" | "ORANGE_MONEY" | "FLOAT">("AFRIMONEY")
   const [showPaymentModal, setShowPaymentModal] = useState(false)
   const [paymentModalData, setPaymentModalData] = useState<{
     adId: string
     title: string
     amount: number | null
     flotPaymentLink?: string | null
-    initialTab?: "afrimoney" | "flot"
+    omPaymentUrl?: string | null
+    omOrderId?: string | null
+    initialTab?: "afrimoney" | "orangemoney" | "flot"
   } | null>(null)
 
   // Live Preview States
@@ -174,7 +176,14 @@ export function NewAdForm({
           title: title || data.ad.title || "Ad Campaign",
           amount: data.payableAmount != null ? Number(data.payableAmount) : null,
           flotPaymentLink: data.paymentUrl || null,
-          initialTab: chosenPaymentMethod === "FLOAT" ? "flot" : "afrimoney",
+          omPaymentUrl: data.omPaymentUrl || (chosenPaymentMethod === "ORANGE_MONEY" ? data.paymentUrl || null : null),
+          omOrderId: data.omOrderId || null,
+          initialTab:
+            chosenPaymentMethod === "FLOAT"
+              ? "flot"
+              : chosenPaymentMethod === "ORANGE_MONEY"
+              ? "orangemoney"
+              : "afrimoney",
         })
         setShowPaymentModal(true)
       } else {
@@ -458,7 +467,7 @@ export function NewAdForm({
                       Select payment method to launch campaign:
                     </p>
                     <p className="text-[11px] text-muted-foreground mt-0.5">
-                      Choose <strong>AfriMoney</strong> for direct Push USSD on your Africell phone, or <strong>Float</strong> for debit/credit cards.
+                      Choose <strong>AfriMoney</strong> for Push USSD on Africell, <strong>Orange Money</strong> for WebPay OTP checkout, or <strong>Float</strong> for debit/credit cards.
                     </p>
                   </div>
 
@@ -469,15 +478,29 @@ export function NewAdForm({
                       disabled={loading}
                       onClick={() => setChosenPaymentMethod("AFRIMONEY")}
                       size="lg"
-                      className="min-w-[210px] rounded-full text-sm font-bold bg-orange-600 hover:bg-orange-700 text-white shadow-lg shadow-orange-600/20 flex items-center gap-2"
+                      className="min-w-[200px] rounded-full text-sm font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-lg shadow-emerald-600/20 flex items-center gap-2"
                     >
                       <Smartphone className="w-4 h-4" />
                       {loading && chosenPaymentMethod === "AFRIMONEY"
                         ? "Creating..."
-                        : "Pay with AfriMoney (Push USSD)"}
+                        : "Pay with AfriMoney"}
                     </Button>
 
-                    {/* Button 2: Float (Card / Online) */}
+                    {/* Button 2: Orange Money (WebPay) */}
+                    <Button
+                      type="submit"
+                      disabled={loading}
+                      onClick={() => setChosenPaymentMethod("ORANGE_MONEY")}
+                      size="lg"
+                      className="min-w-[200px] rounded-full text-sm font-bold bg-orange-500 hover:bg-orange-600 text-white shadow-lg shadow-orange-500/20 flex items-center gap-2"
+                    >
+                      <Smartphone className="w-4 h-4" />
+                      {loading && chosenPaymentMethod === "ORANGE_MONEY"
+                        ? "Creating..."
+                        : "Pay with Orange Money"}
+                    </Button>
+
+                    {/* Button 3: Float (Card / Online) */}
                     <Button
                       type="submit"
                       disabled={loading}
@@ -576,6 +599,8 @@ export function NewAdForm({
           adTitle={paymentModalData.title}
           amount={paymentModalData.amount}
           flotPaymentLink={paymentModalData.flotPaymentLink}
+          omPaymentUrl={paymentModalData.omPaymentUrl}
+          omOrderId={paymentModalData.omOrderId}
           initialTab={paymentModalData.initialTab}
           onSuccess={() => {
             router.replace(successPath)

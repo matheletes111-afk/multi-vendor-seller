@@ -82,7 +82,7 @@ export function PricingFields({
           onChange={(e) => setDiscount(parseFloat(e.target.value) || 0)}
         />
         <p className="text-[11px] text-muted-foreground">
-          Enter the final price you want to sell (e.g. if Price is ₹100 and you enter ₹80, the customer will buy at ₹80).
+          Enter the final price you want to sell (e.g. if Price is NLe 100 and you enter NLe 80, the customer will buy at NLe 80).
         </p>
         {discount > basePrice && basePrice > 0 && (
           <p className="text-xs text-destructive font-medium">Selling price cannot exceed base price ({formatCurrency(basePrice)})</p>

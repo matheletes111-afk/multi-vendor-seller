@@ -17,6 +17,8 @@ export type SerializedOrder = {
   paymentStatus: string
   afriTxnId?: string | null
   flotOrderId?: string | null
+  omOrderId?: string | null
+  omTxnId?: string | null
   afriMsisdn?: string | null
   paidAt?: string | null
   couponCode?: string | null
@@ -101,9 +103,34 @@ export function OrderSuccessClient({ order }: { order: SerializedOrder }) {
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <Badge variant="outline" className={`px-3 py-1 font-bold text-xs ${order.paymentMethod === "FLOAT" ? "bg-blue-50 text-blue-700 border-blue-200" : "bg-emerald-50 text-emerald-700 border-emerald-200"}`}>
-                    <CreditCard className={`w-3 h-3 mr-1 inline ${order.paymentMethod === "FLOAT" ? "text-blue-600" : "text-emerald-600"}`} />
-                    {order.paymentMethod === "FLOAT" ? "Float (Card / Online)" : order.paymentMethod === "AFRIMONEY" ? "AfriMoney (Prepaid)" : (order.paymentMethod === "COD" ? "Cash On Delivery" : order.paymentMethod)}
+                  <Badge
+                    variant="outline"
+                    className={`px-3 py-1 font-bold text-xs ${
+                      order.paymentMethod === "FLOAT"
+                        ? "bg-blue-50 text-blue-700 border-blue-200"
+                        : order.paymentMethod === "ORANGE_MONEY"
+                        ? "bg-orange-50 text-orange-700 border-orange-200"
+                        : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                    }`}
+                  >
+                    <CreditCard
+                      className={`w-3 h-3 mr-1 inline ${
+                        order.paymentMethod === "FLOAT"
+                          ? "text-blue-600"
+                          : order.paymentMethod === "ORANGE_MONEY"
+                          ? "text-orange-600"
+                          : "text-emerald-600"
+                      }`}
+                    />
+                    {order.paymentMethod === "FLOAT"
+                      ? "Float (Card / Online)"
+                      : order.paymentMethod === "ORANGE_MONEY"
+                      ? "Orange Money (Prepaid)"
+                      : order.paymentMethod === "AFRIMONEY"
+                      ? "AfriMoney (Prepaid)"
+                      : order.paymentMethod === "COD"
+                      ? "Cash On Delivery"
+                      : order.paymentMethod}
                   </Badge>
                   {order.paymentStatus && (
                     <Badge variant="outline" className={cn(
@@ -218,6 +245,11 @@ export function OrderSuccessClient({ order }: { order: SerializedOrder }) {
                   {order.flotOrderId && (
                     <p className="text-[11px] font-mono font-bold text-blue-600 pt-1">
                       Float Order ID: {order.flotOrderId}
+                    </p>
+                  )}
+                  {(order.omTxnId || order.omOrderId) && (
+                    <p className="text-[11px] font-mono font-bold text-orange-600 pt-1">
+                      Orange Ref: {order.omTxnId || order.omOrderId}
                     </p>
                   )}
                   {order.paidAt && (

@@ -86,6 +86,9 @@ interface PaymentLogGroup {
   gatewayTxnId: string | null
   gatewayFtxnId: string | null
   flotOrderId: string | null
+  omOrderId?: string | null
+  omPayToken?: string | null
+  omTxnId?: string | null
   channel: string | null
   user: {
     id: string
@@ -325,8 +328,8 @@ export function PaymentLogsClient({
                 Payment Logs & Gateway Audit
               </h1>
               <p className="text-sm text-slate-500 dark:text-slate-400">
-                Full chronological lifecycle logs across AfriMoney, Float, Stripe, Apple IAP, COD,
-                and Seller Payouts.
+                Full chronological lifecycle logs across AfriMoney, Orange Money, Float, Stripe,
+                Apple IAP, COD, and Seller Payouts.
               </p>
             </div>
           </div>
@@ -539,7 +542,7 @@ export function PaymentLogsClient({
               <Input
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Search by Order #, Entity ID, FTXN ID, Txn ID, Float Order, Phone, Email, or Error..."
+                placeholder="Search by Order #, Entity ID, FTXN ID, Txn ID, OM Order/Txn, Float Order, Phone, Email, or Error..."
                 className="pl-9"
               />
             </div>
@@ -571,6 +574,7 @@ export function PaymentLogsClient({
               <SelectContent>
                 <SelectItem value="ALL">All Gateways</SelectItem>
                 <SelectItem value="AFRIMONEY">AfriMoney</SelectItem>
+                <SelectItem value="ORANGE_MONEY">Orange Money</SelectItem>
                 <SelectItem value="FLOAT">Float</SelectItem>
                 <SelectItem value="STRIPE">Stripe</SelectItem>
                 <SelectItem value="APPLE_IAP">Apple IAP</SelectItem>
@@ -781,6 +785,12 @@ export function PaymentLogsClient({
                               {group.flotOrderId && (
                                 <div className="truncate">Float: {group.flotOrderId}</div>
                               )}
+                              {group.omOrderId && (
+                                <div className="truncate">OM Order: {group.omOrderId}</div>
+                              )}
+                              {group.omTxnId && (
+                                <div className="truncate">OM Txn: {group.omTxnId}</div>
+                              )}
                             </div>
                           </TableCell>
                           <TableCell className="align-top text-xs">
@@ -936,6 +946,16 @@ export function PaymentLogsClient({
                         {ev.flotOrderId && (
                           <div className="text-[10px] font-mono text-slate-500 truncate max-w-[160px]">
                             {ev.flotOrderId}
+                          </div>
+                        )}
+                        {ev.omOrderId && (
+                          <div className="text-[10px] font-mono text-slate-500 truncate max-w-[160px]">
+                            OM: {ev.omOrderId}
+                          </div>
+                        )}
+                        {ev.omTxnId && (
+                          <div className="text-[10px] font-mono text-slate-500 truncate max-w-[160px]">
+                            OM Txn: {ev.omTxnId}
                           </div>
                         )}
                       </TableCell>

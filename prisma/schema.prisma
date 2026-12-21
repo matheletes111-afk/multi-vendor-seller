@@ -568,7 +568,7 @@ model HotelBooking {
   commissionRate         Float     @default(10.0)
   commissionAmount       Float     @default(0)
   sellerNetPayout        Float     @default(0)
-  paymentMethod          String?   @default("COD") // "AFRIMONEY" | "COD"
+  paymentMethod          String?   @default("COD") // "AFRIMONEY" | "ORANGE_MONEY" | "FLOAT" | "COD"
   paymentStatus          PaymentStatus @default(PENDING)
   afriTxnId              String?
   afriFtxnId             String?
@@ -579,6 +579,14 @@ model HotelBooking {
   flotInternalOrderId    String?
   flotPaymentLink        String?
   flotRequestId          String?
+  omOrderId              String?
+  omPayToken             String?
+  omNotifToken           String?
+  omPaymentUrl           String?
+  omTxnId                String?
+  omMsisdn               String?
+  omMerchantWallet       String?
+  omAmountSent           Float?
   paidAt                 DateTime?
   settlementStatus       String    @default("PENDING") // PENDING | ESCROW_HELD | YET_TO_PAY | PAID_OUT | COD_COLLECTED_BY_SELLER
   payoutRequestedAt      DateTime?
@@ -597,6 +605,10 @@ model HotelBooking {
   paymentLogs         PaymentLog[]
 
   @@index([flotOrderId])
+  @@index([omOrderId])
+  @@index([omPayToken])
+  @@index([omNotifToken])
+  @@index([omTxnId])
   @@map("hotel_bookings")
 }
 
@@ -702,12 +714,16 @@ model HotelSubscription {
   paidAt             DateTime?
   planSnapshot       Json?
 
-  // AfriMoney & Float Integration Fields
+  // AfriMoney, Float & Orange Money Integration Fields
   afriTxnId           String?
   afriFtxnId          String?
   afriMsisdn          String?
   flotOrderId         String?
   flotPaymentLink     String?
+  omOrderId           String?
+  omPayToken          String?
+  omPaymentUrl        String?
+  omTxnId             String?
 
   createdAt         DateTime           @default(now())
   updatedAt         DateTime           @updatedAt
@@ -718,6 +734,7 @@ model HotelSubscription {
   @@index([afriTxnId])
   @@index([afriFtxnId])
   @@index([flotOrderId])
+  @@index([omOrderId])
   @@index([status, currentPeriodEnd])
   @@map("hotel_subscriptions")
 }
@@ -873,12 +890,16 @@ model RestaurantSubscription {
   paidAt             DateTime?
   planSnapshot       Json?
 
-  // AfriMoney & Float Integration Fields
+  // AfriMoney, Float & Orange Money Integration Fields
   afriTxnId           String?
   afriFtxnId          String?
   afriMsisdn          String?
   flotOrderId         String?
   flotPaymentLink     String?
+  omOrderId           String?
+  omPayToken          String?
+  omPaymentUrl        String?
+  omTxnId             String?
 
   createdAt         DateTime           @default(now())
   updatedAt         DateTime           @updatedAt
@@ -889,6 +910,7 @@ model RestaurantSubscription {
   @@index([afriTxnId])
   @@index([afriFtxnId])
   @@index([flotOrderId])
+  @@index([omOrderId])
   @@index([status, currentPeriodEnd])
   @@map("restaurant_subscriptions")
 }
@@ -975,12 +997,20 @@ model SellerAd {
   flotRequestId       String?
   paidAt              DateTime?
 
-  // AfriMoney Payment Integration Fields
+  // AfriMoney & Orange Money Payment Integration Fields
   afriTxnId           String?
   afriFtxnId          String?
   afriMsisdn          String?
   afriMerchantWallet  String?
   accountBucket       PlatformAccountBucket?
+  omOrderId           String?
+  omPayToken          String?
+  omNotifToken        String?
+  omPaymentUrl        String?
+  omTxnId             String?
+  omMsisdn            String?
+  omMerchantWallet    String?
+  omAmountSent        Float?
 
   createdAt       DateTime       @default(now())
   updatedAt       DateTime       @updatedAt
@@ -1005,6 +1035,10 @@ model SellerAd {
   @@index([paymentStatus])
   @@index([afriTxnId])
   @@index([afriFtxnId])
+  @@index([omOrderId])
+  @@index([omPayToken])
+  @@index([omNotifToken])
+  @@index([omTxnId])
   @@index([startAt, endAt])
   @@map("seller_ads")
 }
@@ -1094,12 +1128,16 @@ model Subscription {
   paidAt             DateTime?
   planSnapshot       Json?
 
-  // AfriMoney & Float Integration Fields
+  // AfriMoney, Float & Orange Money Integration Fields
   afriTxnId           String?
   afriFtxnId          String?
   afriMsisdn          String?
   flotOrderId         String?
   flotPaymentLink     String?
+  omOrderId           String?
+  omPayToken          String?
+  omPaymentUrl        String?
+  omTxnId             String?
 
   createdAt         DateTime           @default(now())
   updatedAt         DateTime           @updatedAt
@@ -1110,6 +1148,7 @@ model Subscription {
   @@index([afriTxnId])
   @@index([afriFtxnId])
   @@index([flotOrderId])
+  @@index([omOrderId])
   @@index([status, currentPeriodEnd])
   @@map("subscriptions")
 }
@@ -1149,6 +1188,14 @@ model SubscriptionPurchase {
   flotInternalOrderId  String?
   flotPaymentLink      String?
   flotRequestId        String?
+  omOrderId            String?
+  omPayToken           String?
+  omNotifToken         String?
+  omPaymentUrl         String?
+  omTxnId              String?
+  omMsisdn             String?
+  omMerchantWallet     String?
+  omAmountSent         Float?
   paidAt               DateTime?
 
   // Admin & Support Tracking
@@ -1171,6 +1218,10 @@ model SubscriptionPurchase {
   @@index([afriFtxnId])
   @@index([afriTxnId])
   @@index([flotOrderId])
+  @@index([omOrderId])
+  @@index([omPayToken])
+  @@index([omNotifToken])
+  @@index([omTxnId])
   @@map("subscription_purchases")
 }
 
@@ -1522,6 +1573,14 @@ model Order {
   flotInternalOrderId  String?
   flotPaymentLink      String?
   flotRequestId        String?
+  omOrderId            String?
+  omPayToken           String?
+  omNotifToken         String?
+  omPaymentUrl         String?
+  omTxnId              String?
+  omMsisdn             String?
+  omMerchantWallet     String?
+  omAmountSent         Float?
   paidAt               DateTime?
   shippingAddress Json?         // Legacy; prefer snapshot columns below
   shippingFullName    String?
@@ -1552,6 +1611,10 @@ model Order {
   @@index([sellerId])
   @@index([status])
   @@index([flotOrderId])
+  @@index([omOrderId])
+  @@index([omPayToken])
+  @@index([omNotifToken])
+  @@index([omTxnId])
   @@map("orders")
 }
 
@@ -1874,6 +1937,14 @@ model FoodOrder {
   flotInternalOrderId String?
   flotPaymentLink     String?
   flotRequestId       String?
+  omOrderId           String?
+  omPayToken          String?
+  omNotifToken        String?
+  omPaymentUrl        String?
+  omTxnId             String?
+  omMsisdn            String?
+  omMerchantWallet    String?
+  omAmountSent        Float?
   paidAt              DateTime?
   settlementStatus    String          @default("PENDING") // PENDING | ESCROW_HELD | YET_TO_PAY | PAID_OUT | COD_COLLECTED_BY_SELLER
   payoutRequestedAt   DateTime?
@@ -1904,6 +1975,10 @@ model FoodOrder {
   paymentLogs         PaymentLog[]
 
   @@index([flotOrderId])
+  @@index([omOrderId])
+  @@index([omPayToken])
+  @@index([omNotifToken])
+  @@index([omTxnId])
   @@map("food_orders")
 }
 
@@ -2520,6 +2595,7 @@ enum PaymentSection {
 
 enum PaymentGateway {
   AFRIMONEY
+  ORANGE_MONEY
   FLOAT
   COD
   STRIPE
@@ -2581,6 +2657,9 @@ model PaymentLog {
   flotOrderId            String?
   flotInternalOrderId    String?
   flotRequestId          String?
+  omOrderId              String?
+  omPayToken             String?
+  omTxnId                String?
 
   httpStatus             Int?
   gatewayStatusCode      String?
@@ -2609,6 +2688,9 @@ model PaymentLog {
   @@index([gatewayTxnId])
   @@index([gatewayFtxnId])
   @@index([flotOrderId])
+  @@index([omOrderId])
+  @@index([omPayToken])
+  @@index([omTxnId])
   @@index([payerPhone])
   @@index([orderId, createdAt])
   @@index([foodOrderId, createdAt])

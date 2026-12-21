@@ -163,6 +163,8 @@ export async function GET(request: NextRequest) {
       paymentStatus: order.paymentStatus,
       afriTxnId: order.afriTxnId ?? null,
       flotOrderId: order.flotOrderId ?? null,
+      omOrderId: order.omOrderId ?? null,
+      omTxnId: order.omTxnId ?? null,
       ...parseStoredFlotLink(order.flotPaymentLink),
       paidAt: order.paidAt ? order.paidAt.toISOString() : null,
       items: sellerItems.map(item => {

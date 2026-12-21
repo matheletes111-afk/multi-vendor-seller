@@ -61,11 +61,13 @@ export function OrderInvoice({ data, isLast }: OrderInvoiceProps) {
     data.paymentMethodLabel ||
     (data.paymentMethod === "FLOAT"
       ? "Float (Online / MoMo / Card)"
-      : data.paymentMethod === "AFRIMONEY"
-        ? "AfriMoney Mobile Money"
-        : data.paymentMethod === "STRIPE"
-          ? "Card (Stripe)"
-          : "Cash on Delivery")
+      : data.paymentMethod === "ORANGE_MONEY"
+        ? "Orange Money WebPay"
+        : data.paymentMethod === "AFRIMONEY"
+          ? "AfriMoney Mobile Money"
+          : data.paymentMethod === "STRIPE"
+            ? "Card (Stripe)"
+            : "Cash on Delivery")
 
   const paymentBadgeClass =
     data.paymentStatus === "COMPLETED"
@@ -167,9 +169,9 @@ export function OrderInvoice({ data, isLast }: OrderInvoiceProps) {
             <p className="text-slate-800">
               <span className="font-bold text-slate-900">Payment:</span> {paymentLabel}
             </p>
-            {(data.flotOrderId || data.afriTxnId) && (
+            {(data.flotOrderId || data.omTxnId || data.omOrderId || data.afriTxnId) && (
               <p className="font-mono text-xs text-slate-500">
-                Ref: {data.flotOrderId || data.afriTxnId}
+                Ref: {data.flotOrderId || data.omTxnId || data.omOrderId || data.afriTxnId}
               </p>
             )}
             {data.paidAt && (

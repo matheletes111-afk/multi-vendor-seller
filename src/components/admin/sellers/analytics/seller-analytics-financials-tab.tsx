@@ -4,8 +4,8 @@ import React from "react"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/ui/card"
 import { Badge } from "@/ui/badge"
 import { formatCurrency } from "@/lib/utils"
+import { NleIcon } from "@/components/ui/nle-icon"
 import {
-  DollarSign,
   Percent,
   CreditCard,
   TrendingUp,
@@ -41,8 +41,8 @@ export function SellerAnalyticsFinancialsTab({ data }: SellerAnalyticsFinancials
               <CardTitle className="text-xs font-bold uppercase tracking-wider text-slate-500">
                 Gross Sales Volume
               </CardTitle>
-              <div className="h-8 w-8 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center">
-                <DollarSign className="h-4 w-4" />
+              <div className="h-8 px-2 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+                <NleIcon className="h-4 text-[11px]" />
               </div>
             </div>
             <div className="pt-2">

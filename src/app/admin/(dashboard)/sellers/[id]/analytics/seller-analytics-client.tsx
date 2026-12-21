@@ -9,6 +9,7 @@ import { Card, CardContent } from "@/ui/card"
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/ui/tabs"
 import { PageLoader } from "@/components/ui/page-loader"
 import { formatCurrency } from "@/lib/utils"
+import { NleIcon } from "@/components/ui/nle-icon"
 import {
   ArrowLeft,
   Building2,
@@ -16,7 +17,6 @@ import {
   Phone,
   Smartphone,
   Calendar,
-  DollarSign,
   ShoppingCart,
   Package,
   Clock,
@@ -292,8 +292,8 @@ export function SellerAnalyticsClient({ id, initialSellerType }: SellerAnalytics
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
                 Gross Revenue
               </span>
-              <div className="h-8 w-8 rounded-xl bg-violet-50 dark:bg-violet-950/60 text-violet-600 dark:text-violet-400 flex items-center justify-center">
-                <DollarSign className="h-4 w-4" />
+              <div className="h-8 px-2 rounded-xl bg-violet-50 dark:bg-violet-950/60 text-violet-600 dark:text-violet-400 flex items-center justify-center">
+                <NleIcon className="h-4 text-[11px]" />
               </div>
             </div>
             <div className="pt-2">
@@ -414,7 +414,7 @@ export function SellerAnalyticsClient({ id, initialSellerType }: SellerAnalytics
             value="financials"
             className="rounded-xl px-4 py-1.5 text-xs font-bold gap-1.5 data-[state=active]:bg-white dark:data-[state=active]:bg-slate-900 data-[state=active]:text-emerald-600 dark:data-[state=active]:text-emerald-400 data-[state=active]:shadow-sm"
           >
-            <DollarSign className="h-3.5 w-3.5" />
+            <NleIcon className="h-3.5 text-[10px]" />
             Revenue & Commission
           </TabsTrigger>
 

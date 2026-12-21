@@ -8,7 +8,7 @@ import {
 import { prisma } from "@/lib/prisma"
 
 const SENSITIVE_KEY_PATTERN =
-  /pin|password|secret|apikey|api_key|bridgekey|bridge_key|authorization|privatekey|private_key|token|cvv|cvc|cardnumber|card_number|jwsrepresentation|jws/i
+  /pin|password|secret|apikey|api_key|bridgekey|bridge_key|authorization|privatekey|private_key|token|cvv|cvc|cardnumber|card_number|jwsrepresentation|jws|partnerpin|x-partnerpin|notif_token|notiftoken|merchant_key|merchantkey|pay_token|ompaytoken|omnotiftoken/i
 
 const MAX_JSON_DEPTH = 6
 const MAX_STRING_LENGTH = 4000
@@ -36,6 +36,9 @@ export function buildPaymentCorrelationKey(
 export function normalizePaymentGateway(method?: string | null): PaymentGateway {
   const upper = (method || "").trim().toUpperCase()
   if (upper === "AFRIMONEY" || upper === "AFRI_MONEY") return PaymentGateway.AFRIMONEY
+  if (upper === "ORANGE_MONEY" || upper === "ORANGEMONEY" || upper === "OM") {
+    return PaymentGateway.ORANGE_MONEY
+  }
   if (upper === "FLOAT" || upper === "FLOT") return PaymentGateway.FLOAT
   if (upper === "COD" || upper === "CASH_ON_DELIVERY") return PaymentGateway.COD
   if (upper === "STRIPE") return PaymentGateway.STRIPE
@@ -155,6 +158,9 @@ export interface LogPaymentEventInput {
   flotOrderId?: string | null
   flotInternalOrderId?: string | null
   flotRequestId?: string | null
+  omOrderId?: string | null
+  omPayToken?: string | null
+  omTxnId?: string | null
 
   httpStatus?: number | null
   gatewayStatusCode?: string | number | null
@@ -210,7 +216,7 @@ export async function logPaymentEvent(input: LogPaymentEventInput): Promise<void
       buildPaymentCorrelationKey(
         input.paymentSection,
         input.entityId,
-        input.gatewayFtxnId || input.flotOrderId || input.gatewayTxnId
+        input.gatewayFtxnId || input.flotOrderId || input.omOrderId || input.gatewayTxnId
       )
 
     const fkFields = resolveSectionFkFields(input.paymentSection, input.entityId, input)
@@ -289,6 +295,9 @@ export async function logPaymentEvent(input: LogPaymentEventInput): Promise<void
       flotOrderId: input.flotOrderId || null,
       flotInternalOrderId: input.flotInternalOrderId || null,
       flotRequestId: input.flotRequestId || null,
+      omOrderId: input.omOrderId || null,
+      omPayToken: input.omPayToken || null,
+      omTxnId: input.omTxnId || null,
 
       httpStatus: input.httpStatus ?? null,
       gatewayStatusCode: normalizedGatewayStatusCode,
@@ -338,6 +347,8 @@ export async function getPaymentLogsForEntity(params: {
   merchantWallet?: string | null
   accountBucket?: PlatformAccountBucket | null
   flotOrderId?: string | null
+  omOrderId?: string | null
+  omTxnId?: string | null
 }) {
   const orConditions: Prisma.PaymentLogWhereInput[] = []
 
@@ -369,6 +380,12 @@ export async function getPaymentLogsForEntity(params: {
   }
   if (params.flotOrderId) {
     orConditions.push({ flotOrderId: params.flotOrderId })
+  }
+  if (params.omOrderId) {
+    orConditions.push({ omOrderId: params.omOrderId })
+  }
+  if (params.omTxnId) {
+    orConditions.push({ omTxnId: params.omTxnId })
   }
 
   if (orConditions.length === 0) return []

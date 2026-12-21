@@ -45,6 +45,10 @@ type DashboardAd = {
   flotOrderId?: string | null
   flotInternalOrderId?: string | null
   flotPaymentLink?: string | null
+  omOrderId?: string | null
+  omPayToken?: string | null
+  omTxnId?: string | null
+  omPaymentUrl?: string | null
 }
 
 export function AdDashboardDetail({
@@ -363,9 +367,18 @@ export function AdDashboardDetail({
                 <div>
                   {(() => {
                     const method = (ad.paymentMethod || "").toUpperCase();
+                    const isOrange = method === "ORANGE_MONEY" || Boolean(ad.omOrderId) || Boolean(ad.omTxnId);
                     const isAfri = method === "AFRIMONEY" || Boolean(ad.afriTxnId) || Boolean(ad.afriMsisdn);
                     const isFlot = method === "FLOAT" || Boolean(ad.flotOrderId);
                     const isCoupon = method === "COUPON_100_PERCENT";
+
+                    if (isOrange) {
+                      return (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-orange-50 text-orange-800 dark:bg-orange-950/40 dark:text-orange-300 border border-orange-200 dark:border-orange-800">
+                          <span>🟠</span> Orange Money
+                        </span>
+                      );
+                    }
 
                     if (isAfri) {
                       return (
@@ -416,6 +429,15 @@ export function AdDashboardDetail({
                   <span className="text-muted-foreground">AfriMoney Txn ID</span>
                   <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300 break-all bg-muted/40 p-1.5 rounded">
                     {ad.afriTxnId || ad.afriFtxnId}
+                  </span>
+                </div>
+              )}
+
+              {(ad.omTxnId || ad.omOrderId) && (
+                <div className="flex flex-col gap-1 border-b pb-2 text-xs">
+                  <span className="text-muted-foreground">Orange Money Ref</span>
+                  <span className="font-mono text-[11px] text-orange-700 dark:text-orange-300 break-all bg-orange-50/70 dark:bg-orange-950/30 p-1.5 rounded">
+                    {ad.omTxnId || ad.omOrderId}
                   </span>
                 </div>
               )}
@@ -504,7 +526,7 @@ export function AdDashboardDetail({
               gatewayTxnId={ad.afriTxnId || null}
               gatewayFtxnId={ad.afriFtxnId || null}
               flotOrderId={ad.flotOrderId || null}
-              searchFallback={ad.id}
+              searchFallback={ad.omTxnId || ad.omOrderId || ad.id}
               title="Ad Payment Lifecycle Logs"
             />
           )}

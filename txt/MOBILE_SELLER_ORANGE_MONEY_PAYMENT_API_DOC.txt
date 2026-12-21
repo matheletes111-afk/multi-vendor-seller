@@ -1,0 +1,353 @@
+================================================================================
+MEEEM MOBILE ALL 4 SELLERS - ORANGE MONEY PAYMENT GATEWAY API SPECIFICATION
+================================================================================
+Document Version : 1.0.0
+Last Updated     : 2026-12-21
+Target Platform  : Meeem Mobile Seller Apps (iOS & Android)
+Seller Modules   : 1. Product Seller    (Role: SELLER_PRODUCT)
+                   2. Service Seller    (Role: SELLER_SERVICE)
+                   3. Hotel Seller      (Role: SELLER_HOTEL)
+                   4. Restaurant Seller (Role: SELLER_RESTAURANT)
+Base URL         : https://www.meeemsl.com (Production) / Localhost in Development
+Authorization    : Bearer <seller_jwt_token>
+Security Standard: Endpoints enforce strict seller role checks via JWT claims.
+Gateway Covered  : Orange Money WebPay (Hosted OTP Checkout + Verify Polling)
+Wallet Mapping   : Subscriptions & Seller Ads -> GENERAL Wallet
+                   Buyer Order / Food / Booking Audit -> MAIN Wallet
+Coexistence Note : Operates alongside AfriMoney Mobile Money (Push USSD), Float
+                   (in-app / momo / card), and Apple IAP. All other flows intact.
+
+================================================================================
+0. OVERVIEW & HOSTED WEBPAY FLOW (ALL 4 SELLER PANELS)
+================================================================================
+Orange Money WebPay uses a hosted OTP checkout flow (`omPaymentUrl`) instead of
+AfriMoney's handset USSD push:
+
+1. No `payerMsisdn` is required upfront when paying for Subscriptions or Ads.
+2. Backend creates a WebPay checkout session under MEEEM's GENERAL channel
+   wallet and returns `omPaymentUrl`, `omOrderId`, `omPayToken`, `currency`.
+3. Open `omPaymentUrl` in an in-app browser
+   (`ASWebAuthenticationSession` / Chrome Custom Tabs / WebView). Seller enters
+   their Orange Money number & OTP on Orange Money's hosted checkout page.
+4. WebPay redirects to the Return / Cancel URLs below when finished/cancelled:
+   - Return URL : https://www.meeemsl.com/payment/orangemoney/return?t=<sub|ad>&id=<entityId>
+   - Cancel URL : https://www.meeemsl.com/payment/orangemoney/cancel?t=<sub|ad>&id=<entityId>
+   Intercept URLs matching `/payment/orangemoney/return` or `/payment/orangemoney/cancel`,
+   close the browser, and immediately call the matching `verify-payment?recheck=true`
+   endpoint (in addition to 3-second polling up to 5 minutes).
+5. Token TTL is 10 minutes. If a pending WebPay link expired before completion,
+   re-initiate with `"forceNewToken": true` (or `"refresh": true`).
+
+================================================================================
+TABLE OF CONTENTS
+================================================================================
+1. High-Level Architecture for Sellers
+2. Seller Subscriptions Flow (All 4 Sellers)
+   2.1. Pay Orange Money for Subscription Plan (Unified Checkout & Pay Endpoints)
+   2.2. Verify Subscription Payment Status (Polling)
+   2.3. Subscription Status, Queued Packs & History Audit Fields
+3. Seller Ads Management Flow (All 4 Sellers)
+   3.1. Create New Ad with Orange Money Payment
+   3.2. Pay / Retry Orange Money for Existing Unpaid Ad
+   3.3. Verify Ad Payment Status (Polling)
+   3.4. Ad Details & Ad Lists Audit Fields
+4. Seller Orders & Bookings Audit Fields (All 4 Sellers)
+   4.1. Product Seller Orders (List & Detail)
+   4.2. Service Seller Orders (List & Detail)
+   4.3. Hotel Seller Bookings (List & Detail)
+   4.4. Restaurant Seller Food Orders (List)
+5. Summary of Seller Endpoints Matrix
+6. Error Handling & HTTP Status Codes Reference
+
+================================================================================
+1. HIGH-LEVEL ARCHITECTURE FOR SELLERS
+================================================================================
+All 4 Seller Panels support Orange Money across 3 areas:
+1. Subscriptions: Purchasing/extending monthly or annual subscription plans
+   or queuing future packs (with `couponCode` discount support).
+2. Seller Ads: Creating new sponsored campaigns with Orange Money directly OR
+   paying/retrying an existing `PENDING` ad campaign (with `couponCode` support).
+3. Order & Booking Audit Trail: Displaying `"Orange Money (Prepaid)"` badge
+   and buyer reference (`omTxnId || omOrderId`) across Product Orders, Service
+   Orders, Restaurant Food Orders, and Hotel Bookings.
+
+================================================================================
+2. SELLER SUBSCRIPTIONS FLOW (ALL 4 SELLERS)
+================================================================================
+
+--------------------------------------------------------------------------------
+2.1. PAY ORANGE MONEY FOR SUBSCRIPTION PLAN (INITIATION)
+--------------------------------------------------------------------------------
+You can use EITHER the unified checkout endpoint OR the dedicated `/pay-orangemoney`
+endpoint (both support `couponCode` and `forceNewToken`):
+
+Option A — Unified Mobile Subscription Checkout:
+  POST /api/mobile/seller/subscription/checkout
+  Body:
+  {
+    "planId": "<planId>",
+    "paymentMethod": "ORANGE_MONEY",
+    "couponCode": "<optional>",
+    "sellerType": "PRODUCT_SERVICE | HOTEL | RESTAURANT", // Optional
+    "forceNewToken": false                               // Optional
+  }
+  * If a 100% discount `couponCode` reduces `finalAmount` to 0, it activates/queues
+    immediately (`paymentMethod: "COUPON_100_PERCENT"`) without a WebPay URL.
+
+Option B — Dedicated Orange Money Endpoints:
+  - Universal       : POST /mobileapi/seller/subscription/pay-orangemoney
+  - Product Seller  : POST /mobileapi/product-seller/subscription/pay-orangemoney
+  - Service Seller  : POST /mobileapi/service-seller/subscription/pay-orangemoney
+  - Hotel Seller    : POST /mobileapi/hotel-seller/subscription/pay-orangemoney
+  - Restaurant      : POST /mobileapi/restaurant-seller/subscription/pay-orangemoney
+
+  Headers: Authorization: Bearer <seller_token>, Content-Type: application/json
+  Body:
+  {
+    "planId": "<planId>",
+    "couponCode": "<optional>",
+    "forceNewToken": false // Optional: set `true` to force a fresh 10-min WebPay token
+  }
+
+Success Response (200 OK):
+{
+  "success": true,
+  "purchaseId": "sub_purchase_uuid_101",
+  "omOrderId": "OM_SUBP_...", // Prefix: OM_SUBP_ (Product/Service), OM_SUBH_ (Hotel), OM_SUBR_ (Restaurant)
+  "omPayToken": "f5720dd90620...",
+  "omPaymentUrl": "https://webpayment-ow-sb.orange-money.com/payment/pay_token/...",
+  "currency": "OUV",
+  "reused": false,
+  "payableAmount": 100.00,
+  "planName": "Pro Monthly",
+  "message": "Orange Money WebPay link ready. Redirecting to complete payment."
+}
+
+--------------------------------------------------------------------------------
+2.2. VERIFY SUBSCRIPTION PAYMENT STATUS (POLLING)
+--------------------------------------------------------------------------------
+- Universal       : GET /mobileapi/seller/subscription/verify-payment?purchaseId=<purchaseId>
+- Product Seller  : GET /mobileapi/product-seller/subscription/verify-payment?purchaseId=<purchaseId>
+- Service Seller  : GET /mobileapi/service-seller/subscription/verify-payment?purchaseId=<purchaseId>
+- Hotel Seller    : GET /mobileapi/hotel-seller/subscription/verify-payment?purchaseId=<purchaseId>
+- Restaurant      : GET /mobileapi/restaurant-seller/subscription/verify-payment?purchaseId=<purchaseId>
+(Append `&recheck=true` on manual tap or Return/Cancel URL interception.)
+
+Success Response when Paid (ACTIVE or QUEUED):
+{
+  "success": true,
+  "purchaseId": "sub_purchase_uuid_101",
+  "status": "ACTIVE", // or "QUEUED" if seller already has an active pack
+  "isReady": true,
+  "isFailed": false,
+  "planName": "Pro Monthly",
+  "periodStart": "2026-12-21T08:30:00.000Z",
+  "periodEnd": "2027-01-20T08:30:00.000Z",
+  "durationDays": 30,
+  "paidPrice": 100.00,
+  "paymentMethod": "ORANGE_MONEY",
+  "flotOrderId": null,
+  "afriTxnId": null,
+  "omOrderId": "OM_SUBP_...",
+  "omPayToken": "f5720dd90620...",
+  "omTxnId": "MP261221.1330.A00041",
+  "omPaymentUrl": "https://webpayment-.../payment/pay_token/...",
+  "message": "Subscription pack activated successfully!"
+}
+
+CRITICAL MOBILE CLIENT RULE:
+Do NOT treat `success === true` alone as paid! Keep polling while
+`status === "PENDING_PAYMENT"` (`isReady === false && isFailed === false`).
+Stop and show success ONLY when `isReady === true` (`status === "ACTIVE"` or
+`status === "QUEUED"`). Stop and show retry UI when `isFailed === true`
+(`status === "FAILED"` or `"CANCELLED"`).
+
+--------------------------------------------------------------------------------
+2.3. SUBSCRIPTION STATUS, QUEUED PACKS & HISTORY AUDIT FIELDS
+--------------------------------------------------------------------------------
+- Active & Queued Packs:
+  GET /mobileapi/product-seller/subscription
+  GET /mobileapi/service-seller/subscription
+  GET /mobileapi/hotel-seller/subscription
+  GET /mobileapi/restaurant-seller/subscription
+  (`currentSubscription` and each item in `queuedPacks` include `paymentMethod`,
+   `omOrderId`, `omTxnId`, `omPaymentUrl`, `paidAt`, `appliedCoupon`.)
+
+- Purchase History:
+  GET /api/mobile/seller/subscription/history
+
+================================================================================
+3. SELLER ADS MANAGEMENT FLOW (ALL 4 SELLERS)
+================================================================================
+
+--------------------------------------------------------------------------------
+3.1. CREATE NEW AD WITH ORANGE MONEY PAYMENT
+--------------------------------------------------------------------------------
+Endpoints by Panel:
+- Unified Seller Ads : POST /api/mobile/seller/admanagement/create
+- Product Seller     : POST /mobileapi/product-seller/ads
+- Service Seller     : POST /mobileapi/service-seller/ads
+- Hotel Seller       : POST /mobileapi/hotel-seller/admanagement
+- Restaurant Seller  : POST /mobileapi/restaurant-seller/admanagement
+
+Pass `"paymentMethod": "ORANGE_MONEY"` (and optional `"couponCode"`) in the
+payload (JSON or multipart/form-data on role endpoints):
+- If a 100% discount coupon reduces `payableAmount` to 0, ad is immediately
+  marked `paymentStatus: "COMPLETED"` and `paymentMethod: "COUPON_100_PERCENT"`.
+- Otherwise, backend creates the `SellerAd` in `PENDING` payment state,
+  initiates Orange Money WebPay under the `GENERAL` wallet, and returns:
+  - Top-level (`/api/mobile/seller/admanagement/create`):
+    `adId`, `paymentMethod: "ORANGE_MONEY"`, `paymentUrl`, `omPaymentUrl`,
+    `omOrderId`, `omPayToken`, `finalPaidBudget`.
+  - Role endpoints (`data` object):
+    `data.id`, `data.paymentMethod: "ORANGE_MONEY"`, `data.paymentUrl`,
+    `data.omPaymentUrl`, `data.omOrderId`, `data.omPayToken`, `data.payableAmount`.
+
+--------------------------------------------------------------------------------
+3.2. PAY / RETRY ORANGE MONEY FOR EXISTING UNPAID AD
+--------------------------------------------------------------------------------
+- Universal        : POST /mobileapi/seller/ads/{id}/pay-orangemoney
+- Product Seller   : POST /mobileapi/product-seller/ads/{id}/pay-orangemoney
+- Service Seller   : POST /mobileapi/service-seller/ads/{id}/pay-orangemoney
+- Hotel Seller     : POST /mobileapi/hotel-seller/admanagement/{id}/pay-orangemoney
+- Restaurant       : POST /mobileapi/restaurant-seller/admanagement/{id}/pay-orangemoney
+Params: id = SellerAd ID (UUID)
+
+Request Body (Optional JSON):
+{
+  "forceNewToken": false // Set `true` to regenerate an expired 10-minute WebPay link
+}
+
+Success Response (200 OK):
+{
+  "success": true,
+  "paid": false,
+  "adId": "ad_uuid_7788",
+  "omOrderId": "OM_AD_...",
+  "omPayToken": "f5720dd90620...",
+  "omPaymentUrl": "https://webpayment-ow-sb.orange-money.com/payment/pay_token/...",
+  "currency": "OUV",
+  "reused": false,
+  "payableAmount": 150.00,
+  "paymentStatus": "PENDING",
+  "message": "...",
+  "data": { ... }
+}
+
+--------------------------------------------------------------------------------
+3.3. VERIFY AD PAYMENT STATUS (POLLING)
+--------------------------------------------------------------------------------
+Dedicated Orange Money Endpoints:
+- Universal        : GET /mobileapi/seller/ads/{id}/pay-orangemoney?recheck=true
+- Product Seller   : GET /mobileapi/product-seller/ads/{id}/pay-orangemoney?recheck=true
+- Service Seller   : GET /mobileapi/service-seller/ads/{id}/pay-orangemoney?recheck=true
+- Hotel Seller     : GET /mobileapi/hotel-seller/admanagement/{id}/pay-orangemoney?recheck=true
+- Restaurant       : GET /mobileapi/restaurant-seller/admanagement/{id}/pay-orangemoney?recheck=true
+
+Universal Verify Endpoints (works for Float, AfriMoney & Orange Money):
+- Universal        : GET /mobileapi/seller/ads/{id}/verify-payment?recheck=true
+- Product Seller   : GET /mobileapi/product-seller/ads/{id}/verify-payment?recheck=true
+- Service Seller   : GET /mobileapi/service-seller/ads/{id}/verify-payment?recheck=true
+- Hotel Seller     : GET /mobileapi/hotel-seller/admanagement/{id}/verify-payment?recheck=true
+- Restaurant       : GET /mobileapi/restaurant-seller/admanagement/{id}/verify-payment?recheck=true
+
+Paid Response:
+{
+  "success": true,
+  "paid": true,
+  "title": "Featured Kitchen Promo",
+  "paymentStatus": "COMPLETED",
+  "paymentMethod": "ORANGE_MONEY",
+  "payableAmount": 150.00,
+  "totalBudget": 150.00,
+  "paidAt": "2026-12-21T08:35:00.000Z",
+  "omOrderId": "OM_AD_...",
+  "omPayToken": "f5720dd90620...",
+  "omPaymentUrl": "https://webpayment-.../payment/pay_token/...",
+  "omTxnId": "MP261221.1335.A00055",
+  "status": "PENDING_APPROVAL",
+  "data": { ... }
+}
+Paid condition: `paid === true || paymentStatus === "COMPLETED"`.
+
+--------------------------------------------------------------------------------
+3.4. AD DETAILS & AD LISTS AUDIT FIELDS
+--------------------------------------------------------------------------------
+List & single-detail endpoints for all 4 seller panels:
+- Product Seller    : GET /mobileapi/product-seller/ads & /ads/{id}
+- Service Seller    : GET /mobileapi/service-seller/ads & /ads/{id}
+- Hotel Seller      : GET /mobileapi/hotel-seller/admanagement & /admanagement/{id}
+- Restaurant Seller : GET /mobileapi/restaurant-seller/admanagement & /admanagement/{id}
+
+Every serialized ad includes:
+`paymentMethod`, `paymentStatus`, `payableAmount`, `omOrderId`, `omPayToken`,
+`omTxnId`, `omPaymentUrl`, and `paidAt` alongside `afriTxnId` and `flotOrderId`.
+
+================================================================================
+4. SELLER ORDERS & BOOKINGS AUDIT FIELDS (ALL 4 SELLERS)
+================================================================================
+When customers pay via Orange Money, Seller order/booking lists and detail
+endpoints expose the following fields alongside commission & seller net payouts:
+
+4.1. Product Seller Orders:
+     GET /mobileapi/product-seller/orders
+     GET /mobileapi/product-seller/orders/{id}
+     -> `paymentMethod: "ORANGE_MONEY"`, `paymentStatus`, `omOrderId`, `omTxnId`, `paidAt`
+
+4.2. Service Seller Orders:
+     GET /mobileapi/service-seller/orders
+     GET /mobileapi/service-seller/orders/{id}
+     -> `paymentMethod: "ORANGE_MONEY"`, `paymentStatus`, `omOrderId`, `omTxnId`, `paidAt`
+
+4.3. Hotel Seller Bookings:
+     GET /mobileapi/hotel-seller/bookings
+     GET /mobileapi/hotel-seller/bookings/{id}
+     -> `paymentMethod: "ORANGE_MONEY"`, `paymentStatus`, `omOrderId`, `omTxnId`,
+        `omPaymentUrl`, `paidAt`
+
+4.4. Restaurant Seller Food Orders:
+     GET /mobileapi/restaurant-seller/orders
+     -> `paymentMethod: "ORANGE_MONEY"`, `paymentStatus`, `omOrderId`, `omTxnId`, `paidAt`
+
+Seller UI Display Rule:
+- `paymentMethod === "ORANGE_MONEY"` -> Badge: `"Orange Money (Prepaid)"`
+- Show transaction reference: `omTxnId || omOrderId`.
+
+================================================================================
+5. SUMMARY OF SELLER ENDPOINTS MATRIX
+================================================================================
+Module        Action                    Method  Endpoint
+------------  ------------------------  ------  ----------------------------------------------------------
+Subscription  Unified Checkout (OM/Cpn) POST    /api/mobile/seller/subscription/checkout
+Subscription  Pay Orange Money (Univ)   POST    /mobileapi/seller/subscription/pay-orangemoney
+Subscription  Pay Orange Money (Role)   POST    /mobileapi/{product|service|hotel|restaurant}-seller/subscription/pay-orangemoney
+Subscription  Verify Payment (Univ)     GET     /mobileapi/seller/subscription/verify-payment?purchaseId=...
+Subscription  Verify Payment (Role)     GET     /mobileapi/{product|service|hotel|restaurant}-seller/subscription/verify-payment?purchaseId=...
+Subscription  Current & Queued Packs    GET     /mobileapi/{product|service|hotel|restaurant}-seller/subscription
+Subscription  Subscription History      GET     /api/mobile/seller/subscription/history
+Ads           Create Ad (Unified)       POST    /api/mobile/seller/admanagement/create
+Ads           Create Ad (Prod/Svc)      POST    /mobileapi/{product|service}-seller/ads
+Ads           Create Ad (Hotel/Rest)    POST    /mobileapi/{hotel|restaurant}-seller/admanagement
+Ads           Pay Existing Ad (Univ)    POST    /mobileapi/seller/ads/{id}/pay-orangemoney
+Ads           Pay Existing Ad (P/S)     POST    /mobileapi/{product|service}-seller/ads/{id}/pay-orangemoney
+Ads           Pay Existing Ad (H/R)     POST    /mobileapi/{hotel|restaurant}-seller/admanagement/{id}/pay-orangemoney
+Ads           Verify Ad (OM / All)      GET     /mobileapi/seller/ads/{id}/pay-orangemoney?recheck=true
+                                        GET     /mobileapi/seller/ads/{id}/verify-payment?recheck=true
+Ads           Verify Ad (Role Aliases)  GET     /mobileapi/{product|service}-seller/ads/{id}/verify-payment
+                                        GET     /mobileapi/{hotel|restaurant}-seller/admanagement/{id}/verify-payment
+Orders/Book   Product & Service         GET     /mobileapi/{product|service}-seller/orders & /orders/{id}
+Orders/Book   Hotel Bookings            GET     /mobileapi/hotel-seller/bookings & /bookings/{id}
+Orders/Book   Restaurant Food Orders    GET     /mobileapi/restaurant-seller/orders
+
+================================================================================
+6. ERROR HANDLING & HTTP STATUS CODES REFERENCE
+================================================================================
+- 400 Bad Request          : Missing `planId`/`adId`, invalid coupon, free trial
+                             repurchase attempt, or WebPay rejected request.
+- 401 Unauthorized         : Missing or expired Bearer JWT token.
+- 403 Forbidden            : Token role mismatch or ad/subscription owned by
+                             another seller account.
+- 404 Not Found            : Plan, purchaseId, ad, order, or booking not found.
+- 502 Bad Gateway          : Orange Money WebPay API unreachable or timeout.
+- 500 Internal Server Error: Unexpected server exception.
+================================================================================

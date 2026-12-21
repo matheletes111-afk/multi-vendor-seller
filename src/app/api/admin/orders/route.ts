@@ -107,6 +107,8 @@ export async function GET(request: NextRequest) {
     paymentStatus: o.paymentStatus,
     afriTxnId: (o as any).afriTxnId || null,
     flotOrderId: (o as any).flotOrderId || null,
+    omOrderId: (o as any).omOrderId || null,
+    omTxnId: (o as any).omTxnId || null,
     paidAt: (o as any).paidAt ? (o as any).paidAt.toISOString() : null,
     createdAt: o.createdAt.toISOString(),
     customerName: o.customer?.name ?? null,

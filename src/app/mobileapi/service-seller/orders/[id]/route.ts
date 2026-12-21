@@ -141,6 +141,8 @@ export async function GET(
     afriTxnId: order.afriTxnId,
     afriFtxnId: order.afriFtxnId,
     flotOrderId: order.flotOrderId ?? null,
+    omOrderId: order.omOrderId ?? null,
+    omTxnId: order.omTxnId ?? null,
     ...parseStoredFlotLink(order.flotPaymentLink),
     paidAt: order.paidAt?.toISOString() ?? null,
     shippingFullName: order.shippingFullName,

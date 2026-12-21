@@ -43,6 +43,8 @@ type Ad = {
   paymentStatus?: string
   paymentMethod?: string | null
   flotPaymentLink?: string | null
+  omPaymentUrl?: string | null
+  omOrderId?: string | null
   totalBudget: number
   spentAmount: number
   maxCpc: number
@@ -239,6 +241,8 @@ export function CustomerAdmanagementPageClient() {
                               adId={ad.id}
                               paymentStatus={ad.paymentStatus || "PENDING"}
                               flotPaymentLink={ad.flotPaymentLink}
+                              omPaymentUrl={ad.omPaymentUrl}
+                              omOrderId={ad.omOrderId}
                               onStatusChanged={fetchAds}
                             />
                           )}

@@ -34,6 +34,10 @@ import {
   AFRIMONEY_POLL_TIMEOUT_SECONDS,
   formatPollingCountdown,
 } from "@/components/payments/afrimoney-polling"
+import {
+  OrangeMoneyCheckoutNotice,
+  OrangeMoneyWaitingPanel,
+} from "@/components/payments/orange-money-payment-options"
 
 export interface AdPaymentDialogProps {
   open: boolean
@@ -42,12 +46,14 @@ export interface AdPaymentDialogProps {
   adTitle?: string
   amount?: number | null
   flotPaymentLink?: string | null
-  initialTab?: "afrimoney" | "flot"
+  omPaymentUrl?: string | null
+  omOrderId?: string | null
+  initialTab?: "afrimoney" | "orangemoney" | "flot"
   onSuccess?: () => void
 }
 
 /**
- * Reusable Ad Payment Dialog supporting AfriMoney Push USSD and Float Checkout
+ * Reusable Ad Payment Dialog supporting AfriMoney Push USSD, Orange Money WebPay, and Float Checkout
  */
 export function AdPaymentDialog({
   open,
@@ -56,10 +62,12 @@ export function AdPaymentDialog({
   adTitle,
   amount,
   flotPaymentLink,
+  omPaymentUrl,
+  omOrderId,
   initialTab = "afrimoney",
   onSuccess,
 }: AdPaymentDialogProps) {
-  const [activeTab, setActiveTab] = useState<"afrimoney" | "flot">(initialTab)
+  const [activeTab, setActiveTab] = useState<"afrimoney" | "orangemoney" | "flot">(initialTab)
 
   useEffect(() => {
     if (initialTab) setActiveTab(initialTab)
@@ -98,6 +106,32 @@ export function AdPaymentDialog({
   const flotPollIntervalRef = useRef<NodeJS.Timeout | null>(null)
   const flotPollTimeoutRef = useRef<NodeJS.Timeout | null>(null)
 
+  // Orange Money state
+  const [omState, setOmState] = useState<"idle" | "initiating" | "waiting" | "success" | "error">(
+    omPaymentUrl ? "waiting" : "idle"
+  )
+  const [generatedOm, setGeneratedOm] = useState<{
+    paymentUrl: string
+    omOrderId: string | null
+  } | null>(
+    omPaymentUrl ? { paymentUrl: omPaymentUrl, omOrderId: omOrderId || null } : null
+  )
+  const [omError, setOmError] = useState("")
+  const [isCheckingOm, setIsCheckingOm] = useState(false)
+  const omPollIntervalRef = useRef<NodeJS.Timeout | null>(null)
+  const omPollTimeoutRef = useRef<NodeJS.Timeout | null>(null)
+
+  const stopOrangePolling = () => {
+    if (omPollIntervalRef.current) {
+      clearInterval(omPollIntervalRef.current)
+      omPollIntervalRef.current = null
+    }
+    if (omPollTimeoutRef.current) {
+      clearTimeout(omPollTimeoutRef.current)
+      omPollTimeoutRef.current = null
+    }
+  }
+
   const stopFlotPolling = () => {
     if (flotPollIntervalRef.current) {
       clearInterval(flotPollIntervalRef.current)
@@ -120,6 +154,44 @@ export function AdPaymentDialog({
       pollTimeoutRef.current = null
     }
     stopFlotPolling()
+    stopOrangePolling()
+  }
+
+  const checkOrangePaymentStatus = async (silent = false): Promise<boolean> => {
+    if (!silent) setIsCheckingOm(true)
+    try {
+      const url = `/api/seller/ads/${adId}/pay-orangemoney${silent ? "" : "?recheck=true"}`
+      const res = await fetch(url)
+      const data = await res.json().catch(() => ({}))
+      if (data.paid || data.paymentStatus === "COMPLETED") {
+        stopOrangePolling()
+        setOmState("success")
+        if (onSuccess) onSuccess()
+        return true
+      }
+      if (data.paymentStatus === "FAILED") {
+        stopOrangePolling()
+        setOmState("error")
+        setOmError("Orange Money payment failed or was cancelled. Please try again.")
+        return true
+      }
+      return false
+    } catch {
+      if (!silent) setOmError("Could not check Orange Money status. Please try again.")
+      return false
+    } finally {
+      if (!silent) setIsCheckingOm(false)
+    }
+  }
+
+  const startOrangePolling = () => {
+    stopOrangePolling()
+    omPollIntervalRef.current = setInterval(async () => {
+      await checkOrangePaymentStatus(true)
+    }, AFRIMONEY_POLL_INTERVAL_MS)
+    omPollTimeoutRef.current = setTimeout(() => {
+      stopOrangePolling()
+    }, AFRIMONEY_POLL_TIMEOUT_SECONDS * 1000)
   }
 
   const checkFloatPaymentStatus = async (silent = false): Promise<boolean> => {
@@ -181,8 +253,21 @@ export function AdPaymentDialog({
       }
       setGeneratedFloat(null)
       setFlotError("")
+      if (omState !== "success") {
+        setOmState(omPaymentUrl ? "waiting" : "idle")
+        setOmError("")
+      }
       return
     }
+
+      if (omPaymentUrl) {
+        setGeneratedOm({ paymentUrl: omPaymentUrl, omOrderId: omOrderId || null })
+        if (initialTab === "orangemoney") {
+          setOmState("waiting")
+          startOrangePolling()
+        }
+      }
+      // Re-sync dependency below so updated omPaymentUrl/omOrderId props are reflected
 
     if (adTitle) setDisplayTitle(adTitle)
     if (amount !== undefined && amount !== null) setDisplayAmount(amount)
@@ -199,7 +284,7 @@ export function AdPaymentDialog({
         })
         .catch(() => {})
     }
-  }, [open, adId, adTitle, amount])
+  }, [open, adId, adTitle, amount, omPaymentUrl, omOrderId, initialTab])
 
   // Poll AfriMoney payment status
   const checkAfriPaymentStatus = async (silent = false): Promise<boolean> => {
@@ -355,6 +440,54 @@ export function AdPaymentDialog({
     }
   }
 
+  // Initiate Orange Money WebPay for ad
+  const handleInitiateOrangeMoney = async (forceNewToken = false) => {
+    setOmError("")
+    if (!forceNewToken && generatedOm?.paymentUrl && omState === "waiting") {
+      window.open(generatedOm.paymentUrl, "_blank", "noopener,noreferrer")
+      return
+    }
+
+    setOmState("initiating")
+    try {
+      const res = await fetch(`/api/seller/ads/${adId}/pay-orangemoney`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ forceNewToken }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data.success) {
+        setOmState("error")
+        setOmError(data.error || data.message || "Failed to initialize Orange Money payment")
+        return
+      }
+      if (data.paymentStatus === "COMPLETED" || data.paid || data.payableAmount === 0) {
+        setOmState("success")
+        if (onSuccess) onSuccess()
+        return
+      }
+      if (data.omPaymentUrl) {
+        setGeneratedOm({
+          paymentUrl: data.omPaymentUrl,
+          omOrderId: data.omOrderId || null,
+        })
+        setOmState("waiting")
+        try {
+          window.open(data.omPaymentUrl, "_blank", "noopener,noreferrer")
+        } catch {
+          // User can click the button in modal
+        }
+        startOrangePolling()
+      } else {
+        setOmState("error")
+        setOmError("No Orange Money WebPay link received. Please try again.")
+      }
+    } catch (err: any) {
+      setOmState("error")
+      setOmError(err?.message || "Could not connect to Orange Money gateway")
+    }
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[480px] p-6">
@@ -382,17 +515,21 @@ export function AdPaymentDialog({
 
         <Tabs
           value={activeTab}
-          onValueChange={(val) => setActiveTab(val as "afrimoney" | "flot")}
+          onValueChange={(val) => setActiveTab(val as "afrimoney" | "orangemoney" | "flot")}
           className="w-full mt-2"
         >
-          <TabsList className="grid w-full grid-cols-2">
-            <TabsTrigger value="afrimoney" className="flex items-center gap-1.5 font-semibold text-xs">
-              <Smartphone className="w-3.5 h-3.5 text-orange-500" />
-              AfriMoney (Push USSD)
+          <TabsList className="grid w-full grid-cols-3">
+            <TabsTrigger value="afrimoney" className="flex items-center gap-1 font-semibold text-xs">
+              <Smartphone className="w-3.5 h-3.5 text-emerald-600" />
+              AfriMoney
             </TabsTrigger>
-            <TabsTrigger value="flot" className="flex items-center gap-1.5 font-semibold text-xs">
+            <TabsTrigger value="orangemoney" className="flex items-center gap-1 font-semibold text-xs">
+              <Smartphone className="w-3.5 h-3.5 text-orange-500" />
+              Orange Money
+            </TabsTrigger>
+            <TabsTrigger value="flot" className="flex items-center gap-1 font-semibold text-xs">
               <CreditCard className="w-3.5 h-3.5 text-blue-500" />
-              Float (Card / Online)
+              Float
             </TabsTrigger>
           </TabsList>
 
@@ -533,7 +670,76 @@ export function AdPaymentDialog({
             )}
           </TabsContent>
 
-          {/* TAB 2: Float Checkout */}
+          {/* TAB 2: Orange Money WebPay */}
+          <TabsContent value="orangemoney" className="space-y-4 pt-3">
+            {omState === "success" ? (
+              <div className="p-5 text-center rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-3">
+                <div className="w-12 h-12 bg-emerald-100 dark:bg-emerald-900 rounded-full flex items-center justify-center mx-auto text-emerald-600">
+                  <CheckCircle2 className="w-7 h-7" />
+                </div>
+                <div>
+                  <h4 className="font-bold text-base text-emerald-900 dark:text-emerald-100">
+                    Payment Completed!
+                  </h4>
+                  <p className="text-xs text-emerald-700 dark:text-emerald-300 mt-1">
+                    Your Orange Money transaction was verified and your ad campaign is now active.
+                  </p>
+                </div>
+                <Button
+                  onClick={() => {
+                    onOpenChange(false)
+                    if (onSuccess) onSuccess()
+                  }}
+                  className="w-full bg-emerald-600 hover:bg-emerald-700 text-white"
+                >
+                  Done
+                </Button>
+              </div>
+            ) : omState === "waiting" && generatedOm?.paymentUrl ? (
+              <OrangeMoneyWaitingPanel
+                title="Complete Orange Money Ad Payment"
+                subtitle="Authorize the payment on Orange Money WebPay, then return here."
+                paymentUrl={generatedOm.paymentUrl}
+                orderRef={generatedOm.omOrderId}
+                checking={isCheckingOm}
+                onCheckStatus={() => checkOrangePaymentStatus(false)}
+                onCancel={() => {
+                  stopOrangePolling()
+                  setOmState("idle")
+                }}
+                cancelLabel="Reset / Choose Method"
+              />
+            ) : (
+              <div className="space-y-3">
+                <OrangeMoneyCheckoutNotice compact />
+                {omError && (
+                  <div className="flex items-center gap-2 p-2.5 rounded-md bg-destructive/10 border border-destructive/20 text-destructive text-xs">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{omError}</span>
+                  </div>
+                )}
+                <Button
+                  onClick={() => handleInitiateOrangeMoney(omState === "error")}
+                  disabled={omState === "initiating"}
+                  className="w-full bg-orange-500 hover:bg-orange-600 text-white font-semibold text-sm h-10 shadow-sm"
+                >
+                  {omState === "initiating" ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin mr-2" />
+                      Generating WebPay Link...
+                    </>
+                  ) : (
+                    <>
+                      <ExternalLink className="w-4 h-4 mr-2" />
+                      Pay with Orange Money WebPay
+                    </>
+                  )}
+                </Button>
+              </div>
+            )}
+          </TabsContent>
+
+          {/* TAB 3: Float Checkout */}
           <TabsContent value="flot" className="space-y-3 pt-3">
             <FloatMethodSelector
               value={flotSubType}
@@ -615,6 +821,8 @@ export interface PayNowButtonProps {
   adId: string
   paymentStatus?: string | null
   flotPaymentLink?: string | null
+  omPaymentUrl?: string | null
+  omOrderId?: string | null
   adTitle?: string
   amount?: number | null
   onStatusChanged?: () => void
@@ -626,6 +834,8 @@ export function PayNowButton({
   adId,
   paymentStatus,
   flotPaymentLink,
+  omPaymentUrl,
+  omOrderId,
   adTitle,
   amount,
   onStatusChanged,
@@ -633,7 +843,7 @@ export function PayNowButton({
   className = "",
 }: PayNowButtonProps) {
   const [open, setOpen] = useState(false)
-  const [initialTab, setInitialTab] = useState<"afrimoney" | "flot">("afrimoney")
+  const [initialTab, setInitialTab] = useState<"afrimoney" | "orangemoney" | "flot">("afrimoney")
   const [flotVerifying, setFlotVerifying] = useState(false)
 
   if (paymentStatus === "COMPLETED") {
@@ -645,7 +855,16 @@ export function PayNowButton({
     e.stopPropagation()
     setFlotVerifying(true)
     try {
-      // Check AfriMoney status first (with recheck=true to recover stale/failed transactions if settled)
+      // Check Orange Money status first
+      const omRes = await fetch(`/api/seller/ads/${adId}/pay-orangemoney?recheck=true`)
+      const omData = await omRes.json().catch(() => ({}))
+      if (omData.paid || omData.paymentStatus === "COMPLETED") {
+        if (onStatusChanged) onStatusChanged()
+        alert("Payment verified successfully!")
+        return
+      }
+
+      // Check AfriMoney status next (with recheck=true to recover stale/failed transactions if settled)
       const afriRes = await fetch(`/api/seller/ads/${adId}/pay-afrimoney?recheck=true`)
       const afriData = await afriRes.json().catch(() => ({}))
       if (afriData.paid) {
@@ -674,7 +893,7 @@ export function PayNowButton({
 
   return (
     <>
-      <div className={`inline-flex items-center gap-1.5 ${className}`}>
+      <div className={`inline-flex flex-wrap items-center gap-1.5 ${className}`}>
         <Button
           size={size}
           variant="default"
@@ -682,10 +901,23 @@ export function PayNowButton({
             setInitialTab("afrimoney")
             setOpen(true)
           }}
-          className="bg-orange-600 hover:bg-orange-700 text-white font-medium text-xs shadow-sm h-8 px-2.5 rounded-lg flex items-center gap-1"
+          className="bg-emerald-600 hover:bg-emerald-700 text-white font-medium text-xs shadow-sm h-8 px-2.5 rounded-lg flex items-center gap-1"
         >
           <Smartphone className="w-3.5 h-3.5" />
           Pay with AfriMoney
+        </Button>
+
+        <Button
+          size={size}
+          variant="default"
+          onClick={() => {
+            setInitialTab("orangemoney")
+            setOpen(true)
+          }}
+          className="bg-orange-500 hover:bg-orange-600 text-white font-medium text-xs shadow-sm h-8 px-2.5 rounded-lg flex items-center gap-1"
+        >
+          <Smartphone className="w-3.5 h-3.5" />
+          Orange Money
         </Button>
 
         <Button
@@ -722,6 +954,8 @@ export function PayNowButton({
         adTitle={adTitle}
         amount={amount}
         flotPaymentLink={flotPaymentLink}
+        omPaymentUrl={omPaymentUrl}
+        omOrderId={omOrderId}
         initialTab={initialTab}
         onSuccess={onStatusChanged}
       />

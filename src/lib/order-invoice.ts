@@ -34,6 +34,7 @@ function formatPaymentMethodLabel(
     return "Float (Online / MoMo / Card)"
   }
   if (upper === "AFRIMONEY") return "AfriMoney Mobile Money"
+  if (upper === "ORANGE_MONEY") return "Orange Money WebPay"
   if (upper === "STRIPE") return "Card (Stripe)"
   if (upper === "COD") return "Cash on Delivery"
   return paymentMethod
@@ -447,6 +448,8 @@ export async function formatOrderToInvoices(
       paymentStatus: order.paymentStatus ?? null,
       afriTxnId: order.afriTxnId ?? null,
       flotOrderId: order.flotOrderId ?? null,
+      omOrderId: (order as any).omOrderId ?? null,
+      omTxnId: (order as any).omTxnId ?? null,
       paidAt: order.paidAt ? order.paidAt.toISOString() : null,
       qrToken,
       qrVerifyUrl,

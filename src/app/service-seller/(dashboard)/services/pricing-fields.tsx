@@ -63,7 +63,7 @@ export function PricingFields({
         <Label htmlFor={discountName}>Selling Price / Discounted Price</Label>
         <Input id={discountName} name={discountName} type="number" step="0.01" min="0" placeholder="e.g. 80 (leave 0 or empty for full base price)" defaultValue={defaultDiscount} onChange={(e) => setDiscount(parseFloat(e.target.value) || 0)} />
         <p className="text-[11px] text-muted-foreground">
-          Enter the final price you want to sell (e.g. if Base Price is ₹100 and you enter ₹80, the customer will buy at ₹80).
+          Enter the final price you want to sell (e.g. if Base Price is NLe 100 and you enter NLe 80, the customer will buy at NLe 80).
         </p>
         {discount > basePrice && basePrice > 0 && (
           <p className="text-xs text-destructive font-medium">Selling price cannot exceed base price ({formatCurrency(basePrice)})</p>

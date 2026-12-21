@@ -9,6 +9,11 @@ import {
   type AfriMoneyOutcome,
 } from "@/lib/afrimoney"
 import { verifyFlotPaymentAttempt } from "@/lib/flot"
+import {
+  getOrangeMoneyBucketMsisdn,
+  getOrangeMoneyConfig,
+  queryOrangeMoneyTransactionStatus,
+} from "@/lib/orangemoney"
 import { creditHotelSellerForBooking } from "@/lib/hotel-ledger"
 import {
   notifyFoodOrderConfirmed,
@@ -18,7 +23,7 @@ import {
 } from "@/lib/notifications"
 import { logPaymentEvent } from "@/lib/payment-logger"
 
-export type PaymentGatewayMethod = "AFRIMONEY" | "FLOAT"
+export type PaymentGatewayMethod = "AFRIMONEY" | "FLOAT" | "ORANGE_MONEY"
 
 export interface ReconcileGatewayPaymentInput {
   outcome: Exclude<AfriMoneyOutcome, "PENDING">
@@ -27,6 +32,9 @@ export interface ReconcileGatewayPaymentInput {
   ftxnId?: string | null
   flotOrderId?: string | null
   flotRequestId?: string | null
+  omOrderId?: string | null
+  omPayToken?: string | null
+  omTxnId?: string | null
   payerMsisdn?: string | null
   amount?: number | null
   sourceLabel: string
@@ -64,6 +72,9 @@ export async function reconcileOrderPayment(
     ftxnId,
     flotOrderId,
     flotRequestId,
+    omOrderId,
+    omPayToken,
+    omTxnId,
     payerMsisdn,
     amount,
     sourceLabel,
@@ -93,6 +104,13 @@ export async function reconcileOrderPayment(
               afriTxnId: txnId || order.afriTxnId,
               afriFtxnId: ftxnId || order.afriFtxnId,
               afriMsisdn: payerMsisdn || order.afriMsisdn,
+            }
+          : method === "ORANGE_MONEY"
+          ? {
+              omOrderId: omOrderId || order.omOrderId,
+              omPayToken: omPayToken || order.omPayToken,
+              omTxnId: omTxnId || txnId || order.omTxnId,
+              omMsisdn: payerMsisdn || order.omMsisdn,
             }
           : {
               flotOrderId: flotOrderId || order.flotOrderId,
@@ -152,12 +170,20 @@ export async function reconcileOrderPayment(
         const refLabel =
           method === "FLOAT"
             ? order.flotOrderId || "CONFIRMED"
+            : method === "ORANGE_MONEY"
+            ? omTxnId || txnId || order.omTxnId || order.omOrderId || "CONFIRMED"
             : txnId || order.afriTxnId || "SUCCESS"
+        const methodDisplayLabel =
+          method === "FLOAT"
+            ? "Float card"
+            : method === "ORANGE_MONEY"
+            ? "Orange Money"
+            : "AfriMoney"
         await prisma.orderItemStatusHistory.createMany({
           data: orderLineItems.map((item) => ({
             orderItemId: item.id,
             status: "CONFIRMED",
-            note: `${method === "FLOAT" ? "Float card" : "AfriMoney"} payment verified: ${refLabel}`,
+            note: `${methodDisplayLabel} payment verified: ${refLabel}`,
             location: sourceLabel,
           })),
         }).catch(() => null)
@@ -174,6 +200,8 @@ export async function reconcileOrderPayment(
       const gatewayRef =
         method === "FLOAT"
           ? order.flotOrderId || existingPayment?.gatewayReferenceId
+          : method === "ORANGE_MONEY"
+          ? omTxnId || txnId || order.omTxnId || order.omOrderId || existingPayment?.gatewayReferenceId
           : txnId || order.afriTxnId || existingPayment?.gatewayReferenceId
 
       if (existingPayment) {
@@ -211,6 +239,8 @@ export async function reconcileOrderPayment(
         merchantWallet:
           method === "AFRIMONEY"
             ? order.afriMerchantWallet || getAfriMoneyBucketMsisdn("MAIN")
+            : method === "ORANGE_MONEY"
+            ? order.omMerchantWallet || getOrangeMoneyBucketMsisdn("MAIN")
             : null,
         accountBucket: order.accountBucket || PlatformAccountBucket.MAIN,
         eventType: wasCancelled ? "LATE_RECOVERY" : "COMPLETED",
@@ -219,11 +249,17 @@ export async function reconcileOrderPayment(
         source: sourceLabel,
         channel: input.channel || null,
         amount: Number(amount) || order.totalAmount,
-        payerPhone: payerMsisdn || order.afriMsisdn,
-        gatewayTxnId: txnId || order.afriTxnId,
+        payerPhone: payerMsisdn || order.afriMsisdn || order.omMsisdn,
+        gatewayTxnId:
+          method === "ORANGE_MONEY"
+            ? omTxnId || txnId || order.omTxnId
+            : txnId || order.afriTxnId,
         gatewayFtxnId: ftxnId || order.afriFtxnId,
         flotOrderId: flotOrderId || order.flotOrderId,
         flotRequestId: nextFlotRequestId,
+        omOrderId: omOrderId || order.omOrderId,
+        omPayToken: omPayToken || order.omPayToken,
+        omTxnId: omTxnId || txnId || order.omTxnId,
         gatewayStatusCode: input.gatewayStatusCode || null,
         durationMs: input.durationMs ?? null,
         message:
@@ -246,6 +282,8 @@ export async function reconcileOrderPayment(
       paidAt: now,
       afriTxnId: txnId || order.afriTxnId,
       flotOrderId: order.flotOrderId,
+      omOrderId: omOrderId || order.omOrderId,
+      omTxnId: omTxnId || txnId || order.omTxnId,
       paymentMethod: method,
     }
   }
@@ -262,6 +300,13 @@ export async function reconcileOrderPayment(
             afriTxnId: txnId || order.afriTxnId,
             afriFtxnId: ftxnId || order.afriFtxnId,
             afriMsisdn: payerMsisdn || order.afriMsisdn,
+          }
+        : method === "ORANGE_MONEY"
+        ? {
+            paymentMethod: method,
+            omOrderId: omOrderId || order.omOrderId,
+            omPayToken: omPayToken || order.omPayToken,
+            omTxnId: omTxnId || txnId || order.omTxnId,
           }
         : {}),
     },
@@ -337,6 +382,8 @@ export async function reconcileOrderPayment(
       merchantWallet:
         method === "AFRIMONEY"
           ? order.afriMerchantWallet || getAfriMoneyBucketMsisdn("MAIN")
+          : method === "ORANGE_MONEY"
+          ? order.omMerchantWallet || getOrangeMoneyBucketMsisdn("MAIN")
           : null,
       accountBucket: order.accountBucket || PlatformAccountBucket.MAIN,
       eventType: "FAILED",
@@ -345,11 +392,17 @@ export async function reconcileOrderPayment(
       source: sourceLabel,
       channel: input.channel || null,
       amount: Number(amount) || order.totalAmount,
-      payerPhone: payerMsisdn || order.afriMsisdn,
-      gatewayTxnId: txnId || order.afriTxnId,
+      payerPhone: payerMsisdn || order.afriMsisdn || order.omMsisdn,
+      gatewayTxnId:
+        method === "ORANGE_MONEY"
+          ? omTxnId || txnId || order.omTxnId
+          : txnId || order.afriTxnId,
       gatewayFtxnId: ftxnId || order.afriFtxnId,
       flotOrderId: flotOrderId || order.flotOrderId,
       flotRequestId: flotRequestId ?? order.flotRequestId,
+      omOrderId: omOrderId || order.omOrderId,
+      omPayToken: omPayToken || order.omPayToken,
+      omTxnId: omTxnId || txnId || order.omTxnId,
       gatewayStatusCode: input.gatewayStatusCode || null,
       durationMs: input.durationMs ?? null,
       message: input.message || `Order ${order.orderNumber} payment failed via ${method}`,
@@ -377,7 +430,7 @@ export async function reconcileFoodOrderPayment(
   })
   if (!foodOrder) return null
 
-  const { outcome, method, txnId, ftxnId, flotOrderId, flotRequestId, payerMsisdn } = input
+  const { outcome, method, txnId, ftxnId, flotOrderId, flotRequestId, omOrderId, omPayToken, omTxnId, payerMsisdn } = input
 
   if (outcome === "COMPLETED") {
     const wasCancelled = foodOrder.status === "CANCELLED"
@@ -403,6 +456,13 @@ export async function reconcileFoodOrderPayment(
               afriTxnId: txnId || foodOrder.afriTxnId,
               afriFtxnId: ftxnId || foodOrder.afriFtxnId,
               afriMsisdn: payerMsisdn || foodOrder.afriMsisdn,
+            }
+          : method === "ORANGE_MONEY"
+          ? {
+              omOrderId: omOrderId || foodOrder.omOrderId,
+              omPayToken: omPayToken || foodOrder.omPayToken,
+              omTxnId: omTxnId || txnId || foodOrder.omTxnId,
+              omMsisdn: payerMsisdn || foodOrder.omMsisdn,
             }
           : {
               flotOrderId: flotOrderId || foodOrder.flotOrderId,
@@ -439,6 +499,8 @@ export async function reconcileFoodOrderPayment(
         merchantWallet:
           method === "AFRIMONEY"
             ? foodOrder.afriMerchantWallet || getAfriMoneyBucketMsisdn("MAIN")
+            : method === "ORANGE_MONEY"
+            ? foodOrder.omMerchantWallet || getOrangeMoneyBucketMsisdn("MAIN")
             : null,
         accountBucket: foodOrder.accountBucket || PlatformAccountBucket.MAIN,
         eventType: wasCancelled ? "LATE_RECOVERY" : "COMPLETED",
@@ -447,11 +509,17 @@ export async function reconcileFoodOrderPayment(
         source: input.sourceLabel,
         channel: input.channel || null,
         amount: Number(input.amount) || foodOrder.totalAmount,
-        payerPhone: payerMsisdn || foodOrder.afriMsisdn,
-        gatewayTxnId: txnId || foodOrder.afriTxnId,
+        payerPhone: payerMsisdn || foodOrder.afriMsisdn || foodOrder.omMsisdn,
+        gatewayTxnId:
+          method === "ORANGE_MONEY"
+            ? omTxnId || txnId || foodOrder.omTxnId
+            : txnId || foodOrder.afriTxnId,
         gatewayFtxnId: ftxnId || foodOrder.afriFtxnId,
         flotOrderId: flotOrderId || foodOrder.flotOrderId,
         flotRequestId: nextFlotRequestId,
+        omOrderId: omOrderId || foodOrder.omOrderId,
+        omPayToken: omPayToken || foodOrder.omPayToken,
+        omTxnId: omTxnId || txnId || foodOrder.omTxnId,
         gatewayStatusCode: input.gatewayStatusCode || null,
         durationMs: input.durationMs ?? null,
         message:
@@ -470,6 +538,8 @@ export async function reconcileFoodOrderPayment(
       paidAt: now,
       afriTxnId: txnId || foodOrder.afriTxnId,
       flotOrderId: foodOrder.flotOrderId,
+      omOrderId: omOrderId || foodOrder.omOrderId,
+      omTxnId: omTxnId || txnId || foodOrder.omTxnId,
       paymentMethod: method,
     }
   }
@@ -486,6 +556,13 @@ export async function reconcileFoodOrderPayment(
             afriTxnId: txnId || foodOrder.afriTxnId,
             afriFtxnId: ftxnId || foodOrder.afriFtxnId,
             afriMsisdn: payerMsisdn || foodOrder.afriMsisdn,
+          }
+        : method === "ORANGE_MONEY"
+        ? {
+            paymentMethod: method,
+            omOrderId: omOrderId || foodOrder.omOrderId,
+            omPayToken: omPayToken || foodOrder.omPayToken,
+            omTxnId: omTxnId || txnId || foodOrder.omTxnId,
           }
         : {}),
     },
@@ -556,7 +633,7 @@ export async function reconcileHotelBookingPayment(
   })
   if (!booking) return null
 
-  const { outcome, method, txnId, ftxnId, flotOrderId, flotRequestId, payerMsisdn } = input
+  const { outcome, method, txnId, ftxnId, flotOrderId, flotRequestId, omOrderId, omPayToken, omTxnId, payerMsisdn } = input
 
   if (outcome === "COMPLETED") {
     const wasCancelled = booking.status === "CANCELLED"
@@ -580,6 +657,13 @@ export async function reconcileHotelBookingPayment(
               afriTxnId: txnId || booking.afriTxnId,
               afriFtxnId: ftxnId || booking.afriFtxnId,
               afriMsisdn: payerMsisdn || booking.afriMsisdn,
+            }
+          : method === "ORANGE_MONEY"
+          ? {
+              omOrderId: omOrderId || booking.omOrderId,
+              omPayToken: omPayToken || booking.omPayToken,
+              omTxnId: omTxnId || txnId || booking.omTxnId,
+              omMsisdn: payerMsisdn || booking.omMsisdn,
             }
           : {
               flotOrderId: flotOrderId || booking.flotOrderId,
@@ -630,6 +714,8 @@ export async function reconcileHotelBookingPayment(
         merchantWallet:
           method === "AFRIMONEY"
             ? booking.afriMerchantWallet || getAfriMoneyBucketMsisdn("MAIN")
+            : method === "ORANGE_MONEY"
+            ? booking.omMerchantWallet || getOrangeMoneyBucketMsisdn("MAIN")
             : null,
         accountBucket: booking.accountBucket || PlatformAccountBucket.MAIN,
         eventType: wasCancelled ? "LATE_RECOVERY" : "COMPLETED",
@@ -638,11 +724,17 @@ export async function reconcileHotelBookingPayment(
         source: input.sourceLabel,
         channel: input.channel || null,
         amount: Number(input.amount) || booking.totalPrice,
-        payerPhone: payerMsisdn || booking.afriMsisdn,
-        gatewayTxnId: txnId || booking.afriTxnId,
+        payerPhone: payerMsisdn || booking.afriMsisdn || booking.omMsisdn,
+        gatewayTxnId:
+          method === "ORANGE_MONEY"
+            ? omTxnId || txnId || booking.omTxnId
+            : txnId || booking.afriTxnId,
         gatewayFtxnId: ftxnId || booking.afriFtxnId,
         flotOrderId: flotOrderId || booking.flotOrderId,
         flotRequestId: nextFlotRequestId,
+        omOrderId: omOrderId || booking.omOrderId,
+        omPayToken: omPayToken || booking.omPayToken,
+        omTxnId: omTxnId || txnId || booking.omTxnId,
         gatewayStatusCode: input.gatewayStatusCode || null,
         durationMs: input.durationMs ?? null,
         message:
@@ -671,6 +763,8 @@ export async function reconcileHotelBookingPayment(
       paidAt: updatedBooking.paidAt,
       afriTxnId: txnId || updatedBooking.afriTxnId,
       flotOrderId: updatedBooking.flotOrderId,
+      omOrderId: omOrderId || updatedBooking.omOrderId,
+      omTxnId: omTxnId || txnId || updatedBooking.omTxnId,
       paymentMethod: method,
       data: updatedBooking,
     }
@@ -688,6 +782,13 @@ export async function reconcileHotelBookingPayment(
             afriTxnId: txnId || booking.afriTxnId,
             afriFtxnId: ftxnId || booking.afriFtxnId,
             afriMsisdn: payerMsisdn || booking.afriMsisdn,
+          }
+        : method === "ORANGE_MONEY"
+        ? {
+            paymentMethod: method,
+            omOrderId: omOrderId || booking.omOrderId,
+            omPayToken: omPayToken || booking.omPayToken,
+            omTxnId: omTxnId || txnId || booking.omTxnId,
           }
         : {}),
     },
@@ -844,6 +945,11 @@ export async function verifyCustomerOrderPayment(
       flotOrderId: true,
       flotInternalOrderId: true,
       flotRequestId: true,
+      omOrderId: true,
+      omPayToken: true,
+      omTxnId: true,
+      omMerchantWallet: true,
+      omAmountSent: true,
       updatedAt: true,
     },
   })
@@ -1064,6 +1170,87 @@ export async function verifyCustomerOrderPayment(
     }
   }
 
+  if (order.paymentMethod === "ORANGE_MONEY" && order.omOrderId && order.omPayToken) {
+    const omConfig = getOrangeMoneyConfig(order.accountBucket || order.omMerchantWallet || "MAIN")
+    const recentPoll = !options.allowRecheckFailed
+      ? await prisma.paymentLog.findFirst({
+          where: {
+            correlationKey: `ORDER:${order.id}`,
+            gateway: "ORANGE_MONEY",
+            eventType: "POLL_CHECK",
+            createdAt: { gte: new Date(Date.now() - 8000) },
+          },
+          select: { id: true },
+        })
+      : null
+
+    if (!recentPoll) {
+      const omAmount = order.omAmountSent ?? order.totalAmount
+      const omStatus = await queryOrangeMoneyTransactionStatus(
+        { orderId: order.omOrderId, amount: omAmount, payToken: order.omPayToken },
+        omConfig
+      )
+      if (omStatus.outcome === "COMPLETED") {
+        const res = await reconcileOrderPayment(order.id, {
+          outcome: "COMPLETED",
+          method: "ORANGE_MONEY",
+          omOrderId: order.omOrderId,
+          omPayToken: order.omPayToken,
+          omTxnId: omStatus.txnId,
+          amount: omAmount,
+          sourceLabel,
+          channel,
+          durationMs: omStatus.durationMs,
+          gatewayStatusCode: omStatus.rawStatus,
+          rawMetadata: omStatus.raw,
+        })
+        if (res) return res
+      } else if (omStatus.outcome === "FAILED" && order.paymentStatus === "PENDING") {
+        const res = await reconcileOrderPayment(order.id, {
+          outcome: "FAILED",
+          method: "ORANGE_MONEY",
+          omOrderId: order.omOrderId,
+          omPayToken: order.omPayToken,
+          omTxnId: omStatus.txnId,
+          amount: omAmount,
+          sourceLabel,
+          channel,
+          durationMs: omStatus.durationMs,
+          gatewayStatusCode: omStatus.rawStatus,
+          errorReason: `Orange Money reported ${omStatus.rawStatus}`,
+          rawMetadata: omStatus.raw,
+        })
+        if (res) return res
+      } else {
+        await logPaymentEvent({
+          paymentSection: "ORDER",
+          entityId: order.id,
+          entityRef: order.orderNumber,
+          orderId: order.id,
+          userId: order.customerId,
+          gateway: "ORANGE_MONEY",
+          merchantWallet: order.omMerchantWallet || getOrangeMoneyBucketMsisdn("MAIN"),
+          accountBucket: order.accountBucket || PlatformAccountBucket.MAIN,
+          eventType: "POLL_CHECK",
+          status: "PENDING",
+          previousStatus: order.paymentStatus,
+          source: sourceLabel,
+          channel,
+          amount: omAmount,
+          currency: omConfig.currency,
+          omOrderId: order.omOrderId,
+          omPayToken: order.omPayToken,
+          omTxnId: omStatus.txnId,
+          httpStatus: omStatus.httpStatus,
+          gatewayStatusCode: omStatus.rawStatus,
+          durationMs: omStatus.durationMs,
+          message: `Orange Money verification returned ${omStatus.rawStatus}`,
+          responsePayload: omStatus.raw,
+        })
+      }
+    }
+  }
+
   return {
     success: false,
     paymentStatus: order.paymentStatus,
@@ -1099,6 +1286,11 @@ export async function verifyCustomerFoodOrderPayment(
       flotOrderId: true,
       flotInternalOrderId: true,
       flotRequestId: true,
+      omOrderId: true,
+      omPayToken: true,
+      omTxnId: true,
+      omMerchantWallet: true,
+      omAmountSent: true,
       updatedAt: true,
     },
   })
@@ -1314,6 +1506,87 @@ export async function verifyCustomerFoodOrderPayment(
         durationMs: Date.now() - flotStartedAt,
         errorReason: flotQueryErr?.message || "Float attempt query error",
       })
+    }
+  }
+
+  if (foodOrder.paymentMethod === "ORANGE_MONEY" && foodOrder.omOrderId && foodOrder.omPayToken) {
+    const omConfig = getOrangeMoneyConfig(foodOrder.accountBucket || foodOrder.omMerchantWallet || "MAIN")
+    const recentPoll = !options.allowRecheckFailed
+      ? await prisma.paymentLog.findFirst({
+          where: {
+            correlationKey: `FOOD_ORDER:${foodOrder.id}`,
+            gateway: "ORANGE_MONEY",
+            eventType: "POLL_CHECK",
+            createdAt: { gte: new Date(Date.now() - 8000) },
+          },
+          select: { id: true },
+        })
+      : null
+
+    if (!recentPoll) {
+      const omAmount = foodOrder.omAmountSent ?? foodOrder.totalAmount
+      const omStatus = await queryOrangeMoneyTransactionStatus(
+        { orderId: foodOrder.omOrderId, amount: omAmount, payToken: foodOrder.omPayToken },
+        omConfig
+      )
+      if (omStatus.outcome === "COMPLETED") {
+        const res = await reconcileFoodOrderPayment(foodOrder.id, {
+          outcome: "COMPLETED",
+          method: "ORANGE_MONEY",
+          omOrderId: foodOrder.omOrderId,
+          omPayToken: foodOrder.omPayToken,
+          omTxnId: omStatus.txnId,
+          amount: omAmount,
+          sourceLabel,
+          channel,
+          durationMs: omStatus.durationMs,
+          gatewayStatusCode: omStatus.rawStatus,
+          rawMetadata: omStatus.raw,
+        })
+        if (res) return res
+      } else if (omStatus.outcome === "FAILED" && foodOrder.paymentStatus === "PENDING") {
+        const res = await reconcileFoodOrderPayment(foodOrder.id, {
+          outcome: "FAILED",
+          method: "ORANGE_MONEY",
+          omOrderId: foodOrder.omOrderId,
+          omPayToken: foodOrder.omPayToken,
+          omTxnId: omStatus.txnId,
+          amount: omAmount,
+          sourceLabel,
+          channel,
+          durationMs: omStatus.durationMs,
+          gatewayStatusCode: omStatus.rawStatus,
+          errorReason: `Orange Money reported ${omStatus.rawStatus}`,
+          rawMetadata: omStatus.raw,
+        })
+        if (res) return res
+      } else {
+        await logPaymentEvent({
+          paymentSection: "FOOD_ORDER",
+          entityId: foodOrder.id,
+          entityRef: foodOrder.orderNumber,
+          foodOrderId: foodOrder.id,
+          userId: foodOrder.customerId,
+          gateway: "ORANGE_MONEY",
+          merchantWallet: foodOrder.omMerchantWallet || getOrangeMoneyBucketMsisdn("MAIN"),
+          accountBucket: foodOrder.accountBucket || PlatformAccountBucket.MAIN,
+          eventType: "POLL_CHECK",
+          status: "PENDING",
+          previousStatus: foodOrder.paymentStatus,
+          source: sourceLabel,
+          channel,
+          amount: omAmount,
+          currency: omConfig.currency,
+          omOrderId: foodOrder.omOrderId,
+          omPayToken: foodOrder.omPayToken,
+          omTxnId: omStatus.txnId,
+          httpStatus: omStatus.httpStatus,
+          gatewayStatusCode: omStatus.rawStatus,
+          durationMs: omStatus.durationMs,
+          message: `Orange Money verification returned ${omStatus.rawStatus}`,
+          responsePayload: omStatus.raw,
+        })
+      }
     }
   }
 
@@ -1555,6 +1828,87 @@ export async function verifyCustomerHotelBookingPayment(
         durationMs: Date.now() - flotStartedAt,
         errorReason: flotQueryErr?.message || "Float attempt query error",
       })
+    }
+  }
+
+  if (booking.paymentMethod === "ORANGE_MONEY" && booking.omOrderId && booking.omPayToken) {
+    const omConfig = getOrangeMoneyConfig(booking.accountBucket || booking.omMerchantWallet || "MAIN")
+    const recentPoll = !options.allowRecheckFailed
+      ? await prisma.paymentLog.findFirst({
+          where: {
+            correlationKey: `HOTEL_BOOKING:${booking.id}`,
+            gateway: "ORANGE_MONEY",
+            eventType: "POLL_CHECK",
+            createdAt: { gte: new Date(Date.now() - 8000) },
+          },
+          select: { id: true },
+        })
+      : null
+
+    if (!recentPoll) {
+      const omAmount = booking.omAmountSent ?? booking.totalPrice
+      const omStatus = await queryOrangeMoneyTransactionStatus(
+        { orderId: booking.omOrderId, amount: omAmount, payToken: booking.omPayToken },
+        omConfig
+      )
+      if (omStatus.outcome === "COMPLETED") {
+        const res = await reconcileHotelBookingPayment(booking.id, {
+          outcome: "COMPLETED",
+          method: "ORANGE_MONEY",
+          omOrderId: booking.omOrderId,
+          omPayToken: booking.omPayToken,
+          omTxnId: omStatus.txnId,
+          amount: omAmount,
+          sourceLabel,
+          channel,
+          durationMs: omStatus.durationMs,
+          gatewayStatusCode: omStatus.rawStatus,
+          rawMetadata: omStatus.raw,
+        })
+        if (res) return res
+      } else if (omStatus.outcome === "FAILED" && booking.paymentStatus === "PENDING") {
+        const res = await reconcileHotelBookingPayment(booking.id, {
+          outcome: "FAILED",
+          method: "ORANGE_MONEY",
+          omOrderId: booking.omOrderId,
+          omPayToken: booking.omPayToken,
+          omTxnId: omStatus.txnId,
+          amount: omAmount,
+          sourceLabel,
+          channel,
+          durationMs: omStatus.durationMs,
+          gatewayStatusCode: omStatus.rawStatus,
+          errorReason: `Orange Money reported ${omStatus.rawStatus}`,
+          rawMetadata: omStatus.raw,
+        })
+        if (res) return res
+      } else {
+        await logPaymentEvent({
+          paymentSection: "HOTEL_BOOKING",
+          entityId: booking.id,
+          entityRef: booking.id,
+          hotelBookingId: booking.id,
+          userId: booking.userId,
+          gateway: "ORANGE_MONEY",
+          merchantWallet: booking.omMerchantWallet || getOrangeMoneyBucketMsisdn("MAIN"),
+          accountBucket: booking.accountBucket || PlatformAccountBucket.MAIN,
+          eventType: "POLL_CHECK",
+          status: "PENDING",
+          previousStatus: booking.paymentStatus,
+          source: sourceLabel,
+          channel,
+          amount: omAmount,
+          currency: omConfig.currency,
+          omOrderId: booking.omOrderId,
+          omPayToken: booking.omPayToken,
+          omTxnId: omStatus.txnId,
+          httpStatus: omStatus.httpStatus,
+          gatewayStatusCode: omStatus.rawStatus,
+          durationMs: omStatus.durationMs,
+          message: `Orange Money verification returned ${omStatus.rawStatus}`,
+          responsePayload: omStatus.raw,
+        })
+      }
     }
   }
 

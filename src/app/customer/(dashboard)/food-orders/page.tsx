@@ -51,6 +51,8 @@ type FoodOrderDetails = {
   paymentStatus?: string
   afriTxnId?: string | null
   flotOrderId?: string | null
+  omOrderId?: string | null
+  omTxnId?: string | null
   paidAt?: string | null
   createdAt: string
   deliveryFullName: string
@@ -431,9 +433,21 @@ export default function CustomerFoodOrdersPage() {
                                         <div className="flex justify-between items-center">
                                           <span className="text-slate-500">Method:</span>
                                           <span className="font-bold text-slate-800">
-                                            {details.paymentMethod === "FLOAT" ? "💳 Float" : details.paymentMethod === "AFRIMONEY" ? "AfriMoney (Prepaid)" : (details.paymentMethod || "Cash on Delivery")}
+                                            {details.paymentMethod === "FLOAT"
+                                              ? "💳 Float"
+                                              : details.paymentMethod === "ORANGE_MONEY"
+                                              ? "Orange Money (Prepaid)"
+                                              : details.paymentMethod === "AFRIMONEY"
+                                              ? "AfriMoney (Prepaid)"
+                                              : (details.paymentMethod || "Cash on Delivery")}
                                           </span>
                                         </div>
+                                        {(details.omTxnId || details.omOrderId) && (
+                                          <div className="flex justify-between items-center text-[11px] text-orange-600 font-mono">
+                                            <span>Orange Money Ref:</span>
+                                            <span className="font-bold">{details.omTxnId || details.omOrderId}</span>
+                                          </div>
+                                        )}
                                         {details.afriTxnId && (
                                           <div className="flex justify-between items-center text-[11px] text-slate-500">
                                             <span>Txn ID:</span>

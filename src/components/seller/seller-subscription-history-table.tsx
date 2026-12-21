@@ -21,6 +21,9 @@ export type SubscriptionHistoryItem = {
   afriMsisdn?: string | null
   flotOrderId?: string | null
   flotPaymentLink?: string | null
+  omOrderId?: string | null
+  omTxnId?: string | null
+  omPaymentUrl?: string | null
   originalTransactionId?: string | null
   latestTransactionId?: string | null
   periodStart?: string | Date | null
@@ -108,11 +111,27 @@ export function SellerSubscriptionHistoryTable() {
                   {(() => {
                     const method = (item.paymentMethod || "").toUpperCase();
                     const provider = (item.provider || "").toLowerCase();
+                    const isOrange = method === "ORANGE_MONEY" || provider === "orange_money" || Boolean(item.omTxnId) || Boolean(item.omOrderId);
                     const isAfri = method === "AFRIMONEY" || provider === "afrimoney" || Boolean(item.afriTxnId) || Boolean(item.afriFtxnId) || Boolean(item.afriMsisdn);
                     const isFlot = method === "FLOAT" || provider === "flot" || provider === "float" || Boolean(item.flotOrderId);
                     const isApple = provider === "apple_iap" || Boolean(item.latestTransactionId) || Boolean(item.originalTransactionId);
                     const isStripe = provider === "stripe";
                     const isCoupon = Boolean(item.couponCode) && (item.finalPaidAmount === 0 || item.paidPrice === 0);
+
+                    if (isOrange) {
+                      return (
+                        <div className="flex flex-col gap-0.5">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-orange-50 text-orange-800 dark:bg-orange-950/40 dark:text-orange-300 border border-orange-200 dark:border-orange-800 w-fit">
+                            <span>🟠</span> Orange Money
+                          </span>
+                          {(item.omTxnId || item.omOrderId) && (
+                            <span className="text-[10px] text-slate-400 font-mono truncate max-w-[130px]" title={item.omTxnId || item.omOrderId || ""}>
+                              {item.omTxnId || item.omOrderId}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    }
 
                     if (isAfri) {
                       return (

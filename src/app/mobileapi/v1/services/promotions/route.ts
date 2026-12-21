@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { shuffleArray } from "@/lib/utils"
 import { getRequestPublicOrigin, toFirstPublicMediaUrl } from "@/lib/media-url"
+import { activeProductSellerWhere } from "@/lib/subscriptions"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
@@ -17,10 +18,7 @@ export async function GET(request: NextRequest) {
     const where: any = {
       isActive: true,
       isDeleted: false,
-      seller: {
-        isApproved: true,
-        isSuspended: false,
-      },
+      seller: activeProductSellerWhere(),
       OR: [
         { discount: { gt: 0 } },
         { basePrice: { lte: maxPriceFilter || 999 } },
@@ -85,59 +83,6 @@ export async function GET(request: NextRequest) {
 
     const randomizedPromoServices = shuffleArray(promoServices).slice(0, limit)
 
-
-    // Fallback preview items if DB has no discounted services yet
-    if (randomizedPromoServices.length === 0) {
-      const fallbacks = [
-        {
-          service_id: "srv_promo_1",
-          title: "Full AC Deep Cleaning & Sanitization",
-          slug: "ac-deep-cleaning",
-          category_name: "AC Services",
-          image_url: "https://images.unsplash.com/photo-1621905251189-08b45d6a269e?auto=format&fit=crop&w=400&q=80",
-          current_price: 79,
-          original_price: 150,
-          discount_percentage: 47,
-          discount_tag: "47% OFF",
-          duration_mins: 60,
-          rating: 0.0,
-          averageRating: 0.0,
-          review_count: 0,
-          reviewCount: 0,
-          totalReviews: 0,
-          reviewsCount: 0,
-        },
-        {
-          service_id: "srv_promo_2",
-          title: "Express Home Plumbing Check",
-          slug: "express-home-plumbing",
-          category_name: "Plumbing",
-          image_url: "https://images.unsplash.com/photo-1585704032915-c3400ca199e7?auto=format&fit=crop&w=400&q=80",
-          current_price: 49,
-          original_price: 99,
-          discount_percentage: 50,
-          discount_tag: "50% OFF",
-          duration_mins: 45,
-          rating: 0.0,
-          averageRating: 0.0,
-          review_count: 0,
-          reviewCount: 0,
-          totalReviews: 0,
-          reviewsCount: 0,
-        },
-      ]
-      return NextResponse.json(
-        {
-          success: true,
-          data: shuffleArray(fallbacks),
-        },
-        {
-          headers: {
-            "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
-          },
-        }
-      )
-    }
 
     return NextResponse.json(
       {

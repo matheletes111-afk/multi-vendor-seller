@@ -7,6 +7,7 @@ import { Badge } from "@/ui/badge"
 import { Button } from "@/ui/button"
 import { formatCurrency, cn } from "@/lib/utils"
 import { PageLoader } from "@/components/ui/page-loader"
+import { NleIcon } from "@/components/ui/nle-icon"
 import { MonthlyBarChart, type MonthlyAnalyticItem } from "@/components/admin/dashboard/monthly-bar-chart"
 import { AddSellerModal } from "@/components/admin/sellers/add-seller-modal"
 import {
@@ -18,11 +19,9 @@ import {
   Building2,
   Bike,
   ShoppingCart,
-  DollarSign,
   AlertCircle,
   ArrowRight,
   CreditCard,
-  BadgeDollarSign,
   TrendingUp,
   Plus,
   RefreshCw,
@@ -536,7 +535,7 @@ export function AdminDashboardClient() {
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-2">
-            <DollarSign className="h-4 w-4 text-emerald-600" />
+            <NleIcon className="h-4 text-emerald-600 text-xs" />
             Financial Performance & Marketplace Turnover
           </h2>
         </div>
@@ -548,13 +547,13 @@ export function AdminDashboardClient() {
               <div className="flex items-center justify-between">
                 <div>
                   <CardTitle className="text-base font-bold flex items-center gap-2 text-foreground">
-                    <DollarSign className="h-5 w-5 text-emerald-500" />
+                    <NleIcon className="h-5 text-emerald-500 text-xs" />
                     Platform Direct Revenue
                   </CardTitle>
                   <CardDescription className="text-xs font-medium">Subscriptions & direct ad revenues</CardDescription>
                 </div>
-                <div className="p-2.5 bg-emerald-500/10 text-emerald-600 rounded-2xl group-hover:scale-110 transition-transform">
-                  <DollarSign className="h-5 w-5" />
+                <div className="p-2.5 bg-emerald-500/10 text-emerald-600 rounded-2xl group-hover:scale-110 transition-transform flex items-center justify-center">
+                  <NleIcon className="h-5 text-xs" />
                 </div>
               </div>
             </CardHeader>
@@ -596,13 +595,13 @@ export function AdminDashboardClient() {
               <div className="flex items-center justify-between">
                 <div>
                   <CardTitle className="text-base font-bold flex items-center gap-2 text-foreground">
-                    <BadgeDollarSign className="h-5 w-5 text-orange-500" />
+                    <NleIcon variant="badge" className="h-5 text-orange-500 text-[10px]" />
                     Ad Promotion Revenue
                   </CardTitle>
                   <CardDescription className="text-xs font-medium">Income from sponsored placements</CardDescription>
                 </div>
-                <div className="p-2.5 bg-orange-500/10 text-orange-600 rounded-2xl group-hover:scale-110 transition-transform">
-                  <BadgeDollarSign className="h-5 w-5" />
+                <div className="p-2.5 bg-orange-500/10 text-orange-600 rounded-2xl group-hover:scale-110 transition-transform flex items-center justify-center">
+                  <NleIcon variant="badge" className="h-5 text-[10px]" />
                 </div>
               </div>
             </CardHeader>

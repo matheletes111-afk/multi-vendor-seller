@@ -658,11 +658,27 @@ export function SubscriptionsClient() {
                         {(() => {
                           const method = (subscription.paymentMethod || "").toUpperCase();
                           const provider = (subscription.provider || "").toLowerCase();
+                          const isOrange = method === "ORANGE_MONEY" || provider === "orange_money" || Boolean(subscription.omTxnId) || Boolean(subscription.omOrderId);
                           const isAfri = method === "AFRIMONEY" || provider === "afrimoney" || Boolean(subscription.afriTxnId) || Boolean(subscription.afriFtxnId) || Boolean(subscription.afriMsisdn);
                           const isFlot = method === "FLOAT" || provider === "flot" || provider === "float" || Boolean(subscription.flotOrderId);
                           const isApple = provider === "apple_iap" || Boolean(subscription.latestTransactionId) || Boolean(subscription.originalTransactionId);
                           const isStripe = provider === "stripe";
                           const isCoupon = Boolean(subscription.couponCode) && (subscription.finalPaidAmount === 0 || subscription.paidPrice === 0);
+
+                          if (isOrange) {
+                            return (
+                              <div className="flex flex-col gap-0.5">
+                                <span className="text-[10px] font-bold text-orange-800 dark:text-orange-300 bg-orange-50 dark:bg-orange-950/40 border border-orange-300 dark:border-orange-700 px-1.5 py-0.5 rounded w-fit inline-flex items-center gap-1">
+                                  <span>🟠</span> Orange Money
+                                </span>
+                                {(subscription.omTxnId || subscription.omOrderId) && (
+                                  <span className="text-[9px] font-mono text-slate-400 truncate max-w-[130px]" title={subscription.omTxnId || subscription.omOrderId || ""}>
+                                    {subscription.omTxnId || subscription.omOrderId}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          }
 
                           if (isAfri) {
                             return (
@@ -856,6 +872,8 @@ export function SubscriptionsClient() {
                   selectedSubForLogs.afriFtxnId ||
                   selectedSubForLogs.afriTxnId ||
                   selectedSubForLogs.flotOrderId ||
+                  selectedSubForLogs.omTxnId ||
+                  selectedSubForLogs.omOrderId ||
                   selectedSubForLogs.id
                 }
                 title="Subscription Lifecycle Timeline"

@@ -73,6 +73,8 @@ export async function GET(
       paymentStatus: order.paymentStatus,
       afriTxnId: order.afriTxnId,
       flotOrderId: order.flotOrderId,
+      omOrderId: order.omOrderId,
+      omTxnId: order.omTxnId,
       flotPaymentLink: order.flotPaymentLink,
       paidAt: order.paidAt,
       createdAt: order.createdAt,

@@ -30,6 +30,8 @@ type Booking = {
   paymentStatus?: string | null
   afriTxnId?: string | null
   flotOrderId?: string | null
+  omOrderId?: string | null
+  omTxnId?: string | null
   paidAt?: string | null
   payoutReference?: string | null
   payoutDisbursedAt?: string | null
@@ -261,6 +263,10 @@ function HotelSellerBookingsClient() {
                           <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200">
                             💳 Float
                           </span>
+                        ) : booking.paymentMethod === "ORANGE_MONEY" || booking.omTxnId || booking.omOrderId ? (
+                          <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-800 border border-orange-200">
+                            🟠 Orange Money
+                          </span>
                         ) : booking.paymentMethod === "AFRIMONEY" || booking.afriTxnId ? (
                           <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
                             📱 AfriMoney
@@ -406,13 +412,25 @@ function HotelSellerBookingsClient() {
                 <div className="flex justify-between text-xs">
                   <span>Payment Method:</span>
                   <span className="font-bold text-slate-900">
-                    {selectedBooking.paymentMethod === "FLOAT" ? "💳 Float" : selectedBooking.paymentMethod === "AFRIMONEY" ? "AfriMoney (Prepaid)" : (selectedBooking.paymentMethod || "Cash on Arrival")}
+                    {selectedBooking.paymentMethod === "FLOAT"
+                      ? "💳 Float"
+                      : selectedBooking.paymentMethod === "ORANGE_MONEY"
+                      ? "Orange Money (Prepaid)"
+                      : selectedBooking.paymentMethod === "AFRIMONEY"
+                      ? "AfriMoney (Prepaid)"
+                      : (selectedBooking.paymentMethod || "Cash on Arrival")}
                   </span>
                 </div>
                 <div className="flex justify-between text-xs">
                   <span>Payment Status:</span>
-                  <span className={`font-bold uppercase ${selectedBooking.paymentMethod === "FLOAT" ? "text-blue-600" : "text-slate-900"}`}>{selectedBooking.paymentStatus || "PENDING"}</span>
+                  <span className={`font-bold uppercase ${selectedBooking.paymentMethod === "FLOAT" ? "text-blue-600" : selectedBooking.paymentMethod === "ORANGE_MONEY" ? "text-orange-600" : "text-slate-900"}`}>{selectedBooking.paymentStatus || "PENDING"}</span>
                 </div>
+                {(selectedBooking.omTxnId || selectedBooking.omOrderId) && (
+                  <div className="flex justify-between text-xs text-orange-700 font-mono">
+                    <span>Orange Money Ref:</span>
+                    <span>{selectedBooking.omTxnId || selectedBooking.omOrderId}</span>
+                  </div>
+                )}
                 {selectedBooking.afriTxnId && (
                   <div className="flex justify-between text-xs text-slate-500 font-mono">
                     <span>AfriMoney Txn ID:</span>

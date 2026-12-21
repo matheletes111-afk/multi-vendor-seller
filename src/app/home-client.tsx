@@ -165,29 +165,35 @@ export function HomeClient() {
   const categoryScrollRef = useRef<HTMLDivElement>(null);
   const recentScrollRef = useRef<HTMLDivElement>(null);
 
+  const prioritizedProducts = useMemo<Product[]>(() => {
+    const discounted = randomProducts.filter((p) => (p.discount ?? 0) > 0 && (p.basePrice ?? 0) > 0)
+    const regular = randomProducts.filter((p) => !((p.discount ?? 0) > 0 && (p.basePrice ?? 0) > 0))
+    return [...discounted, ...regular]
+  }, [randomProducts]);
+
   // Dedicated partitioned non-overlapping slices for each home section (Zero duplicates across sections)
   const shopDiscountProducts = useMemo<Product[]>(() => {
-    if (randomProducts.length >= 24) return randomProducts.slice(0, 6);
-    return randomProducts.slice(0, Math.min(6, randomProducts.length));
-  }, [randomProducts]);
+    if (prioritizedProducts.length >= 24) return prioritizedProducts.slice(0, 6);
+    return prioritizedProducts.slice(0, Math.min(6, prioritizedProducts.length));
+  }, [prioritizedProducts]);
 
   const megaSaleProducts = useMemo<Product[]>(() => {
-    if (randomProducts.length >= 24) return randomProducts.slice(6, 10);
-    if (randomProducts.length > 6) return randomProducts.slice(6, 10);
-    return randomProducts.slice(0, 4);
-  }, [randomProducts]);
+    if (prioritizedProducts.length >= 24) return prioritizedProducts.slice(6, 10);
+    if (prioritizedProducts.length > 6) return prioritizedProducts.slice(6, 10);
+    return prioritizedProducts.slice(0, 4);
+  }, [prioritizedProducts]);
 
   const dealsOfTheDayProducts = useMemo<Product[]>(() => {
-    if (randomProducts.length >= 24) return randomProducts.slice(10, 18);
-    if (randomProducts.length > 10) return randomProducts.slice(10, 18);
-    return randomProducts.slice(0, 8);
-  }, [randomProducts]);
+    if (prioritizedProducts.length >= 24) return prioritizedProducts.slice(10, 18);
+    if (prioritizedProducts.length > 10) return prioritizedProducts.slice(10, 18);
+    return prioritizedProducts.slice(0, 8);
+  }, [prioritizedProducts]);
 
   // Recommended for You section products (remaining pool, completely distinct from above sections)
   const displayRecommendedProducts = useMemo<Product[]>(() => {
-    if (randomProducts.length >= 24) return randomProducts.slice(18);
-    return randomProducts || [];
-  }, [randomProducts]);
+    if (prioritizedProducts.length >= 24) return prioritizedProducts.slice(18);
+    return prioritizedProducts || [];
+  }, [prioritizedProducts]);
 
   // Persistent Countdown Timer for Deals of the Day (stored in localStorage)
   const [timeLeft, setTimeLeft] = useState({ hours: 8, minutes: 42, seconds: 15 });
@@ -787,7 +793,7 @@ export function HomeClient() {
                                 {timeLabel}
                               </span>
                               <div className="absolute right-2 top-2 z-10">
-                                <WishlistButton productId={p.id} name={p.name} image={imgSrc} price={p.basePrice} />
+                                <WishlistButton productId={p.id} name={p.name} image={imgSrc} price={finalPrice} />
                               </div>
                               <Link href={`/product/${p.id}`} className="block h-full w-full">
                                 <img
@@ -897,8 +903,8 @@ export function HomeClient() {
                               <Truck className="h-4 w-4 text-amber-700" />
                             </div>
                             <div className="flex flex-col min-w-0">
-                              <span className="text-[11px] font-extrabold text-slate-900 truncate">Express Delivery</span>
-                              <span className="text-[9px] text-slate-500 truncate">Available Today</span>
+                              <span className="text-[11px] font-extrabold text-slate-900 truncate">Tracked Delivery</span>
+                              <span className="text-[9px] text-slate-500 truncate">Nationwide Shipping</span>
                             </div>
                           </div>
 
@@ -963,7 +969,8 @@ export function HomeClient() {
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
                 {shopDiscountProducts.map((p, idx) => {
                   const finalPrice = Math.max(0, (p.basePrice ?? 0) - (p.discount ?? 0));
-                  const originalPrice = p.basePrice > finalPrice ? p.basePrice : finalPrice * 1.5;
+                  const hasDiscount = (p.discount ?? 0) > 0 && (p.basePrice ?? 0) > finalPrice;
+                  const discountPct = hasDiscount ? Math.round(((p.discount ?? 0) / p.basePrice) * 100) : 0;
                   const imgSrc = getProductImg(p.images?.[0], idx);
                   return (
                     <Link
@@ -972,11 +979,13 @@ export function HomeClient() {
                       className="group flex flex-col overflow-hidden rounded-xl border border-slate-200/80 bg-white p-2.5 shadow-sm transition-all hover:border-blue-300 hover:shadow-lg hover:-translate-y-0.5"
                     >
                       <div className="relative aspect-square w-full overflow-hidden rounded-lg bg-slate-100">
-                        <span className="absolute left-1.5 top-1.5 z-10 rounded bg-red-600 px-1.5 py-0.5 text-[9px] font-extrabold text-white shadow">
-                          -50% OFF
-                        </span>
+                        {hasDiscount && discountPct > 0 && (
+                          <span className="absolute left-1.5 top-1.5 z-10 rounded bg-red-600 px-1.5 py-0.5 text-[9px] font-extrabold text-white shadow">
+                            -{discountPct}% OFF
+                          </span>
+                        )}
                         <div className="absolute right-1.5 top-1.5 z-10">
-                          <WishlistButton productId={p.id} name={p.name} image={imgSrc} price={p.basePrice} />
+                          <WishlistButton productId={p.id} name={p.name} image={imgSrc} price={finalPrice} />
                         </div>
                         <img
                           src={imgSrc}
@@ -996,9 +1005,11 @@ export function HomeClient() {
                           <span className="text-xs font-black text-blue-600 truncate whitespace-nowrap">
                             {formatCurrency(finalPrice)}
                           </span>
-                          <span className="text-[10px] text-slate-400 line-through truncate whitespace-nowrap">
-                            {formatCurrency(originalPrice)}
-                          </span>
+                          {hasDiscount && (
+                            <span className="text-[10px] text-slate-400 line-through truncate whitespace-nowrap">
+                              {formatCurrency(p.basePrice)}
+                            </span>
+                          )}
                         </div>
                         <div className="mt-2">
                           <AddToCartButton
@@ -1139,7 +1150,17 @@ export function HomeClient() {
                     </div>
 
                     <h2 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight leading-tight bg-gradient-to-r from-white via-slate-100 to-amber-200 bg-clip-text text-transparent">
-                      Big Savings & Special Offers | Up to {randomProducts.length > 0 ? Math.max(50, ...randomProducts.map(p => Math.round(((p.discount || (p.basePrice * 0.5)) / (p.basePrice || (p.discount || 1) * 2)) * 100))) : 50}% Off Everything
+                      {(() => {
+                        const maxRealDiscountPct = randomProducts.reduce((max, p) => {
+                          if ((p.discount ?? 0) > 0 && (p.basePrice ?? 0) > 0) {
+                            return Math.max(max, Math.round((p.discount / p.basePrice) * 100));
+                          }
+                          return max;
+                        }, 0);
+                        return maxRealDiscountPct > 0
+                          ? `Big Savings & Special Offers | Up to ${maxRealDiscountPct}% Off Selected Items`
+                          : "Big Savings & Special Offers | Top Marketplace Picks";
+                      })()}
                     </h2>
 
                     <p className="mt-3 text-sm sm:text-base text-slate-300 leading-relaxed max-w-xl">
@@ -1178,9 +1199,8 @@ export function HomeClient() {
               <div className="mt-6 grid grid-cols-2 gap-4 sm:grid-cols-2 md:grid-cols-4">
                 {megaSaleProducts.map((p, idx) => {
                   const finalPrice = Math.max(0, (p.basePrice ?? 0) - (p.discount ?? 0));
-                  const savings = p.discount > 0 ? p.discount : Math.round((p.basePrice || finalPrice * 2) * 0.5);
-                  const originalPrice = (p.basePrice > finalPrice ? p.basePrice : finalPrice + savings);
-                  const discountPct = Math.min(75, Math.max(25, Math.round((savings / originalPrice) * 100)));
+                  const hasDiscount = (p.discount ?? 0) > 0 && (p.basePrice ?? 0) > finalPrice;
+                  const discountPct = hasDiscount ? Math.round(((p.discount ?? 0) / p.basePrice) * 100) : 0;
                   const imgSrc = getProductImg(p.images?.[0], idx + 3);
                   return (
                     <Link
@@ -1189,9 +1209,11 @@ export function HomeClient() {
                       className="group flex flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-sm transition-all duration-300 hover:border-amber-300 hover:shadow-xl hover:-translate-y-1"
                     >
                       <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-slate-100">
-                        <span className="absolute left-2.5 top-2.5 z-10 rounded-full bg-red-600 px-2.5 py-0.5 text-[10px] font-black text-white shadow-md">
-                          -{discountPct}% OFF
-                        </span>
+                        {hasDiscount && discountPct > 0 && (
+                          <span className="absolute left-2.5 top-2.5 z-10 rounded-full bg-red-600 px-2.5 py-0.5 text-[10px] font-black text-white shadow-md">
+                            -{discountPct}% OFF
+                          </span>
+                        )}
                         <img
                           src={imgSrc}
                           alt={p.name}
@@ -1211,11 +1233,15 @@ export function HomeClient() {
                         <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-1 flex-wrap">
                           <div>
                             <span className="text-sm sm:text-base font-black text-red-600 mr-1.5">{formatCurrency(finalPrice)}</span>
-                            <span className="text-xs text-slate-400 line-through">{formatCurrency(originalPrice)}</span>
+                            {hasDiscount && (
+                              <span className="text-xs text-slate-400 line-through">{formatCurrency(p.basePrice)}</span>
+                            )}
                           </div>
-                          <span className="text-[10px] font-extrabold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200/60">
-                            Save {formatCurrency(savings)}
-                          </span>
+                          {hasDiscount && (
+                            <span className="text-[10px] font-extrabold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200/60">
+                              Save {formatCurrency(p.discount)}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </Link>
@@ -1267,14 +1293,15 @@ export function HomeClient() {
                       ).values()
                     );
 
-                    const fallbackStores = [
-                      { id: "store_1", sellerId: undefined, name: "Apex Global Tech", category: "Electronics & Gadgets", rating: "4.9", productCount: 12, badge: "Official Store", image: getProductImg(null, 0) },
-                      { id: "store_2", sellerId: undefined, name: "Urban Threads Co.", category: "Fashion & Apparel", rating: "4.8", productCount: 24, badge: "Verified Seller", image: getProductImg(null, 2) },
-                      { id: "store_3", sellerId: undefined, name: "Nordic Living Lab", category: "Home & Lifestyle", rating: "4.9", productCount: 18, badge: "Top Rated", image: getProductImg(null, 4) },
-                      { id: "store_4", sellerId: undefined, name: "Velocity Sports", category: "Fitness & Outdoor", rating: "4.8", productCount: 15, badge: "Certified", image: getProductImg(null, 5) },
-                    ];
+                    const displayStores = extractedStores.slice(0, 4);
 
-                    const displayStores = (extractedStores.length >= 4 ? extractedStores : [...extractedStores, ...fallbackStores]).slice(0, 4);
+                    if (displayStores.length === 0) {
+                      return (
+                        <p className="col-span-full text-center text-sm text-slate-500 py-6">
+                          Verified seller stores will appear here as products are featured.
+                        </p>
+                      );
+                    }
 
                     return displayStores.map((store, i) => {
                       const storeHref = store.sellerId
@@ -1358,9 +1385,8 @@ export function HomeClient() {
               <div className="grid grid-cols-2 gap-3.5 sm:gap-4 md:grid-cols-4">
                 {dealsOfTheDayProducts.map((p, idx) => {
                   const finalPrice = Math.max(0, (p.basePrice ?? 0) - (p.discount ?? 0));
-                  const savings = p.discount > 0 ? p.discount : Math.round((p.basePrice || finalPrice * 1.5) * 0.35);
-                  const originalPrice = (p.basePrice > finalPrice ? p.basePrice : finalPrice + savings);
-                  const discountPct = Math.min(65, Math.max(20, Math.round((savings / originalPrice) * 100)));
+                  const hasDiscount = (p.discount ?? 0) > 0 && (p.basePrice ?? 0) > finalPrice;
+                  const discountPct = hasDiscount ? Math.round(((p.discount ?? 0) / p.basePrice) * 100) : 0;
                   const imgSrc = getProductImg(p.images?.[0], idx + 2);
                   return (
                     <div
@@ -1369,11 +1395,13 @@ export function HomeClient() {
                     >
                       <div>
                         <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-slate-100">
-                          <span className="absolute left-2 top-2 z-10 rounded-full bg-red-600 px-2.5 py-0.5 text-[10px] font-black text-white shadow-md">
-                            -{discountPct}% OFF
-                          </span>
+                          {hasDiscount && discountPct > 0 && (
+                            <span className="absolute left-2 top-2 z-10 rounded-full bg-red-600 px-2.5 py-0.5 text-[10px] font-black text-white shadow-md">
+                              -{discountPct}% OFF
+                            </span>
+                          )}
                           <div className="absolute right-2 top-2 z-10">
-                            <WishlistButton productId={p.id} name={p.name} image={imgSrc} price={p.basePrice} />
+                            <WishlistButton productId={p.id} name={p.name} image={imgSrc} price={finalPrice} />
                           </div>
                           <Link href={`/product/${p.id}`} className="block h-full w-full">
                             <img
@@ -1402,9 +1430,11 @@ export function HomeClient() {
                           <span className="text-xs sm:text-sm font-black text-red-600 truncate whitespace-nowrap">
                             {formatCurrency(finalPrice)}
                           </span>
-                          <span className="text-[10px] text-slate-400 line-through truncate whitespace-nowrap">
-                            {formatCurrency(originalPrice)}
-                          </span>
+                          {hasDiscount && (
+                            <span className="text-[10px] text-slate-400 line-through truncate whitespace-nowrap">
+                              {formatCurrency(p.basePrice)}
+                            </span>
+                          )}
                         </div>
                         <AddToCartButton
                           productId={p.id}
@@ -1573,7 +1603,7 @@ export function HomeClient() {
                             <div className="relative aspect-square w-full overflow-hidden rounded-lg bg-slate-100">
 
                               <div className="absolute right-1.5 top-1.5 z-10">
-                                <WishlistButton productId={p.id} name={p.name} image={imgSrc} price={p.basePrice} />
+                                <WishlistButton productId={p.id} name={p.name} image={imgSrc} price={finalPrice} />
                               </div>
                               <Link href={`/product/${p.id}`} className="block h-full w-full">
                                 <img

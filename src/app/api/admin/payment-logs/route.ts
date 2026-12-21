@@ -21,6 +21,9 @@ const GATEWAY_FILTER_ALIASES: Record<string, PaymentGateway> = {
   IAP: "APPLE_IAP",
   FLOT: "FLOAT",
   AFRI_MONEY: "AFRIMONEY",
+  ORANGEMONEY: "ORANGE_MONEY",
+  ORANGE: "ORANGE_MONEY",
+  OM: "ORANGE_MONEY",
   CASH_ON_DELIVERY: "COD",
   FREE: "ADMIN_GRANT",
   FREE_TRIAL: "ADMIN_GRANT",
@@ -122,6 +125,8 @@ export async function GET(request: Request) {
     const gatewayTxnIdParam = searchParams.get("gatewayTxnId")?.trim() || null
     const gatewayFtxnIdParam = searchParams.get("gatewayFtxnId")?.trim() || null
     const flotOrderIdParam = searchParams.get("flotOrderId")?.trim() || null
+    const omOrderIdParam = searchParams.get("omOrderId")?.trim() || null
+    const omTxnIdParam = searchParams.get("omTxnId")?.trim() || null
     const sectionParam = searchParams.get("paymentSection")?.trim().toUpperCase() || null
     const validSection =
       sectionParam && sectionParam !== "ALL" && VALID_SECTIONS.has(sectionParam)
@@ -134,7 +139,9 @@ export async function GET(request: Request) {
       correlationKeyParam ||
       gatewayTxnIdParam ||
       gatewayFtxnIdParam ||
-      flotOrderIdParam
+      flotOrderIdParam ||
+      omOrderIdParam ||
+      omTxnIdParam
     ) {
       if (!canViewEntityLogs(session.user, validSection || null)) {
         return NextResponse.json({ success: false, error: "Forbidden" }, { status: 403 })
@@ -147,6 +154,8 @@ export async function GET(request: Request) {
         gatewayTxnId: gatewayTxnIdParam,
         gatewayFtxnId: gatewayFtxnIdParam,
         flotOrderId: flotOrderIdParam,
+        omOrderId: omOrderIdParam,
+        omTxnId: omTxnIdParam,
       })
 
       return NextResponse.json({
@@ -218,6 +227,9 @@ export async function GET(request: Request) {
           { flotOrderId: { contains: search, mode: "insensitive" } },
           { flotInternalOrderId: { contains: search, mode: "insensitive" } },
           { flotRequestId: { contains: search, mode: "insensitive" } },
+          { omOrderId: { contains: search, mode: "insensitive" } },
+          { omPayToken: { contains: search, mode: "insensitive" } },
+          { omTxnId: { contains: search, mode: "insensitive" } },
           { payerPhone: { contains: search, mode: "insensitive" } },
           { payerEmail: { contains: search, mode: "insensitive" } },
           { message: { contains: search, mode: "insensitive" } },
@@ -270,6 +282,8 @@ export async function GET(request: Request) {
         "Gateway Ftxn ID",
         "Float Order ID",
         "Float Request ID",
+        "OM Order ID",
+        "OM Txn ID",
         "Gateway Code",
         "HTTP Status",
         "Duration (ms)",
@@ -302,6 +316,8 @@ export async function GET(request: Request) {
             r.gatewayFtxnId,
             r.flotOrderId,
             r.flotRequestId,
+            r.omOrderId,
+            r.omTxnId,
             r.gatewayStatusCode,
             r.httpStatus,
             r.durationMs,
@@ -493,6 +509,8 @@ export async function GET(request: Request) {
         const firstTxn = reversedEvents.find((e) => e.gatewayTxnId)?.gatewayTxnId || null
         const firstFtxn = reversedEvents.find((e) => e.gatewayFtxnId)?.gatewayFtxnId || null
         const firstFlotOrder = reversedEvents.find((e) => e.flotOrderId)?.flotOrderId || null
+        const firstOmOrder = reversedEvents.find((e) => e.omOrderId)?.omOrderId || null
+        const firstOmTxn = reversedEvents.find((e) => e.omTxnId)?.omTxnId || null
         const user =
           [...events].reverse().find((e) => e.user)?.user || null
 
@@ -521,6 +539,8 @@ export async function GET(request: Request) {
           gatewayTxnId: firstTxn,
           gatewayFtxnId: firstFtxn,
           flotOrderId: firstFlotOrder,
+          omOrderId: firstOmOrder,
+          omTxnId: firstOmTxn,
           channel: first.channel || latest.channel,
           user,
           eventCount: events.length,

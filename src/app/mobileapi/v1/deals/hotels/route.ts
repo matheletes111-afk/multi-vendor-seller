@@ -42,11 +42,10 @@ export async function GET(request: NextRequest) {
     const shuffledHotels = shuffleArray(hotels)
 
     const deals = shuffledHotels
+      .filter((h) => h.rooms.length > 0 && h.rooms[0].price > 0)
       .map((h, index) => {
         const room = h.rooms[0]
-        const basePrice = room ? room.price : 499
-        const discountPercentage = 15 + ((index * 7) % 25)
-        const discountedPrice = Math.max(0, Math.round(basePrice * (1 - discountPercentage / 100)))
+        const basePrice = room.price
 
         const media = normalizeHotelMedia(h, origin)
         const cover = media.coverImage || "https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=600&q=80"
@@ -76,13 +75,13 @@ export async function GET(request: NextRequest) {
           logo: media.logo,
           image_url: cover,
           coverImage: cover,
-          price: discountedPrice,
-          current_price: discountedPrice,
-          price_per_night: discountedPrice,
-          starting_price_per_night: discountedPrice,
-          original_price: basePrice,
-          discount_percentage: discountPercentage,
-          discount_badge: `${discountPercentage}% OFF`,
+          price: basePrice,
+          current_price: basePrice,
+          price_per_night: basePrice,
+          starting_price_per_night: basePrice,
+          original_price: null,
+          discount_percentage: 0,
+          discount_badge: null,
           deal_ends_at: dealEndsAt,
           currency: "NLe",
           rating,

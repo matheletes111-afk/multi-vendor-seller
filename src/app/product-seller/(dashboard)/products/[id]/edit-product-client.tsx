@@ -13,6 +13,7 @@ import { Upload, Link as LinkIcon, Plus, Trash2, Zap, Image as ImageIcon, X, Spa
 
 type AttributePair = { key: string; value: string }
 type VariantRow = {
+  id?: string
   name: string
   price: string
   discount: string
@@ -132,6 +133,7 @@ export function EditProductClient({ productId }: { productId: string }) {
                     ? String(rp.days)
                     : ""
               return {
+                id: x.id,
                 name: x.name,
                 price: String(x.price),
                 discount: (x.discount != null && x.discount > 0) ? String(Math.max(0, Math.round((x.price - x.discount) * 100) / 100)) : "0",
@@ -583,6 +585,7 @@ export function EditProductClient({ productId }: { productId: string }) {
       }
 
       variantsPayload.push({
+        ...(v.id ? { id: v.id } : {}),
         name: v.name.trim() || `Variant ${i + 1}`,
         price,
         discount: sellingPrice,
@@ -856,14 +859,14 @@ export function EditProductClient({ productId }: { productId: string }) {
                         <Input placeholder="e.g. Standard, Red / M" value={v.name} onChange={(e) => updateVariant(i, "name", e.target.value)} required />
                       </div>
                       <div className="space-y-1.5">
-                        <Label className="text-xs font-semibold">Regular Price / MRP (INR) <span className="text-destructive">*</span></Label>
+                        <Label className="text-xs font-semibold">Regular Price / MRP (NLe) <span className="text-destructive">*</span></Label>
                         <Input type="number" step="0.01" min="0" placeholder="0.00" value={v.price} onChange={(e) => updateVariant(i, "price", e.target.value)} required />
                       </div>
                       <div className="space-y-1.5">
-                        <Label className="text-xs font-semibold">Selling Price (INR)</Label>
+                        <Label className="text-xs font-semibold">Selling Price (NLe)</Label>
                         <Input type="number" step="0.01" min="0" placeholder="e.g. 80 (leave 0 for MRP)" value={v.discount} onChange={(e) => updateVariant(i, "discount", e.target.value)} />
                         <p className="text-[11px] text-muted-foreground">
-                          Enter final price you want to sell (e.g. if MRP is ₹100 and you enter ₹80, customer pays ₹80).
+                          Enter final price you want to sell (e.g. if MRP is NLe 100 and you enter NLe 80, customer pays NLe 80).
                         </p>
                         {(() => {
                           const p = parseFloat(v.price) || 0
@@ -872,9 +875,9 @@ export function EditProductClient({ productId }: { productId: string }) {
                             if (sp < p) {
                               const diff = Math.round((p - sp) * 100) / 100
                               const pct = Math.round((diff / p) * 100)
-                              return <p className="text-[11px] text-emerald-600 font-medium">Customer pays ₹{sp} (₹{diff} / {pct}% OFF)</p>
+                              return <p className="text-[11px] text-emerald-600 font-medium">Customer pays NLe {sp} (NLe {diff} / {pct}% OFF)</p>
                             } else if (sp > p) {
-                              return <p className="text-[11px] text-destructive font-medium">Selling price cannot exceed MRP (₹{p})</p>
+                              return <p className="text-[11px] text-destructive font-medium">Selling price cannot exceed MRP (NLe {p})</p>
                             }
                           }
                           return null

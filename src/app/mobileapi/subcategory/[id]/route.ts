@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { activeProductSellerWhere } from "@/lib/subscriptions"
 import { getRequestPublicOrigin, toPublicMediaUrl, toPublicMediaUrlList } from "@/lib/media-url"
+import { estimateMobileShippingCharge, loadMobileShippingConfig } from "@/lib/mobile-shipping-estimate"
+import { pickRepresentativeBrowseVariant } from "@/lib/browse-variant"
 
 export const dynamic = "force-dynamic"
 
@@ -51,7 +53,7 @@ export async function GET(
       seller: activeProductSellerWhere(),
     }
 
-    const [totalProducts, rawProducts] = await Promise.all([
+    const [totalProducts, rawProducts, shippingConfig] = await Promise.all([
       prisma.product.count({ where: productWhere }),
       prisma.product.findMany({
         where: productWhere,
@@ -62,13 +64,23 @@ export async function GET(
           category: { select: { id: true, name: true, slug: true } },
           seller: { select: { id: true, store: { select: { name: true, logo: true } } } },
           variants: {
-            take: 1,
             orderBy: { price: "asc" },
-            select: { price: true, discount: true, stock: true },
+            select: {
+              id: true,
+              price: true,
+              discount: true,
+              stock: true,
+              deliveryDays: true,
+              weight: true,
+              height: true,
+              width: true,
+              depth: true,
+            },
           },
           _count: { select: { reviews: true } },
         },
       }),
+      loadMobileShippingConfig(),
     ])
 
     const productIds = rawProducts.map((p) => p.id)
@@ -87,15 +99,19 @@ export async function GET(
 
     const origin = getRequestPublicOrigin(request)
     const products = rawProducts.map((p) => {
-      const v = p.variants[0]
+      const { variant: v, totalStock, discountPercent } = pickRepresentativeBrowseVariant(p.variants)
       const basePrice = v?.price ?? 0
       const discount = v?.discount ?? 0
       const finalPrice = Math.max(0, basePrice - discount)
+      const deliveryDays = v?.deliveryDays ?? 7
+      const estimatedDeliveryCharge = estimateMobileShippingCharge(v, shippingConfig)
       const reviewsCount = p._count?.reviews ?? 0
       const averageRating = ratingMap[p.id] ?? 0.0
 
       return {
         id: p.id,
+        defaultVariantId: v?.id ?? null,
+        variantId: v?.id ?? null,
         name: p.name,
         slug: p.slug,
         images: toPublicMediaUrlList(p.images, origin),
@@ -104,6 +120,14 @@ export async function GET(
         minPrice: basePrice,
         maxPrice: basePrice,
         discount: discount > 0 ? discount : null,
+        discountPercent,
+        discountPercentage: discountPercent,
+        deliveryDays,
+        delivery_days: deliveryDays,
+        estimatedDeliveryDays: deliveryDays,
+        estimatedDeliveryCharge,
+        estimated_delivery_charge: estimatedDeliveryCharge,
+        inStock: p.variants.length > 0 ? totalStock > 0 : true,
         averageRating,
         reviewsCount,
         totalReviews: reviewsCount,

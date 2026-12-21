@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation"
 import { signOut } from "next-auth/react"
 import { ReactNode, useState, useEffect } from "react"
 import { cn } from "@/lib/utils"
+import { NleIcon } from "@/components/ui/nle-icon"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -28,7 +29,6 @@ import {
   FolderTree,
   Briefcase,
   Menu,
-  BadgeDollarSign,
   Banknote,
   ArrowRightLeft,
   ImageIcon,
@@ -113,7 +113,7 @@ function NavItem({
           : "text-muted-foreground hover:bg-accent hover:text-accent-foreground"
       )}
     >
-      {icon && <span className="h-4 w-4 shrink-0">{icon}</span>}
+      {icon && <span className="h-4 min-w-4 shrink-0 inline-flex items-center justify-center">{icon}</span>}
       <span className="flex-1 truncate">{label}</span>
     </Link>
   )
@@ -203,6 +203,7 @@ export function AdminLayoutClient({
             <NavItem href="/admin/all-sellers" label="All Sellers" icon={<Users className="h-4 w-4" />} moduleKey="all-sellers" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/payouts" label="Seller Payouts" icon={<Banknote className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />} moduleKey="payouts" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/payouts/wallet-transfers" label="Afri Wallet Transfers" icon={<ArrowRightLeft className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />} moduleKey="payouts" isSuperAdmin={isSuper} permissions={permissions} />
+            <NavItem href="/admin/payouts/orange-wallet-transfers" label="Orange Wallet Transfers" icon={<ArrowRightLeft className="h-4 w-4 text-orange-500 dark:text-orange-400" />} moduleKey="payouts" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/payment-requests" label="Payment Requests" icon={<KeyRound className="h-4 w-4 text-amber-600 dark:text-amber-400" />} moduleKeys={PAYMENT_REQUEST_REVIEW_MODULES} isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/riders" label="Riders" icon={<Bike className="h-4 w-4" />} moduleKey="riders" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/riders/live-track" label="Live Tracking" icon={<Radio className="h-4 w-4 text-emerald-600 animate-pulse" />} moduleKey="riders" isSuperAdmin={isSuper} permissions={permissions} />
@@ -218,7 +219,7 @@ export function AdminLayoutClient({
             <NavItem href="/admin/support" label="Support Tickets" icon={<LifeBuoy className="h-4 w-4" />} moduleKey="support" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/banners" label="Banners" icon={<ImageIcon className="h-4 w-4" />} moduleKey="banners" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/subscriptions" label="Subscriptions" icon={<CreditCard className="h-4 w-4" />} moduleKey="subscriptions" isSuperAdmin={isSuper} permissions={permissions} />
-            <NavItem href="/admin/seller-ads" label="Ads" icon={<BadgeDollarSign className="h-4 w-4" />} moduleKey="seller-ads" isSuperAdmin={isSuper} permissions={permissions} />
+            <NavItem href="/admin/seller-ads" label="Ads" icon={<NleIcon variant="badge" className="h-4 text-[8px]" />} moduleKey="seller-ads" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/reviews" label="Reviews" icon={<Star className="h-4 w-4" />} moduleKey="reviews" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/settings" label="Settings" icon={<User className="h-4 w-4" />} moduleKey="settings" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/coupons" label="Coupons" icon={<Ticket className="h-4 w-4" />} moduleKey="coupons" isSuperAdmin={isSuper} permissions={permissions} />

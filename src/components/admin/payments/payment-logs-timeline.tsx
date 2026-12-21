@@ -50,6 +50,9 @@ export interface PaymentLogEntry {
   flotOrderId: string | null
   flotInternalOrderId: string | null
   flotRequestId: string | null
+  omOrderId?: string | null
+  omPayToken?: string | null
+  omTxnId?: string | null
   httpStatus: number | null
   gatewayStatusCode: string | null
   durationMs: number | null
@@ -82,6 +85,8 @@ interface PaymentLogsTimelineProps {
   gatewayTxnId?: string | null
   gatewayFtxnId?: string | null
   flotOrderId?: string | null
+  omOrderId?: string | null
+  omTxnId?: string | null
   preloadedLogs?: PaymentLogEntry[]
   title?: string
   compact?: boolean
@@ -163,6 +168,8 @@ export function PaymentLogsTimeline({
   gatewayTxnId,
   gatewayFtxnId,
   flotOrderId,
+  omOrderId,
+  omTxnId,
   preloadedLogs,
   title = "Payment Audit Timeline",
   compact = false,
@@ -184,7 +191,7 @@ export function PaymentLogsTimeline({
 
   const fetchLogs = useCallback(async () => {
     if (preloadedLogs && !entityId && !correlationKey) return
-    if (!entityId && !correlationKey && !gatewayTxnId && !gatewayFtxnId && !flotOrderId) {
+    if (!entityId && !correlationKey && !gatewayTxnId && !gatewayFtxnId && !flotOrderId && !omOrderId && !omTxnId) {
       setLoading(false)
       return
     }
@@ -198,6 +205,8 @@ export function PaymentLogsTimeline({
       if (gatewayTxnId) qs.set("gatewayTxnId", gatewayTxnId)
       if (gatewayFtxnId) qs.set("gatewayFtxnId", gatewayFtxnId)
       if (flotOrderId) qs.set("flotOrderId", flotOrderId)
+      if (omOrderId) qs.set("omOrderId", omOrderId)
+      if (omTxnId) qs.set("omTxnId", omTxnId)
 
       const res = await fetch(`/api/admin/payment-logs?${qs.toString()}`, {
         cache: "no-store",
@@ -220,6 +229,8 @@ export function PaymentLogsTimeline({
     gatewayTxnId,
     gatewayFtxnId,
     flotOrderId,
+    omOrderId,
+    omTxnId,
   ])
 
   useEffect(() => {
@@ -237,6 +248,8 @@ export function PaymentLogsTimeline({
     entityId ||
     correlationKey ||
     logs[0]?.entityRef ||
+    logs[0]?.omTxnId ||
+    logs[0]?.omOrderId ||
     logs[0]?.gatewayFtxnId ||
     logs[0]?.flotOrderId ||
     ""
@@ -404,6 +417,9 @@ export function PaymentLogsTimeline({
                     log.gatewayFtxnId ||
                     log.flotOrderId ||
                     log.flotRequestId ||
+                    log.omOrderId ||
+                    log.omPayToken ||
+                    log.omTxnId ||
                     log.gatewayStatusCode ||
                     log.payerPhone ||
                     log.httpStatus) && (
@@ -413,6 +429,9 @@ export function PaymentLogsTimeline({
                       {log.gatewayTxnId && <span>Txn: {log.gatewayTxnId}</span>}
                       {log.flotOrderId && <span>FloatOrder: {log.flotOrderId}</span>}
                       {log.flotRequestId && <span>FloatReq: {log.flotRequestId}</span>}
+                      {log.omOrderId && <span>OM Order: {log.omOrderId}</span>}
+                      {log.omTxnId && <span>OM Txn: {log.omTxnId}</span>}
+                      {log.omPayToken && <span>OM Token: {log.omPayToken.slice(0, 12)}…</span>}
                       {log.gatewayStatusCode && (
                         <span>Code: {log.gatewayStatusCode}</span>
                       )}

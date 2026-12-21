@@ -335,7 +335,7 @@ export function SellerSubscriptionDetailsCard({
                         )}
                       </div>
                       <span className="text-sm font-extrabold text-purple-700 dark:text-purple-300">
-                        {p.price === 0 ? "Free" : `$${p.price}`}
+                        {p.price === 0 ? "Free" : `NLe ${p.price}`}
                         <span className="text-[10px] font-normal text-muted-foreground">
                           {" "}
                           / {p.duration || 30}d
@@ -564,7 +564,11 @@ export function SellerSubscriptionDetailsCard({
               gatewayTxnId={selectedLogPurchase.afriTxnId || null}
               gatewayFtxnId={selectedLogPurchase.afriFtxnId || null}
               flotOrderId={selectedLogPurchase.flotOrderId || null}
+              omOrderId={selectedLogPurchase.omOrderId || null}
+              omTxnId={selectedLogPurchase.omTxnId || null}
               searchFallback={
+                selectedLogPurchase.omTxnId ||
+                selectedLogPurchase.omOrderId ||
                 selectedLogPurchase.afriFtxnId ||
                 selectedLogPurchase.afriTxnId ||
                 selectedLogPurchase.flotOrderId ||

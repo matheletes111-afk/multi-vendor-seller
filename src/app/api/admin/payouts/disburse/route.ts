@@ -15,12 +15,13 @@ import {
 import { notifyPayoutDisbursed } from "@/lib/notifications"
 import { logPaymentEvent } from "@/lib/payment-logger"
 import {
-  computeUnsettledFloatSplitLiabilityTx,
+  computeUnsettledNonAfriSplitLiabilityTx,
   markDeliverySplitsDisbursedForRiderTx,
   markMainSplitsDisbursedForPayoutTx,
   resolvePayoutChannelAndSource,
   roundMoney2,
 } from "@/lib/platform-split-ledger"
+import { getOrangeMoneyConfig, queryOrangeMoneyKyc } from "@/lib/orangemoney"
 
 export const dynamic = "force-dynamic"
 
@@ -410,13 +411,44 @@ export async function GET(request: NextRequest) {
 
     const { searchParams } = new URL(request.url)
     const action = searchParams.get("action")
+    const msisdn = searchParams.get("msisdn")?.trim() || ""
+    const sectorRaw = (searchParams.get("sector") || "PRODUCT").toUpperCase()
+    const walletRole = sectorRaw === "RIDER" ? "DELIVERY" : "MAIN"
+
+    if (action === "verify_orange_kyc") {
+      if (!msisdn) {
+        return NextResponse.json({ success: false, error: "msisdn is required" }, { status: 400 })
+      }
+      const omConfig = getOrangeMoneyConfig(walletRole)
+      if (!omConfig.bridgeUrl) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Orange Cellcube VPN bridge URL (ORANGEMONEY_BRIDGE_URL) is not configured yet.",
+          },
+          { status: 400 }
+        )
+      }
+      const kyc = await queryOrangeMoneyKyc(msisdn, omConfig)
+      return NextResponse.json({
+        success: kyc.ok,
+        data: {
+          walletRole,
+          sourceWallet: omConfig.channelMsisdn || null,
+          msisdn: kyc.msisdn,
+          fullName: kyc.fullName,
+          firstName: kyc.fname,
+          lastName: kyc.lname,
+          httpStatus: kyc.httpStatus,
+          message: kyc.message,
+        },
+      })
+    }
+
     if (action !== "verify_subscriber") {
       return NextResponse.json({ error: "Unsupported action" }, { status: 400 })
     }
 
-    const msisdn = searchParams.get("msisdn")?.trim() || ""
-    const sectorRaw = (searchParams.get("sector") || "PRODUCT").toUpperCase()
-    const walletRole = sectorRaw === "RIDER" ? "DELIVERY" : "MAIN"
     const config = getAfriMoneyConfig(walletRole)
     if (!config.consumerKey || !config.consumerSecret || !config.bridgeKey) {
       return NextResponse.json(
@@ -784,22 +816,29 @@ export async function POST(request: NextRequest) {
           )
         }
 
-        // Prevent draining AfriMoney wallets to pay out Float-settled balances.
-        const unsettledFloatLiability = await computeUnsettledFloatSplitLiabilityTx(tx, {
+        // Prevent draining AfriMoney wallets to pay out Float or Orange Money settled balances.
+        const unsettledExternalLiability = await computeUnsettledNonAfriSplitLiabilityTx(tx, {
           sellerSector,
           sellerId,
         })
         const maxAfriMoneyCashIn = Math.max(
           0,
-          roundMoney2(wallet.netBalance - unsettledFloatLiability)
+          roundMoney2(wallet.netBalance - unsettledExternalLiability.total)
         )
-        if (unsettledFloatLiability > 0.01 && disburseAmount > maxAfriMoneyCashIn + 0.01) {
+        if (unsettledExternalLiability.total > 0.01 && disburseAmount > maxAfriMoneyCashIn + 0.01) {
+          const breakdownParts: string[] = []
+          if (unsettledExternalLiability.floatAmount > 0.01) {
+            breakdownParts.push(`SLE ${unsettledExternalLiability.floatAmount.toFixed(2)} Float`)
+          }
+          if (unsettledExternalLiability.orangeMoneyAmount > 0.01) {
+            breakdownParts.push(
+              `SLE ${unsettledExternalLiability.orangeMoneyAmount.toFixed(2)} Orange Money`
+            )
+          }
           throw new Error(
             `AfriMoney-funded payable balance is SLE ${maxAfriMoneyCashIn.toFixed(
               2
-            )} (SLE ${unsettledFloatLiability.toFixed(
-              2
-            )} came from Float settlements). Use Bank / Orange Money / Manual Transfer for Float-backed payouts or lower the CashIn amount.`
+            )} (${breakdownParts.join(" + ")} came from non-AfriMoney settlements). Use Bank / Orange Money / Manual Transfer for those payouts or lower the CashIn amount.`
           )
         }
 

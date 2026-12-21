@@ -129,6 +129,8 @@ export async function GET(request: NextRequest) {
         paymentStatus: (o as any).paymentStatus ?? "PENDING",
         afriTxnId: (o as any).afriTxnId || null,
         flotOrderId: (o as any).flotOrderId || null,
+        omOrderId: (o as any).omOrderId || null,
+        omTxnId: (o as any).omTxnId || null,
         paidAt: (o as any).paidAt ? (o as any).paidAt.toISOString() : null,
         specialInstructions: (o as any).specialInstructions ?? null,
         createdAt: o.createdAt.toISOString(),

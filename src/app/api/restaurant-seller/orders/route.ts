@@ -70,6 +70,8 @@ export async function GET(request: NextRequest) {
         paymentStatus: o.paymentStatus,
         afriTxnId: o.afriTxnId,
         flotOrderId: (o as any).flotOrderId || null,
+        omOrderId: (o as any).omOrderId || null,
+        omTxnId: (o as any).omTxnId || null,
         paidAt: o.paidAt,
         totalAmount: o.totalAmount,
         commissionRate: bCommissionRate,

@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma"
 import { isProductSeller } from "@/lib/rbac"
 import { sanitizeInput } from "@/lib/html-sanitization"
 import { handleSellerCatalogDelete, parseDeleteRequestPayload } from "@/lib/seller-bulk-delete"
+import { syncProductVariantsSafely, type NormalizedSellerVariantInput } from "@/lib/seller-variant-sync"
 
 export async function GET(
   _request: NextRequest,
@@ -63,7 +64,8 @@ export async function PUT(
   }
 
   const existing = await prisma.product.findFirst({
-    where: { id, sellerId: seller.id },
+    where: { id, sellerId: seller.id, isDeleted: false },
+    include: { variants: true },
   })
   if (!existing) {
     return NextResponse.json({ error: "Product not found" }, { status: 404 })
@@ -79,6 +81,7 @@ export async function PUT(
     condition?: string
     deliveryChargePerKm?: number
     variants?: Array<{
+      id?: string
       name?: string
       sku?: string
       price?: number
@@ -138,10 +141,12 @@ export async function PUT(
   try {
     if (Array.isArray(body.variants) && body.variants.length > 0) {
       const firstVarImages = (Array.isArray(body.variants[0]?.images) ? body.variants[0].images : []) as string[]
-      updateData.images = firstVarImages.length > 0 ? [firstVarImages[0]] : []
+      if (firstVarImages.length > 0) {
+        updateData.images = [firstVarImages[0]]
+      }
 
-      await prisma.productVariant.deleteMany({ where: { productId: id } })
       type V = (typeof body.variants)[number] & { weight?: number; height?: number; width?: number; depth?: number; deliveryDays?: number; delivery_days?: number }
+      const normalizedVariants: NormalizedSellerVariantInput[] = []
       for (const v of body.variants as V[]) {
         const vName = typeof v?.name === "string" ? sanitizeInput(v.name) : "Variant"
         const vPrice = Number(v?.price ?? 0)
@@ -181,29 +186,37 @@ export async function PUT(
             ? Math.floor(vReturnDaysRaw)
             : null
         const replacementAllowed = v?.replacementAllowed === true
-        await prisma.productVariant.create({
-          data: {
-            productId: id,
-            name: vName,
-            sku: typeof v?.sku === "string" ? v.sku || null : null,
-            price: vPrice,
-            discount: vDiscount,
-            hasGst: v?.hasGst !== false,
-            stock: Math.floor(vStock),
-            weight: vWeight !== null && !isNaN(vWeight) ? vWeight : null,
-            height: !isNaN(vHeight) && vHeight >= 0 ? vHeight : 0,
-            width: !isNaN(vWidth) && vWidth >= 0 ? vWidth : 0,
-            depth: !isNaN(vDepth) && vDepth >= 0 ? vDepth : 0,
-            deliveryDays,
-            images: Array.isArray(v?.images) ? (v.images as object) : [],
-            attributes: (v?.attributes && typeof v.attributes === "object" && !Array.isArray(v.attributes)) ? v.attributes as object : {},
-            specification: typeof v?.specification === "string" ? v.specification : null,
-            details: typeof v?.details === "string" ? sanitizeInput(v.details) : null,
-            returnType: vReturnType,
-            returnDays: vReturnDays ?? undefined,
-            replacementAllowed,
-          },
+
+        normalizedVariants.push({
+          incomingId: typeof v?.id === "string" ? v.id : undefined,
+          name: vName,
+          sku: typeof v?.sku === "string" ? v.sku || null : null,
+          price: vPrice,
+          discount: vDiscount,
+          hasGst: v?.hasGst !== false,
+          stock: Math.floor(vStock),
+          weight: vWeight !== null && !isNaN(vWeight) ? vWeight : null,
+          height: !isNaN(vHeight) && vHeight >= 0 ? vHeight : 0,
+          width: !isNaN(vWidth) && vWidth >= 0 ? vWidth : 0,
+          depth: !isNaN(vDepth) && vDepth >= 0 ? vDepth : 0,
+          deliveryDays,
+          images: Array.isArray(v?.images) ? (v.images as object) : [],
+          attributes: (v?.attributes && typeof v.attributes === "object" && !Array.isArray(v.attributes)) ? v.attributes as object : {},
+          specification: typeof v?.specification === "string" ? v.specification : null,
+          details: typeof v?.details === "string" ? sanitizeInput(v.details) : null,
+          returnType: vReturnType,
+          returnDays: vReturnDays,
+          replacementAllowed,
         })
+      }
+
+      const syncRes = await syncProductVariantsSafely({
+        productId: id,
+        existingVariants: existing.variants,
+        incomingVariants: normalizedVariants,
+      })
+      if (!syncRes.ok) {
+        return NextResponse.json({ error: syncRes.error }, { status: 400 })
       }
     }
     const product = await prisma.product.update({

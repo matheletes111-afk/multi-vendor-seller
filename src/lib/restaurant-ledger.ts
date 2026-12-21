@@ -1,5 +1,8 @@
 import type { Prisma } from "@prisma/client"
-import { recordFoodOrderDeliveredSplitTx } from "@/lib/platform-split-ledger"
+import {
+  isPrepaidGatewayMethod,
+  recordFoodOrderDeliveredSplitTx,
+} from "@/lib/platform-split-ledger"
 
 export const RESTAURANT_REVENUE_REASON_ORDER_DELIVERED = "ORDER_DELIVERED"
 
@@ -49,7 +52,7 @@ export async function creditRestaurantSellerForDelivery(
     ? order.sellerNetPayout
     : Math.max(0, Math.round((grossAmount - commissionAmount) * 100) / 100)
 
-  const isPrepaid = order.paymentMethod === "AFRIMONEY" || order.paymentMethod === "FLOAT"
+  const isPrepaid = isPrepaidGatewayMethod(order.paymentMethod)
   const newSettlementStatus = isPrepaid ? "YET_TO_PAY" : "COD_COLLECTED_BY_SELLER"
 
   await tx.foodOrder.update({
@@ -81,7 +84,7 @@ export async function creditRestaurantSellerForDelivery(
         kind: "CREDIT",
         reason: RESTAURANT_REVENUE_REASON_ORDER_DELIVERED,
         foodOrderId,
-        note: `Credited for order delivery: #${order.orderNumber} (Gross: $${grossAmount.toFixed(2)}, Commission ${commissionPct}%: -$${commissionAmount.toFixed(2)})`
+        note: `Credited for order delivery: #${order.orderNumber} (Gross: NLe ${grossAmount.toFixed(2)}, Commission ${commissionPct}%: -NLe ${commissionAmount.toFixed(2)})`
       }
     })
   }

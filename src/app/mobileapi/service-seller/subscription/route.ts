@@ -57,6 +57,9 @@ export async function GET(request: NextRequest) {
         paymentMethod: q.paymentMethod,
         afriTxnId: q.afriTxnId ?? null,
         flotOrderId: q.flotOrderId ?? null,
+        omOrderId: q.omOrderId ?? null,
+        omTxnId: q.omTxnId ?? null,
+        omPaymentUrl: q.omPaymentUrl ?? null,
         paidAt: q.paidAt ? q.paidAt.toISOString() : null,
       }))
 
@@ -74,6 +77,9 @@ export async function GET(request: NextRequest) {
           paymentMethod: subscription.paymentMethod || activePurchase?.paymentMethod || null,
           afriTxnId: subscription.afriTxnId || activePurchase?.afriTxnId || null,
           flotOrderId: subscription.flotOrderId || activePurchase?.flotOrderId || null,
+          omOrderId: activePurchase?.omOrderId || null,
+          omTxnId: activePurchase?.omTxnId || null,
+          omPaymentUrl: activePurchase?.omPaymentUrl || null,
           paidAt: subscription.paidAt || activePurchase?.paidAt || null,
           appliedCoupon: activePurchase?.couponCode
             ? {

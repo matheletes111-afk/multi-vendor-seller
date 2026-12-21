@@ -80,6 +80,8 @@ export async function GET(request: NextRequest) {
         paymentStatus: o.paymentStatus,
         afriTxnId: o.afriTxnId,
         flotOrderId: o.flotOrderId ?? null,
+        omOrderId: o.omOrderId ?? null,
+        omTxnId: o.omTxnId ?? null,
         ...parseStoredFlotLink(o.flotPaymentLink),
         paidAt: o.paidAt,
         totalAmount: o.totalAmount,

@@ -216,7 +216,7 @@ export function EditServiceClient({ serviceId }: { serviceId: string }) {
               ) : (
                 <div className="grid grid-cols-2 gap-2 animate-in fade-in duration-300">
                   <div className="space-y-1.5">
-                    <Label htmlFor="srvPrice" className="text-xs uppercase tracking-widest text-muted-foreground font-bold">Base Price ($)</Label>
+                    <Label htmlFor="srvPrice" className="text-xs uppercase tracking-widest text-muted-foreground font-bold">Base Price (NLe)</Label>
                     <Input
                       id="srvPrice"
                       type="number"
@@ -228,7 +228,7 @@ export function EditServiceClient({ serviceId }: { serviceId: string }) {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="srvDisc" className="text-xs uppercase tracking-widest text-muted-foreground font-bold">Selling Price ($)</Label>
+                    <Label htmlFor="srvDisc" className="text-xs uppercase tracking-widest text-muted-foreground font-bold">Selling Price (NLe)</Label>
                     <Input
                       id="srvDisc"
                       type="number"
@@ -242,7 +242,7 @@ export function EditServiceClient({ serviceId }: { serviceId: string }) {
                       Enter final price you want to sell (e.g. if Price is 100 and you enter 80, customer pays 80).
                     </p>
                     {discount > 0 && Number(basePrice) > 0 && discount < Number(basePrice) && (
-                      <p className="text-[11px] text-emerald-600 font-medium">Customer discount: ${(Number(basePrice) - discount).toFixed(2)} ({Math.round(((Number(basePrice) - discount) / Number(basePrice)) * 100)}% OFF)</p>
+                      <p className="text-[11px] text-emerald-600 font-medium">Customer discount: NLe {(Number(basePrice) - discount).toFixed(2)} ({Math.round(((Number(basePrice) - discount) / Number(basePrice)) * 100)}% OFF)</p>
                     )}
                   </div>
                 </div>

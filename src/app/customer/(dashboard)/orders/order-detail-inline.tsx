@@ -490,12 +490,20 @@ export function OrderDetailInline({
               <span className="text-gray-800 font-medium">
                 {order.paymentMethod === "FLOAT"
                   ? formatFloatPaymentLabel(order.flotPaymentLink)
+                  : order.paymentMethod === "ORANGE_MONEY"
+                  ? "Orange Money (Prepaid)"
                   : order.paymentMethod === "AFRIMONEY"
                   ? "AfriMoney (Prepaid)"
                   : (order.paymentMethod ?? "—")}{" "}
                 <span className="text-gray-500 font-normal">({order.paymentStatus.toLowerCase()})</span>
               </span>
             </div>
+            {(order.omTxnId || order.omOrderId) && (
+              <div className="grid grid-cols-1 gap-1 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start sm:gap-3">
+                <span className="text-xs text-gray-500">Orange Money Ref</span>
+                <span className="font-mono text-xs font-bold text-orange-600">{order.omTxnId || order.omOrderId}</span>
+              </div>
+            )}
             {order.flotOrderId && (
               <div className="grid grid-cols-1 gap-1 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start sm:gap-3">
                 <span className="text-xs text-gray-500">Float Order ID</span>
@@ -906,9 +914,21 @@ export function OrderDetailInline({
             <div className="flex justify-between items-center">
               <span>Payment Method:</span>
               <span className="font-bold text-gray-800">
-                {order.paymentMethod === "FLOAT" ? formatFloatPaymentLabel(order.flotPaymentLink) : order.paymentMethod === "AFRIMONEY" ? "AfriMoney (Prepaid)" : (order.paymentMethod || "Cash on Delivery")}
+                {order.paymentMethod === "FLOAT"
+                  ? formatFloatPaymentLabel(order.flotPaymentLink)
+                  : order.paymentMethod === "ORANGE_MONEY"
+                  ? "Orange Money (Prepaid)"
+                  : order.paymentMethod === "AFRIMONEY"
+                  ? "AfriMoney (Prepaid)"
+                  : (order.paymentMethod || "Cash on Delivery")}
               </span>
             </div>
+            {(order.omTxnId || order.omOrderId) && (
+              <div className="flex justify-between items-center text-orange-600 font-mono">
+                <span>Orange Money Ref:</span>
+                <span className="font-bold">{order.omTxnId || order.omOrderId}</span>
+              </div>
+            )}
             {order.afriTxnId && (
               <div className="flex justify-between items-center text-slate-500 font-mono">
                 <span>AfriMoney Txn ID:</span>

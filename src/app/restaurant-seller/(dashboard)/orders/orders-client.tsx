@@ -28,6 +28,8 @@ type Order = {
   paymentStatus?: string | null
   afriTxnId?: string | null
   flotOrderId?: string | null
+  omOrderId?: string | null
+  omTxnId?: string | null
   paidAt?: string | null
   commissionRate?: number
   commissionAmount?: number
@@ -277,13 +279,26 @@ export function RestaurantOrdersClient() {
                           <div className="flex items-center gap-2">
                             <span className="text-xs text-slate-500 font-medium">Payment:</span>
                             <span className="text-xs font-bold text-slate-800">
-                              {order.paymentMethod === "FLOAT" ? "💳 Float" : order.paymentMethod === "AFRIMONEY" ? "AfriMoney (Prepaid)" : (order.paymentMethod || "Cash on Delivery")}
+                              {order.paymentMethod === "FLOAT"
+                                ? "💳 Float"
+                                : order.paymentMethod === "ORANGE_MONEY"
+                                ? "Orange Money (Prepaid)"
+                                : order.paymentMethod === "AFRIMONEY"
+                                ? "AfriMoney (Prepaid)"
+                                : (order.paymentMethod || "Cash on Delivery")}
                             </span>
-                            <Badge variant={order.paymentStatus === "PAID" ? "default" : "secondary"} className={`text-[10px] uppercase ${order.paymentMethod === "FLOAT" ? "border-blue-300 text-blue-600 bg-blue-50" : ""}`}>
+                            <Badge variant={order.paymentStatus === "PAID" ? "default" : "secondary"} className={`text-[10px] uppercase ${order.paymentMethod === "FLOAT" ? "border-blue-300 text-blue-600 bg-blue-50" : order.paymentMethod === "ORANGE_MONEY" ? "border-orange-300 text-orange-700 bg-orange-50" : ""}`}>
                               {order.paymentStatus || "PENDING"}
                             </Badge>
                           </div>
                         </div>
+
+                        {(order.omTxnId || order.omOrderId) && (
+                          <div className="flex flex-wrap justify-between items-center text-xs text-orange-700 font-mono bg-orange-50 px-3 py-1.5 rounded-lg border border-orange-100">
+                            <span>Orange Money Ref: {order.omTxnId || order.omOrderId}</span>
+                            {order.paidAt && <span>Paid At: {new Date(order.paidAt).toLocaleString()}</span>}
+                          </div>
+                        )}
 
                         {order.afriTxnId && (
                           <div className="flex flex-wrap justify-between items-center text-xs text-slate-500 font-mono bg-slate-50 px-3 py-1.5 rounded-lg">

@@ -147,13 +147,18 @@ export function AdminDisburseModal({
     setErrorMessage(null)
     setSubscriberCheck(null)
     if (!recipientMsisdn.trim()) {
-      setErrorMessage("Enter a recipient AfriMoney phone number to verify.")
+      setErrorMessage(
+        payoutMethod === "Orange Money"
+          ? "Enter a recipient Orange Money phone number to verify KYC."
+          : "Enter a recipient AfriMoney phone number to verify."
+      )
       return
     }
     try {
       setVerifyingSubscriber(true)
+      const isOrange = payoutMethod === "Orange Money"
       const params = new URLSearchParams({
-        action: "verify_subscriber",
+        action: isOrange ? "verify_orange_kyc" : "verify_subscriber",
         msisdn: recipientMsisdn.trim(),
         sector: sellerSector,
       })
@@ -174,7 +179,7 @@ export function AdminDisburseModal({
     } catch (err: any) {
       setSubscriberCheck({
         ok: false,
-        message: err?.message || "Failed to query AfriMoney USERINFOREQ.",
+        message: err?.message || "Failed to verify recipient account.",
       })
     } finally {
       setVerifyingSubscriber(false)
@@ -505,21 +510,71 @@ export function AdminDisburseModal({
               )}
             </div>
           ) : (
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1">
-                Transaction ID / Reference No <span className="text-rose-500">*</span>
-              </label>
-              <Input
-                value={payoutReference}
-                onChange={(e) => setPayoutReference(e.target.value)}
-                placeholder="e.g. OM-98472918 or Bank Ref #8273"
-                disabled={loading}
-                className="rounded-xl font-mono text-xs"
-                required
-              />
-              <p className="text-[10px] text-muted-foreground">
-                Enter the bank transfer slip code, Orange Money ID, or manual portal reference.
-              </p>
+            <div className="space-y-2.5">
+              {payoutMethod === "Orange Money" && (
+                <div className="space-y-1.5 rounded-xl border border-orange-200 bg-orange-50/50 p-2.5">
+                  <label className="text-[11px] font-bold text-orange-900 flex items-center gap-1">
+                    Optional: Check Orange Money Recipient KYC
+                  </label>
+                  <div className="flex gap-2">
+                    <Input
+                      value={recipientMsisdn}
+                      onChange={(e) => {
+                        setRecipientMsisdn(e.target.value)
+                        setSubscriberCheck(null)
+                      }}
+                      placeholder="e.g. 076123456 or +23276123456"
+                      disabled={loading}
+                      className="rounded-xl font-mono text-xs bg-white"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={handleVerifySubscriber}
+                      disabled={loading || verifyingSubscriber || !recipientMsisdn.trim()}
+                      className="rounded-xl text-xs font-bold shrink-0 gap-1 border-orange-300 text-orange-800 hover:bg-orange-100"
+                    >
+                      {verifyingSubscriber ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <ShieldCheck className="w-3.5 h-3.5 text-orange-600" />
+                      )}
+                      Verify KYC
+                    </Button>
+                  </div>
+                  <p className="text-[10px] text-orange-800/80">
+                    B2C transfers are manual under Orange SL terms. Verify name before sending via Orange Portal, then enter Txn ID below.
+                  </p>
+                  {subscriberCheck && (
+                    <div
+                      className={`p-2 rounded-xl text-[11px] font-semibold border ${
+                        subscriberCheck.ok
+                          ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                          : "bg-rose-50 border-rose-200 text-rose-700"
+                      }`}
+                    >
+                      {subscriberCheck.message}
+                    </div>
+                  )}
+                </div>
+              )}
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1">
+                  Transaction ID / Reference No <span className="text-rose-500">*</span>
+                </label>
+                <Input
+                  value={payoutReference}
+                  onChange={(e) => setPayoutReference(e.target.value)}
+                  placeholder="e.g. OM-98472918 or Bank Ref #8273"
+                  disabled={loading}
+                  className="rounded-xl font-mono text-xs"
+                  required
+                />
+                <p className="text-[10px] text-muted-foreground">
+                  Enter the bank transfer slip code, Orange Money ID, or manual portal reference.
+                </p>
+              </div>
             </div>
           )}
 

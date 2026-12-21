@@ -42,6 +42,8 @@ type Ad = {
   afriFtxnId?: string | null
   afriMsisdn?: string | null
   flotOrderId?: string | null
+  omOrderId?: string | null
+  omTxnId?: string | null
   paidAt?: string | null
   rejectionReason: string | null
   totalBudget: number
@@ -494,9 +496,28 @@ export function AdminSellerAdsPageClient() {
                         <PaymentStatusBadge status={ad.paymentStatus} />
                         {(() => {
                           const method = (ad.paymentMethod || "").toUpperCase();
+                          const isOrange = method === "ORANGE_MONEY" || Boolean(ad.omOrderId) || Boolean(ad.omTxnId);
                           const isAfri = method === "AFRIMONEY" || Boolean(ad.afriTxnId) || Boolean(ad.afriMsisdn);
                           const isFlot = method === "FLOAT" || Boolean(ad.flotOrderId);
                           const isCoupon = method === "COUPON_100_PERCENT";
+
+                          if (isOrange) {
+                            return (
+                              <div className="flex flex-col gap-0.5">
+                                <span
+                                  className="text-[9px] font-bold text-orange-800 dark:text-orange-300 bg-orange-50 dark:bg-orange-950/40 border border-orange-300 dark:border-orange-700 px-1.5 py-0.5 rounded inline-flex items-center gap-1 cursor-help"
+                                  title={ad.omTxnId || ad.omOrderId ? `Orange Money: ${ad.omTxnId || ad.omOrderId}` : "Orange Money"}
+                                >
+                                  <span>🟠</span> Orange Money
+                                </span>
+                                {(ad.omTxnId || ad.omOrderId) && (
+                                  <span className="text-[9px] font-mono text-slate-400 truncate max-w-[120px]" title={ad.omTxnId || ad.omOrderId || ""}>
+                                    {ad.omTxnId || ad.omOrderId}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          }
 
                           if (isAfri) {
                             return (

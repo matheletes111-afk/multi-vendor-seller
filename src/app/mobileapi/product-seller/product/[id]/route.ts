@@ -4,6 +4,7 @@ import { UserRole } from "@prisma/client"
 import { getMobileSellerAuth } from "../../../_helpers/seller-auth"
 import { processHybridProductRequest } from "../../../_helpers/product-upload"
 import { handleSellerCatalogDelete, parseDeleteRequestPayload } from "@/lib/seller-bulk-delete"
+import { syncProductVariantsSafely, type NormalizedSellerVariantInput } from "@/lib/seller-variant-sync"
 
 export const dynamic = 'force-dynamic'
 
@@ -81,6 +82,7 @@ export async function PUT(
 
     const existing = await prisma.product.findFirst({
       where: { id, sellerId: seller.id, isDeleted: false },
+      include: { variants: true },
     })
     if (!existing) return NextResponse.json({ success: false, error: "Product not found" }, { status: 404 })
 
@@ -115,12 +117,14 @@ export async function PUT(
     }
     if (body.deliveryChargePerKm !== undefined) updateData.deliveryChargePerKm = Number(body.deliveryChargePerKm || 0)
 
-    // Handle Variants (Mirroring web logic: Recreate all)
+    // Handle Variants safely in-place (preserving ordered variant FKs)
     if (Array.isArray(body.variants)) {
       if (body.variants.length === 0) return NextResponse.json({ success: false, error: "At least one variant is required" }, { status: 400 })
 
       const firstVarImages = (Array.isArray(body.variants[0]?.images) ? body.variants[0].images : []) as string[]
-      updateData.images = firstVarImages.length > 0 ? [firstVarImages[0]] : []
+      if (firstVarImages.length > 0) {
+        updateData.images = [firstVarImages[0]]
+      }
 
       const categoryIdForCheck = (body.categoryId ?? existing.categoryId) as string
       const categoryObj = await prisma.category.findUnique({
@@ -128,9 +132,8 @@ export async function PUT(
       })
       const isWeightMandatory = categoryObj?.weightMandatory ?? false
 
-      await prisma.productVariant.deleteMany({ where: { productId: id } })
-
       const brand = typeof body.brand === "string" ? body.brand.trim() : ""
+      const normalizedVariants: NormalizedSellerVariantInput[] = []
 
       for (const v of (body.variants as any[])) {
         const vName = typeof v?.name === "string" ? v.name.trim() : "Variant"
@@ -167,32 +170,39 @@ export async function PUT(
         const vDeliveryDaysRaw = Number(v?.deliveryDays ?? v?.delivery_days ?? 7)
         const deliveryDays = !isNaN(vDeliveryDaysRaw) && vDeliveryDaysRaw >= 1 ? Math.floor(vDeliveryDaysRaw) : 7
 
-        await prisma.productVariant.create({
-          data: {
-            productId: id,
-            name: vName,
-            sku: typeof v?.sku === "string" ? v.sku || null : null,
-            price: vPrice,
-            discount: vDiscount,
-            hasGst: v?.hasGst !== false,
-            stock: Math.floor(vStock),
-            weight: vWeight !== null && !isNaN(vWeight) ? vWeight : null,
-            height: (() => { const n = v?.height !== undefined && v?.height !== null ? Number(v.height) : 0; return !isNaN(n) && n >= 0 ? n : 0 })(),
-            width: (() => { const n = v?.width !== undefined && v?.width !== null ? Number(v.width) : 0; return !isNaN(n) && n >= 0 ? n : 0 })(),
-            depth: (() => { const n = v?.depth !== undefined && v?.depth !== null ? Number(v.depth) : 0; return !isNaN(n) && n >= 0 ? n : 0 })(),
-            images: Array.isArray(v?.images) ? (v.images as object) : [],
-            attributes: {
-              ...(v?.attributes && typeof v.attributes === "object" ? v.attributes : {}),
-              ...(brand ? { brand } : {}),
-            },
-            specification: typeof v?.specification === "string" ? v.specification : null,
-            details: typeof v?.details === "string" ? v.details : null,
-            returnType: vReturnType,
-            returnDays: vReturnDays,
-            replacementAllowed: v?.replacementAllowed === true,
-            deliveryDays,
+        normalizedVariants.push({
+          incomingId: typeof v?.id === "string" ? v.id : undefined,
+          name: vName,
+          sku: typeof v?.sku === "string" ? v.sku || null : null,
+          price: vPrice,
+          discount: vDiscount,
+          hasGst: v?.hasGst !== false,
+          stock: Math.floor(vStock),
+          weight: vWeight !== null && !isNaN(vWeight) ? vWeight : null,
+          height: (() => { const n = v?.height !== undefined && v?.height !== null ? Number(v.height) : 0; return !isNaN(n) && n >= 0 ? n : 0 })(),
+          width: (() => { const n = v?.width !== undefined && v?.width !== null ? Number(v.width) : 0; return !isNaN(n) && n >= 0 ? n : 0 })(),
+          depth: (() => { const n = v?.depth !== undefined && v?.depth !== null ? Number(v.depth) : 0; return !isNaN(n) && n >= 0 ? n : 0 })(),
+          deliveryDays,
+          images: Array.isArray(v?.images) ? (v.images as object) : [],
+          attributes: {
+            ...(v?.attributes && typeof v.attributes === "object" ? v.attributes : {}),
+            ...(brand ? { brand } : {}),
           },
+          specification: typeof v?.specification === "string" ? v.specification : null,
+          details: typeof v?.details === "string" ? v.details : null,
+          returnType: vReturnType,
+          returnDays: vReturnDays,
+          replacementAllowed: v?.replacementAllowed === true,
         })
+      }
+
+      const syncRes = await syncProductVariantsSafely({
+        productId: id,
+        existingVariants: existing.variants,
+        incomingVariants: normalizedVariants,
+      })
+      if (!syncRes.ok) {
+        return NextResponse.json({ success: false, error: syncRes.error }, { status: 400 })
       }
     }
 

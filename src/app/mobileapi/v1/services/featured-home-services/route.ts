@@ -20,95 +20,49 @@ export async function GET(request: NextRequest) {
           where: { isActive: true, isDeleted: false },
           select: { basePrice: true, discount: true },
           orderBy: { basePrice: "asc" },
-          take: 1,
         },
       },
     })
 
     const origin = getRequestPublicOrigin(request)
-    const featuredGrid = categories.map((cat, index) => {
-      const minService = cat.services[0]
-      const startingPrice = minService
-        ? Math.max(0, (minService.basePrice || 0) - (minService.discount || 0))
-        : 49
+    const featuredGrid = categories
+      .filter((cat) => cat.services.length > 0)
+      .map((cat, index) => {
+        const minService = cat.services[0]
+        const startingPrice = minService
+          ? Math.max(0, (minService.basePrice || 0) - (minService.discount || 0))
+          : 0
 
-      const imageUrl = toPublicMediaUrl(cat.image || cat.mobileIcon || null, origin)
-      const mobileIcon = toPublicMediaUrl(cat.mobileIcon || null, origin)
+        const maxRealDiscountPct = cat.services.reduce((max, s) => {
+          if ((s.discount ?? 0) > 0 && (s.basePrice ?? 0) > 0) {
+            return Math.max(max, Math.round((s.discount! / s.basePrice!) * 100))
+          }
+          return max
+        }, 0)
 
-      const discountTags = ["UP TO 30% OFF", "POPULAR", "EXPRESS SERVICE", "TOP RATED"]
-      const discountTag = discountTags[index % discountTags.length]
+        const imageUrl = toPublicMediaUrl(cat.image || cat.mobileIcon || null, origin)
+        const mobileIcon = toPublicMediaUrl(cat.mobileIcon || null, origin)
 
-      return {
-        service_id: cat.id,
-        name: cat.name,
-        slug: cat.slug,
-        image_url: imageUrl || "https://images.unsplash.com/photo-1581578731548-c64695cc6952?auto=format&fit=crop&w=400&q=80",
-        mobile_icon: mobileIcon,
-        discount_tag: discountTag,
-        starting_price: startingPrice,
-        currency: "NLe",
-        deep_link: `/services?category=${encodeURIComponent(cat.slug)}`,
-      }
-    })
+        const fallbackTags = ["POPULAR", "EXPRESS SERVICE", "TOP RATED"]
+        const discountTag =
+          maxRealDiscountPct > 0
+            ? `UP TO ${maxRealDiscountPct}% OFF`
+            : fallbackTags[index % fallbackTags.length]
+
+        return {
+          service_id: cat.id,
+          name: cat.name,
+          slug: cat.slug,
+          image_url: imageUrl || "https://images.unsplash.com/photo-1581578731548-c64695cc6952?auto=format&fit=crop&w=400&q=80",
+          mobile_icon: mobileIcon,
+          discount_tag: discountTag,
+          starting_price: startingPrice,
+          currency: "NLe",
+          deep_link: `/services?category=${encodeURIComponent(cat.slug)}`,
+        }
+      })
 
     const randomizedGrid = shuffleArray(featuredGrid).slice(0, limit)
-
-    // Fallback preview items if DB has no service categories yet
-    if (randomizedGrid.length === 0) {
-      const fallbacks = [
-        {
-          service_id: "scat_feat_1",
-          name: "AC Maintenance & Repair",
-          slug: "ac-maintenance",
-          image_url: "https://images.unsplash.com/photo-1621905251189-08b45d6a269e?auto=format&fit=crop&w=400&q=80",
-          discount_tag: "UP TO 30% OFF",
-          starting_price: 79,
-          currency: "NLe",
-          deep_link: "/services?category=ac-maintenance",
-        },
-        {
-          service_id: "scat_feat_2",
-          name: "Deep Home Cleaning",
-          slug: "home-cleaning",
-          image_url: "https://images.unsplash.com/photo-1581578731548-c64695cc6952?auto=format&fit=crop&w=400&q=80",
-          discount_tag: "POPULAR",
-          starting_price: 99,
-          currency: "NLe",
-          deep_link: "/services?category=home-cleaning",
-        },
-        {
-          service_id: "scat_feat_3",
-          name: "Plumbing & Leak Repairs",
-          slug: "plumbing",
-          image_url: "https://images.unsplash.com/photo-1585704032915-c3400ca199e7?auto=format&fit=crop&w=400&q=80",
-          discount_tag: "EXPRESS SERVICE",
-          starting_price: 49,
-          currency: "NLe",
-          deep_link: "/services?category=plumbing",
-        },
-        {
-          service_id: "scat_feat_4",
-          name: "Electrician Services",
-          slug: "electrical",
-          image_url: "https://images.unsplash.com/photo-1621905252507-b35492cc74b4?auto=format&fit=crop&w=400&q=80",
-          discount_tag: "TOP RATED",
-          starting_price: 59,
-          currency: "NLe",
-          deep_link: "/services?category=electrical",
-        },
-      ]
-      return NextResponse.json(
-        {
-          success: true,
-          data: shuffleArray(fallbacks),
-        },
-        {
-          headers: {
-            "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
-          },
-        }
-      )
-    }
 
     return NextResponse.json(
       {

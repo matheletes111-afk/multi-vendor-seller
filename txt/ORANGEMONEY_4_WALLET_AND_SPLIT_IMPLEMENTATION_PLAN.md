@@ -370,7 +370,7 @@ Just like [`src/lib/afrimoney.ts`](file:///f:/react/meeem/multi-vendor-seller/sr
   - [`amplify.yml`](file:///f:/react/meeem/multi-vendor-seller/amplify.yml#L9-L106) writes `.env` using `echo "VAR=$VAR" >> .env`. If Orange's `client_secret` or `merchant_key` contains `$`, `"`, or backticks, shell interpolation can corrupt it.
 - **Required Fix:**
   1. Add all `ORANGEMONEY_*` exports to `amplify.yml` (using safe `node -e` `JSON.stringify` or `ORANGEMONEY_CLIENT_SECRET_BASE64` fallback if special characters exist, identical to line 56's `FLOT_PRIVATE_KEY` pattern).
-  2. Create `txt/ORANGEMONEY_4_WALLET_DEVOPS_ENV_CONFIG.txt` (DevOps EC2 VPN + Nginx + Amplify guide) and `txt/MOBILE_ORANGEMONEY_INTEGRATION_GUIDE.txt` (Mobile developer spec for `ORANGE_MONEY` WebView `omPaymentUrl`, `return_url`/`cancel_url` detection, and `verify-payment` polling).
+  2. Create `txt/ORANGEMONEY_4_WALLET_DEVOPS_ENV_CONFIG.txt` (DevOps EC2 VPN + Nginx + Amplify guide) and panel-wise Mobile developer specs: `txt/MOBILE_CUSTOMER_ORANGE_MONEY_PAYMENT_API_DOC.txt` & `txt/MOBILE_SELLER_ORANGE_MONEY_PAYMENT_API_DOC.txt` (`ORANGE_MONEY` WebView `omPaymentUrl`, `return_url`/`cancel_url` detection, and `verify-payment` polling).
 
 #### G13. `[SECURITY]` `[DEVOPS]` Cellcube `x-partnerpin` Query-String Redaction (Node + EC2 Nginx)
 - **Risk Found:** Cellcube v2.0 `POST /home?...&x-partnerpin=xxxx` transmits the 4-digit wallet PIN in the **URL query string**. Default Nginx `access_log` and HTTP client error messages log full URLs including query strings!
@@ -542,3 +542,16 @@ Just like [`src/lib/afrimoney.ts`](file:///f:/react/meeem/multi-vendor-seller/sr
 4. **`G18` (১০-মিনিট টোকেন মেয়াদ ও Retry):** ৯ মিনিটের মধ্যে হলে আগের `omPaymentUrl` রিইউজ হবে, আর `EXPIRED`/`FAILED` হলে নতুন ইউনিক `omOrderId` ($\le 30$ অক্ষর) তৈরি হবে যাতে `403 / 1204` এরর না আসে।
 5. **`G19` (Real-Time `/transactionstatus` পোলিং):** ৮ সেকেন্ড থ্রটলিংসহ সরাসরি `/transactionstatus` চেক থাকবে, ফলে লোকালহোস্টে বা ওয়েবহুক মিস হলেও পেমেন্ট সাথে সাথে ভেরিফাই হবে।
 6. **`G20` (Admin Payment Logs ও Subscriptions API):** অ্যাডমিন লগ ফিল্টার, CSV এক্সপোর্ট ও সাবস্ক্রিপশন লিস্টে `omOrderId` / `omTxnId` যুক্ত থাকবে।
+
+
+---
+
+## 9. Sync Check Update (21 Dec 2026 — Matching Latest `Afri Wallet Transfers` Upgrade: `G21`)
+
+> **Preservation Note:** Appended after checking latest workspace updates (`src/lib/afrimoney-wallet-statement.ts` + `splits/route.ts` + `admin-platform-splits-panel.tsx`) without removing anything above.
+
+#### G21. `[CODE]` Dedicated Orange Money 4-Wallet Statement & Reconciliation Engine (`src/lib/orangemoney-wallet-statement.ts`)
+- **Evidence Found (21 Dec 2026 Workspace Sync):** `Afri Wallet Transfers` now includes a full **4-Wallet Statement & Reconciliation** engine in [`src/lib/afrimoney-wallet-statement.ts`](file:///f:/react/meeem/multi-vendor-seller/src/lib/afrimoney-wallet-statement.ts) wired into [`src/app/api/admin/payouts/splits/route.ts`](file:///f:/react/meeem/multi-vendor-seller/src/app/api/admin/payouts/splits/route.ts) and [`src/components/admin/admin-platform-splits-panel.tsx`](file:///f:/react/meeem/multi-vendor-seller/src/components/admin/admin-platform-splits-panel.tsx).
+- **Required Fix (Keep AfriMoney Untouched):**
+  - Build a dedicated, independent `src/lib/orangemoney-wallet-statement.ts` returning the exact same `WalletStatementResponse` shape for `ORANGE_MONEY` inflows (`Order`, `FoodOrder`, `HotelBooking`, `SellerAd`, `SubscriptionPurchase`), internal Cellcube `P2P` sweeps (`C2C_SWEEP` / `C2C_TEST`), and `ORANGE_MONEY` / `ORANGE_MONEY_P2P` payout outflows.
+  - Wire `splits/route.ts` to call `orangemoney-wallet-statement.ts` when `gateway=ORANGE_MONEY` (keeping `afrimoney-wallet-statement.ts` 100% untouched for `AFRIMONEY`), so the dedicated **`Orange Wallet Transfers`** page (`/admin/payouts/orange-wallet-transfers`) has complete feature parity with **`Afri Wallet Transfers`**.

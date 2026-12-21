@@ -42,6 +42,10 @@ export type PlaceOrderResponse =
       afriTxnId?: string
       flotPaymentLink?: string | null
       flotOrderId?: string | null
+      omPaymentUrl?: string | null
+      omOrderId?: string | null
+      omPayToken?: string | null
+      omCurrency?: string
       message?: string
       shippingBreakup?: any
       error?: undefined

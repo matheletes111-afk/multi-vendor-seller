@@ -109,6 +109,8 @@ export interface InvoiceData {
   paymentStatus?: string | null
   afriTxnId?: string | null
   flotOrderId?: string | null
+  omOrderId?: string | null
+  omTxnId?: string | null
   paidAt?: string | null
   qrToken: string
   qrVerifyUrl: string

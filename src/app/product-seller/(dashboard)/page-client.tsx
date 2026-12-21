@@ -7,7 +7,8 @@ import { Button } from "@/ui/button"
 import { Alert, AlertDescription, AlertTitle } from "@/ui/alert"
 import { PageLoader } from "@/components/ui/page-loader"
 import { formatCurrency } from "@/lib/utils"
-import { Package, ShoppingCart, DollarSign, AlertCircle, ArrowRight, Wallet, MousePointerClick } from "lucide-react"
+import { NleIcon } from "@/components/ui/nle-icon"
+import { Package, ShoppingCart, AlertCircle, ArrowRight, Wallet, MousePointerClick } from "lucide-react"
 
 type Overview = {
   subscription: { plan: { name: string } } | null
@@ -147,7 +148,7 @@ export function ProductSellerPageClient() {
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-sm font-medium">Delivered Revenue</CardTitle>
-            <DollarSign className="h-4 w-4 text-muted-foreground" />
+            <NleIcon className="h-4 text-muted-foreground text-[11px]" />
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">{totalRevenueFormatted}</div>
@@ -189,12 +190,12 @@ export function ProductSellerPageClient() {
         </Card>
         <Card className="border-none shadow-xl bg-background rounded-3xl overflow-hidden relative group">
           <div className="absolute top-0 right-0 p-4 opacity-5 group-hover:opacity-10 transition-opacity">
-            <DollarSign className="h-12 w-12 text-primary" />
+            <NleIcon className="text-3xl text-primary" />
           </div>
           <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
             <CardTitle className="text-xs font-bold uppercase tracking-widest text-muted-foreground">Platform Commission</CardTitle>
-            <div className="p-2 bg-amber-500/10 rounded-xl">
-              <DollarSign className="h-4 w-4 text-amber-600" />
+            <div className="px-2 py-1.5 bg-amber-500/10 rounded-xl flex items-center justify-center">
+              <NleIcon className="h-4 text-amber-600 text-[10px]" />
             </div>
           </CardHeader>
           <CardContent>

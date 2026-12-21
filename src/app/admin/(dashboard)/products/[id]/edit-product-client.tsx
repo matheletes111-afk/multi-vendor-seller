@@ -20,6 +20,7 @@ type VariantInput = {
   price: number
   discount: number
   stock: number
+  deliveryDays: number
   returnType: "RETURNABLE" | "NON_RETURNABLE"
   returnDays: number
   replacementAllowed: boolean
@@ -82,6 +83,7 @@ export function EditProductClient({ productId }: { productId: string }) {
               price: v.price,
               discount: (v.discount != null && v.discount > 0) ? Math.max(0, Math.round((v.price - v.discount) * 100) / 100) : 0,
               stock: v.stock || 0,
+              deliveryDays: v.deliveryDays ?? 7,
               returnType: v.returnType || "NON_RETURNABLE",
               returnDays: v.returnDays || 0,
               replacementAllowed: v.replacementAllowed === true,
@@ -104,6 +106,7 @@ export function EditProductClient({ productId }: { productId: string }) {
         price: 100,
         discount: 0,
         stock: 10,
+        deliveryDays: 7,
         returnType: "NON_RETURNABLE",
         returnDays: 0,
         replacementAllowed: false,
@@ -137,6 +140,7 @@ export function EditProductClient({ productId }: { productId: string }) {
       if (isNaN(v.price) || v.price <= 0) return setError(`Variant "${v.name}" price must be greater than 0`)
       if (isNaN(v.stock) || v.stock < 0) return setError(`Variant "${v.name}" stock must be at least 0`)
       if (v.discount > v.price) return setError(`Selling price for "${v.name}" cannot exceed regular price`)
+      if (isNaN(v.deliveryDays) || v.deliveryDays < 1) return setError(`Variant "${v.name}" expected delivery days must be at least 1`)
     }
 
     setSaving(true)
@@ -370,9 +374,9 @@ export function EditProductClient({ productId }: { productId: string }) {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                   <div className="space-y-1.5">
-                    <Label className="text-[10px] uppercase font-bold text-muted-foreground ml-1">Base Price ($)</Label>
+                    <Label className="text-[10px] uppercase font-bold text-muted-foreground ml-1">Base Price (NLe)</Label>
                     <Input
                       type="number"
                       step="0.01"
@@ -383,7 +387,7 @@ export function EditProductClient({ productId }: { productId: string }) {
                   </div>
 
                   <div className="space-y-1.5">
-                    <Label className="text-[10px] uppercase font-bold text-muted-foreground ml-1">Selling Price ($)</Label>
+                    <Label className="text-[10px] uppercase font-bold text-muted-foreground ml-1">Selling Price (NLe)</Label>
                     <Input
                       type="number"
                       step="0.01"
@@ -396,8 +400,20 @@ export function EditProductClient({ productId }: { productId: string }) {
                       Enter final price you want to sell (e.g. if Price is 100 and you enter 80, customer pays 80).
                     </p>
                     {v.discount > 0 && v.price > 0 && v.discount < v.price && (
-                      <p className="text-[11px] text-emerald-600 font-medium">Customer discount: ${(v.price - v.discount).toFixed(2)} ({Math.round(((v.price - v.discount) / v.price) * 100)}% OFF)</p>
+                      <p className="text-[11px] text-emerald-600 font-medium">Customer discount: NLe {(v.price - v.discount).toFixed(2)} ({Math.round(((v.price - v.discount) / v.price) * 100)}% OFF)</p>
                     )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label className="text-[10px] uppercase font-bold text-muted-foreground ml-1">Expected Delivery (Days)</Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      className="rounded-xl h-11 bg-background border-muted"
+                      value={v.deliveryDays}
+                      onChange={(e) => handleVariantChange(index, "deliveryDays", Math.max(1, parseInt(e.target.value, 10) || 1))}
+                    />
+                    <p className="text-[11px] text-muted-foreground">Default: 7 days</p>
                   </div>
 
                   <div className="space-y-1.5">

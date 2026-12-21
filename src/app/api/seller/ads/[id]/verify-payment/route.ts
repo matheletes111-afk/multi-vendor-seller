@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
-import { reconcileAdPayment, refreshAdPaymentLink } from "@/lib/ad-payment"
+import { initiateOrangeMoneyAdPayment, reconcileAdPayment, refreshAdPaymentLink } from "@/lib/ad-payment"
 import { normalizeFlotPaymentType } from "@/lib/flot"
 import { isAdmin } from "@/lib/rbac"
 
@@ -59,6 +59,30 @@ export async function GET(
   }
 
   if (shouldRefresh && ad.paymentStatus !== "COMPLETED") {
+    if (ad.paymentMethod === "ORANGE_MONEY" || String(requestedPaymentType || "").toUpperCase() === "ORANGE_MONEY") {
+      const omRefresh = await initiateOrangeMoneyAdPayment({
+        adId: ad.id,
+        userId: session.user.id,
+        forceNewToken: true,
+      })
+      if (!omRefresh.success) {
+        return NextResponse.json(
+          { error: omRefresh.error || omRefresh.message || "Failed to refresh Orange Money WebPay link" },
+          { status: 400 }
+        )
+      }
+      return NextResponse.json({
+        success: true,
+        paymentStatus: omRefresh.paymentStatus,
+        paymentMethod: "ORANGE_MONEY",
+        paymentUrl: omRefresh.omPaymentUrl,
+        omPaymentUrl: omRefresh.omPaymentUrl,
+        omOrderId: omRefresh.omOrderId,
+        omPayToken: omRefresh.omPayToken,
+        paid: omRefresh.paymentStatus === "COMPLETED",
+      })
+    }
+
     const paymentType = normalizeFlotPaymentType(requestedPaymentType, "card")
     const refreshRes = await refreshAdPaymentLink(ad.id, paymentType)
     if (!refreshRes.success) {
@@ -76,15 +100,19 @@ export async function GET(
     })
   }
 
-  // Reconcile status with Float / AfriMoney
+  // Reconcile status with Float / AfriMoney / Orange Money
   const allowRecheckFailed = searchParams.get("recheck") === "true"
   const result = await reconcileAdPayment({ adId: id, allowRecheckFailed })
 
   return NextResponse.json({
     success: true,
     paymentStatus: result.ad?.paymentStatus,
+    paymentMethod: result.ad?.paymentMethod,
     paid: result.ad?.paymentStatus === "COMPLETED",
-    paymentUrl: result.ad?.flotPaymentLink || null,
+    paymentUrl: result.ad?.omPaymentUrl || result.ad?.flotPaymentLink || null,
+    omPaymentUrl: result.ad?.omPaymentUrl || null,
+    omOrderId: result.ad?.omOrderId || null,
+    omTxnId: result.ad?.omTxnId || null,
   })
 }
 

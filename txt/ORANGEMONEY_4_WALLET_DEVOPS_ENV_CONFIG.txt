@@ -1,0 +1,387 @@
+================================================================================
+MEEEM ORANGE MONEY SIERRA LEONE — 4-WALLET DEVOPS GUIDE (ENV, VPN & CRON)
+================================================================================
+Target Platform : AWS Amplify (Staging / Production) + EC2 Bridge (54.88.186.137)
+Code Reference  : src/lib/orangemoney.ts, src/app/api/admin/payouts/sweep/route.ts
+AfriMoney Note  : AfriMoney bridge (/afrimoney/) and cron remain 100% untouched.
+
+================================================================================
+0. ARCHITECTURE OVERVIEW (PREPROD/TESTBED vs PRODUCTION)
+================================================================================
+- Codebase uses a 4-Bucket Wallet Model (`MAIN`, `PRIVATE`, `GENERAL`, `DELIVERY`),
+  identical to AfriMoney, without modifying AfriMoney's production flows.
+- Collections (Pay-In): Orange Money WebPay API v1 (`api.orange.com`).
+  • Sandbox (`ORANGEMONEY_ENV="sandbox"`): currency `OUV`
+  • Production (`ORANGEMONEY_ENV="production"`): currency `SLE`
+- Internal Splits (`MAIN -> PRIVATE` & `MAIN -> DELIVERY`): Cellcube P2P API v2.0
+  over AWS EC2 IPSec VPN bridge (`172.25.164.34:9909` Testbed / `:7707` Prod).
+- Seller/Rider Payouts: Hybrid manual disbursement (`Orange Money` + optional
+  `/getkyc` verification). Automated B2C subscriber payouts (`x-flag=1`) are gated
+  behind `ORANGEMONEY_B2C_ENABLED="false"` unless approved commercially by Orange SL.
+
+Structure of This Document:
+  - PART 1 : ENV SETUP (AWS Amplify & Local .env + Phase 1->4 When What To Change)
+  - PART 2 : VPN & EC2 BRIDGE SETUP (Orange VPN Form, IPSec Tunnel & Nginx)
+  - PART 3 : CRON JOB SETUP (EC2 Crontab & AWS EventBridge 2-Min Spaced Sweeps)
+  - PART 4 : DIAGNOSTICS, WEBHOOKS & POST-SETUP VERIFICATION CHECKLIST
+
+================================================================================
+PART 1: ENV SETUP (AWS AMPLIFY & LOCAL .env)
+================================================================================
+
+1.1 AWS AMPLIFY ENVIRONMENT VARIABLES (ALL 35 KEYS + APP URL / CRON KEYS)
+--------------------------------------------------------------------------------
+All 35 `ORANGEMONEY_*` variables below are already exported in `amplify.yml` and
+read by `src/lib/orangemoney.ts`:
+
+A) Shared WebPay OAuth & Endpoints (Public HTTPS — NO VPN required):
+  ORANGEMONEY_ENV="sandbox"                     # Production: "production"
+  ORANGEMONEY_CURRENCY="OUV"                    # Production: "SLE"
+  ORANGEMONEY_LANG="en"                         # "en" or "fr"
+  ORANGEMONEY_REFERENCE="MEEEM SL"              # <= 30 chars on WebPay page
+  ORANGEMONEY_TOKEN_URL="https://api.orange.com/oauth/v3/token"
+  ORANGEMONEY_WEBPAY_BASE_URL="https://api.orange.com/orange-money-webpay/dev/v1"
+  # Production WebPay Base URL (confirm live Sierra Leone slug from Orange SL):
+  # ORANGEMONEY_WEBPAY_BASE_URL="https://api.orange.com/orange-money-webpay/sl/v1"
+
+B) Shared WebPay Client Credentials & Webhook Secret (keep strictly in Amplify Env):
+  ORANGEMONEY_CLIENT_ID="<from-orange-developer-portal>"
+  ORANGEMONEY_CLIENT_SECRET="<from-orange-developer-portal>"
+  ORANGEMONEY_MERCHANT_KEY="cf1e07db"           # Sandbox key; swap in Prod
+  ORANGEMONEY_MERCHANT_CODE="102831"            # Sandbox agent code; swap in Prod
+  ORANGEMONEY_CALLBACK_SECRET="<random-secret>" # Reserved; WebPay validates omNotifToken
+  ORANGEMONEY_TEST_SECRET="<random-diag-secret>"# Used by /api/orangemoney/test
+
+C) Shared Cellcube P2P v2.0 VPN Bridge & Safety Flags:
+  ORANGEMONEY_BRIDGE_URL="https://afrimoney.meeemsl.com/orangemoney"
+  ORANGEMONEY_BRIDGE_KEY="<strong-random-shared-secret>" # Must match EC2 Nginx X-Bridge-Key
+  ORANGEMONEY_DEFAULT_MSISDN="76830817"         # Testbed Channel MSISDN (8 digits)
+  ORANGEMONEY_DEFAULT_PIN=""                    # Fallback 4-digit PIN
+  ORANGEMONEY_P2P_TEST_RECEIVER_MSISDN="78606638" # Sandbox P2P test receiver only (ignored in Prod)
+  ORANGEMONEY_P2P_TEST_FLAG="1"                 # Testbed flag ("1" for subscriber test)
+  ORANGEMONEY_B2C_ENABLED="false"               # Keep "false" unless B2C is approved
+
+D) 4-Wallet MSISDN, PIN & Per-Bucket Merchant Keys (`MAIN`, `PRIVATE`, `GENERAL`, `DELIVERY`):
+  # NOTE: In Testbed/Preprod, all 4 wallets point to the single shared testbed
+  # account (76830817 / cf1e07db). For Production go-live, replace each bucket's
+  # MSISDN, PIN, and WebPay merchant_key without any code edits!
+
+  # 1. MAIN (Checkouts: Orders, FoodOrders, HotelBookings -> collects & sweeps out)
+  ORANGEMONEY_MAIN_MSISDN="76830817"
+  ORANGEMONEY_MAIN_PIN="<4-digit-pin-from-David>"
+  ORANGEMONEY_MAIN_MERCHANT_KEY="cf1e07db"
+  ORANGEMONEY_MAIN_MERCHANT_CODE="102831"
+  # Optional separate OAuth app for MAIN in Production:
+  ORANGEMONEY_MAIN_CLIENT_ID=""
+  ORANGEMONEY_MAIN_CLIENT_SECRET=""
+
+  # 2. PRIVATE (Platform Commission Pool — receive-only via P2P x-flag=0 from MAIN)
+  ORANGEMONEY_PRIVATE_MSISDN="76830817"
+  ORANGEMONEY_PRIVATE_PIN="<4-digit-pin-from-David>"
+
+  # 3. GENERAL (Direct 100% Revenue: Seller Subscriptions & Ads via WebPay)
+  ORANGEMONEY_GENERAL_MSISDN="76830817"
+  ORANGEMONEY_GENERAL_PIN="<4-digit-pin-from-David>"
+  ORANGEMONEY_GENERAL_MERCHANT_KEY="cf1e07db"
+  ORANGEMONEY_GENERAL_MERCHANT_CODE="102831"
+  # Optional separate OAuth app for GENERAL in Production:
+  ORANGEMONEY_GENERAL_CLIENT_ID=""
+  ORANGEMONEY_GENERAL_CLIENT_SECRET=""
+
+  # 4. DELIVERY (Delivery Fee Pool — funded from MAIN via P2P x-flag=0)
+  ORANGEMONEY_DELIVERY_MSISDN="76830817"
+  ORANGEMONEY_DELIVERY_PIN="<4-digit-pin-from-David>"
+
+E) Related Core Env Vars Used by Orange Money Flows:
+  NEXT_PUBLIC_LIVE_SITE_URL="https://www.meeemsl.com" # (or Staging Amplify URL on staging branch!)
+    * Used by buildOrangeMoneyUrls() (falls back to NEXTAUTH_URL -> AUTH_URL) to generate
+      return_url, cancel_url, and notif_url (strictly sliced to <= 120 chars per Orange spec).
+  CRON_SECRET="<existing-CRON_SECRET-in-Amplify>"
+    * Used by Daily Sweep Cron (`Authorization: Bearer <CRON_SECRET>`).
+
+F) Security Rule for Amplify Secrets:
+  Avoid using `$` or `"` inside secrets if possible because `amplify.yml` writes env
+  values via `echo "VAR=$VAR" >> .env`. If any Production Orange secret contains `$`,
+  escape or verify the `.env` write step in `amplify.yml` before build.
+
+1.2 WHEN WHAT TO CHANGE — STEP-BY-STEP ROLLOUT RUNBOOK (PHASE 1 -> PHASE 4)
+--------------------------------------------------------------------------------
+PHASE 1: RIGHT NOW — WEBPAY SANDBOX TESTING (NO VPN NEEDED YET)
+Use this immediately on Staging / Local to test Customer Checkouts, Ads & Subscriptions:
+1. Keep WebPay settings on Sandbox:
+   - ORANGEMONEY_ENV="sandbox"
+   - ORANGEMONEY_CURRENCY="OUV"
+   - ORANGEMONEY_WEBPAY_BASE_URL="https://api.orange.com/orange-money-webpay/dev/v1"
+   - ORANGEMONEY_TOKEN_URL="https://api.orange.com/oauth/v3/token"
+   - ORANGEMONEY_CLIENT_ID="<Sandbox Portal Client ID>"
+   - ORANGEMONEY_CLIENT_SECRET="<Sandbox Portal Client Secret>"
+   - ORANGEMONEY_MERCHANT_KEY="cf1e07db"
+   - ORANGEMONEY_MAIN_MERCHANT_KEY="cf1e07db"
+   - ORANGEMONEY_GENERAL_MERCHANT_KEY="cf1e07db"
+   - ORANGEMONEY_MERCHANT_CODE="102831"
+   - ORANGEMONEY_MAIN_MERCHANT_CODE="102831"
+   - ORANGEMONEY_GENERAL_MERCHANT_CODE="102831"
+   - ORANGEMONEY_MAIN_CLIENT_ID="", ORANGEMONEY_MAIN_CLIENT_SECRET=""
+   - ORANGEMONEY_GENERAL_CLIENT_ID="", ORANGEMONEY_GENERAL_CLIENT_SECRET=""
+   - ORANGEMONEY_TEST_SECRET="<your random diagnostic secret>"
+2. Set `NEXT_PUBLIC_LIVE_SITE_URL` cleanly:
+   - On Staging branch -> Staging URL (e.g. `https://staging.<id>.amplifyapp.com`, keep short so URL + entityId <= 120 chars!).
+   - On Localhost testing -> can temporarily test WebPay creation, though Orange `notif_url` webhook needs a public HTTPS URL (`return_url` & `/verify-payment?recheck=true` still work locally).
+3. Test WebPay flow:
+   - Check `GET /api/orangemoney/test?action=token_refresh` (Admin logged in or `x-test-secret`).
+   - Initiate checkout -> log into Sandbox Simulator (`https://mpayment.orange-money.com/mpayment-otp/login`
+     with MSISDN `7701901211`, Password `MerchantWP01211`) -> generate OTP for subscriber `7701101211` (PIN `8689`) -> complete WebPay payment.
+
+PHASE 2: CELLCUBE P2P TESTBED SETUP (WHEN DAVID GIVES P2P PIN + VPN IS UP)
+When Orange SL sends the 4-digit PIN for Testbed `76830817` AND whitelists EC2 EIP for `172.25.164.34:9909`:
+1. Generate a strong `ORANGEMONEY_BRIDGE_KEY` and set the EXACT same value in:
+   - EC2 Nginx `/orangemoney/` location block (`$http_x_bridge_key`)
+   - AWS Amplify Env (`ORANGEMONEY_BRIDGE_KEY`) & local `.env` (if testing from local through EC2 bridge).
+2. Configure EC2 Nginx `/orangemoney/` -> `proxy_pass http://172.25.164.34:9909/;` (Part 2 below).
+3. Update these Env vars:
+   - ORANGEMONEY_BRIDGE_URL="https://afrimoney.meeemsl.com/orangemoney"
+   - ORANGEMONEY_BRIDGE_KEY="<matching-bridge-secret>"
+   - ORANGEMONEY_DEFAULT_MSISDN="76830817"
+   - ORANGEMONEY_MAIN_MSISDN="76830817"
+   - ORANGEMONEY_PRIVATE_MSISDN="76830817"
+   - ORANGEMONEY_GENERAL_MSISDN="76830817"
+   - ORANGEMONEY_DELIVERY_MSISDN="76830817"
+   - ORANGEMONEY_DEFAULT_PIN="<4-digit-PIN-from-David>"
+   - ORANGEMONEY_MAIN_PIN="<4-digit-PIN-from-David>"
+   - ORANGEMONEY_PRIVATE_PIN="<4-digit-PIN-from-David>"
+   - ORANGEMONEY_GENERAL_PIN="<4-digit-PIN-from-David>"
+   - ORANGEMONEY_DELIVERY_PIN="<4-digit-PIN-from-David>"
+   - ORANGEMONEY_P2P_TEST_RECEIVER_MSISDN="78606638"
+   - ORANGEMONEY_P2P_TEST_FLAG="1"   # Subscriber testbed flag (or "0" if testing channel-to-channel)
+
+PHASE 3: PRODUCTION GO-LIVE (WHEN ORANGE SL GIVES 4 LIVE PRODUCTION ACCOUNTS)
+Change ALL of the following BEFORE enabling live customer checkouts on Production (zero code edits needed):
+1. Switch Environment & Currency:
+   - ORANGEMONEY_ENV="production"
+   - ORANGEMONEY_CURRENCY="SLE"
+2. Switch WebPay Base URL & Live Portal Credentials:
+   - Create/subscribe Production app(s) on `developer.orange.com` (save the irretrievable `merchant_key` immediately!).
+   - ORANGEMONEY_WEBPAY_BASE_URL="<production-sl-webpay-url>" (confirm live slug with Orange SL, e.g. `https://api.orange.com/orange-money-webpay/sl/v1`)
+   - ORANGEMONEY_CLIENT_ID / ORANGEMONEY_CLIENT_SECRET -> Production values
+   - If MAIN & GENERAL use 2 separate Portal apps, also set:
+     `ORANGEMONEY_MAIN_CLIENT_ID`, `ORANGEMONEY_MAIN_CLIENT_SECRET`,
+     `ORANGEMONEY_GENERAL_CLIENT_ID`, `ORANGEMONEY_GENERAL_CLIENT_SECRET`.
+3. Assign the 4 SEPARATE Production Wallets (replace shared `76830817` / `cf1e07db`):
+   - MAIN:
+     `ORANGEMONEY_MAIN_MSISDN="<live-8-digit-main-msisdn>"`
+     `ORANGEMONEY_MAIN_PIN="<live-4-digit-main-pin>"`
+     `ORANGEMONEY_MAIN_MERCHANT_KEY="<live-8-char-main-merchant-key>"`
+     `ORANGEMONEY_MAIN_MERCHANT_CODE="<live-main-merchant-code>"`
+     (Also update fallback `ORANGEMONEY_MERCHANT_KEY`, `ORANGEMONEY_MERCHANT_CODE`, `ORANGEMONEY_DEFAULT_MSISDN` to match MAIN.)
+   - GENERAL (Subscriptions & Ads):
+     `ORANGEMONEY_GENERAL_MSISDN="<live-8-digit-general-msisdn>"`
+     `ORANGEMONEY_GENERAL_PIN="<live-4-digit-general-pin>"`
+     `ORANGEMONEY_GENERAL_MERCHANT_KEY="<live-8-char-general-merchant-key>"`
+     `ORANGEMONEY_GENERAL_MERCHANT_CODE="<live-general-merchant-code>"`
+   - PRIVATE (Commission Pool — receive-only via P2P from MAIN):
+     `ORANGEMONEY_PRIVATE_MSISDN="<live-8-digit-private-msisdn>"`
+     `ORANGEMONEY_PRIVATE_PIN="<live-4-digit-private-pin>"`
+   - DELIVERY (Rider Pool — funded via P2P from MAIN):
+     `ORANGEMONEY_DELIVERY_MSISDN="<live-8-digit-delivery-msisdn>"`
+     `ORANGEMONEY_DELIVERY_PIN="<live-4-digit-delivery-pin>"`
+   ⚠️ IMPORTANT: `MAIN`, `PRIVATE`, `DELIVERY` MUST have distinct MSISDNs in Production,
+      otherwise `initiateOrangeMoneyP2PTransfer` rejects same-MSISDN sweeps!
+4. Disable Sandbox P2P Override:
+   - Clear `ORANGEMONEY_P2P_TEST_RECEIVER_MSISDN=""` (code also enforces `env === "sandbox"` guard).
+5. Switch EC2 Nginx Bridge Port to Production:
+   - Change `proxy_pass http://172.25.164.34:9909/;` -> `proxy_pass http://172.25.164.34:7707/;` and reload Nginx.
+6. Set Production Site URL & Daily Sweep Cron:
+   - `NEXT_PUBLIC_LIVE_SITE_URL="https://www.meeemsl.com"`
+   - Enable Daily Sweep Cron (Part 3 below).
+
+PHASE 4: OPTIONAL FUTURE UPGRADE (ONLY IF B2C IS APPROVED COMMERCIALLY)
+- Currently stays `ORANGEMONEY_B2C_ENABLED="false"` (Orange SL confirmed only C2C/channel-to-channel transfers are enabled, so Seller/Rider payouts use Manual Orange Money + `/getkyc` lookup).
+- Only change `ORANGEMONEY_B2C_ENABLED="true"` AFTER Orange SL enables `x-flag=1` on your Production MAIN/DELIVERY MSISDNs under a revised commercial agreement.
+
+================================================================================
+PART 2: VPN & EC2 BRIDGE SETUP (FOR CELLCUBE P2P v2.0 ONLY)
+================================================================================
+Note: WebPay (`api.orange.com` and inbound `https://www.meeemsl.com/api/webhooks/orangemoney`)
+runs over public HTTPS and does NOT require VPN.
+ONLY Cellcube P2P v2.0 (`/home`, `/checkTransactionStatus`, `/getkyc`) requires
+IPSec VPN + IP Whitelisting to Orange SL private server `172.25.164.34`:
+  - Testbed    : http://172.25.164.34:9909
+  - Production : http://172.25.164.34:7707
+
+STEP 1 — Complete & Submit `txt/orangemoney/Orange VPN template form.xlsx`
+--------------------------------------------------------------------------------
+Send the filled VPN form (`txt/orangemoney/Orange VPN template form.xlsx`) to
+Orange SL IT/Network team with our EC2 VPN server details:
+  - Partner / Local Public Peer IP : 54.88.186.137 (verify live EC2 EIP first)
+  - Local Encryption Domain / NAT  : 54.88.186.137/32
+  - Remote Orange Peer Target IP   : 172.25.164.34/32
+  - Required TCP Ports             : 9909 (Testbed) and 7707 (Production)
+  - Fill IKE Phase 1 / Phase 2 parameters, Pre-Shared Key (via secure channel),
+    and Technical Contact details in the Excel template.
+
+STEP 2 — Configure IPSec Site-to-Site Tunnel on EC2 (`54.88.186.137`)
+--------------------------------------------------------------------------------
+SSH into EC2 (`54.88.186.137`) where StrongSwan (`swanctl`) is already running for AfriMoney:
+  1. Keep AfriMoney IPSec config (`10.28.99.131/32` port `8280`) untouched.
+  2. Add a new StrongSwan connection profile (e.g. `/etc/swanctl/conf.d/orangemoney.conf`)
+     using the exact Phase 1 / Phase 2 proposals, remote peer IP, PSK, and traffic
+     selectors (`remote_ts = 172.25.164.34/32`) exchanged with Orange SL.
+  3. Ensure AWS EC2 Security Group & Network ACL allow outbound/inbound UDP 500
+     and UDP 4500 (IKE/NAT-T) plus ESP (protocol 50) with the Orange SL VPN peer,
+     and allow outbound TCP 9909 & 7707 across the tunnel (keep them CLOSED to public).
+  4. Load & verify the IPSec SA and TCP reachability:
+       sudo swanctl --load-all
+       sudo swanctl --list-sas
+       # Confirm Orange SL SA is INSTALLED and covers 172.25.164.34/32
+       nc -zv 172.25.164.34 9909          # Testbed reachability check
+       nc -zv 172.25.164.34 7707          # Production reachability check (once enabled)
+  5. Quick non-financial API test directly on EC2 through VPN:
+       curl -i "http://172.25.164.34:9909/getkyc?x-msisdn=78606638"
+       # Expect XML containing <fname> and <lname>.
+
+STEP 3 — Add `/orangemoney/` Reverse Proxy Block in EC2 Nginx (GAP G13 — CRITICAL)
+--------------------------------------------------------------------------------
+Because Cellcube P2P v2.0 sends `x-partnerpin=<4-digit-pin>` in the URL query string,
+Nginx MUST authenticate requests via `X-Bridge-Key` AND MUST disable query logging:
+
+  1. Backup existing Nginx config first:
+       sudo cp /etc/nginx/sites-available/afrimoney.meeemsl.com \
+         /etc/nginx/sites-available/afrimoney.meeemsl.com.bak.$(date +%F_%H%M)
+  2. Inside the `server { ... }` HTTPS block for `afrimoney.meeemsl.com`, add this
+     new location alongside (without touching) `location /afrimoney/`:
+
+       location /orangemoney/ {
+           if ($http_x_bridge_key != "<ORANGEMONEY_BRIDGE_KEY>") {
+               return 403;
+           }
+           access_log off;
+           proxy_pass http://172.25.164.34:9909/;   # Phase 3 Prod: http://172.25.164.34:7707/
+           proxy_set_header Host $host;
+           proxy_connect_timeout 10s;
+           proxy_read_timeout 25s;
+       }
+
+     * Trailing slash on `proxy_pass http://172.25.164.34:9909/;` is REQUIRED so
+       `/orangemoney/home?...` strips `/orangemoney/` -> `/home?...`.
+     * `access_log off;` is CRITICAL so `x-partnerpin` NEVER hits `/var/log/nginx/access.log`.
+  3. Validate and reload Nginx:
+       sudo nginx -t
+       sudo systemctl reload nginx
+
+STEP 4 — Verify Bridge & Cellcube Rate Limit Rule
+--------------------------------------------------------------------------------
+  - Unauthenticated call MUST return HTTP 403:
+      curl -i "https://afrimoney.meeemsl.com/orangemoney/getkyc?x-msisdn=78606638"
+  - App-to-bridge check (Admin session or `x-test-secret`):
+      GET https://www.meeemsl.com/api/orangemoney/test?action=kyc&msisdn=78606638
+  - Cellcube rate rule: Minimum 60-second gap between P2P calls on the same
+    MSISDN (app enforces 65s DB lock). Keep only 1 bucket transfer at a time in Testbed.
+
+================================================================================
+PART 3: DAILY ORANGE MONEY WALLET SWEEP CRON JOB SETUP
+================================================================================
+
+3.1 WHAT THIS CRON DOES & WHY IT USES 2 SCHEDULES (2 MINUTES APART)
+--------------------------------------------------------------------------------
+- Endpoint : GET https://www.meeemsl.com/api/admin/payouts/sweep
+- Header   : Authorization: Bearer <CRON_SECRET>
+- Logic:
+  1. When `toBucket=PRIVATE`: promotes due Hotel commissions (`checkIn <= now`),
+     batches `READY_FOR_SWEEP` commission splits from `MAIN` -> `PRIVATE` via
+     Cellcube P2P (`x-flag=0`), and marks ledger rows `SWEPT`.
+  2. When `toBucket=DELIVERY`: batches `READY_FOR_SWEEP` delivery/shipping splits
+     from `MAIN` -> `DELIVERY` via Cellcube P2P (`x-flag=0`).
+- CRITICAL TIMING RULE FOR ORANGE MONEY:
+  Because `PRIVATE` and `DELIVERY` both debit the same `MAIN` wallet MSISDN and
+  Orange Cellcube v2.0 enforces a mandatory 60-second gap per MSISDN (app enforces
+  65s DB lock), you MUST schedule them as TWO separate cron calls 2 minutes apart:
+    • 02:15 UTC (`15 2 * * *`) -> `?gateway=ORANGE_MONEY&toBucket=PRIVATE`
+    • 02:17 UTC (`17 2 * * *`) -> `?gateway=ORANGE_MONEY&toBucket=DELIVERY`
+  (Also keeps both 15–17 minutes after AfriMoney's 02:00 UTC sweep without collision.)
+
+--------------------------------------------------------------------------------
+OPTION A: EC2 CRONTAB SETUP (ON EXISTING EC2 BRIDGE SERVER)
+--------------------------------------------------------------------------------
+Step 1 — Prepare script & log directory (reuses `/opt/meeem-cron/sweep.env`):
+  sudo mkdir -p /opt/meeem-cron
+  sudo touch /var/log/meeem-orange-sweep.log
+  sudo chmod 640 /var/log/meeem-orange-sweep.log
+  # If /opt/meeem-cron/sweep.env doesn't exist yet, create it with chmod 600:
+  # CRON_SECRET="<PASTE_ACTUAL_CRON_SECRET_FROM_AMPLIFY>"
+
+Step 2 — Create parameterized runner `/opt/meeem-cron/run-orange-daily-sweep.sh`:
+  sudo tee /opt/meeem-cron/run-orange-daily-sweep.sh >/dev/null <<'EOF'
+  #!/usr/bin/env bash
+  set -euo pipefail
+  BUCKET="${1:-PRIVATE}"
+  source /opt/meeem-cron/sweep.env
+  STAMP="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  echo "[$STAMP] Starting MEEEM daily Orange Money sweep -> ${BUCKET}..."
+  RESPONSE="$(curl -sS --fail-with-body --max-time 60 \
+    -H "Authorization: Bearer ${CRON_SECRET}" \
+    "https://www.meeemsl.com/api/admin/payouts/sweep?gateway=ORANGE_MONEY&toBucket=${BUCKET}")"
+  echo "[$STAMP] Response (${BUCKET}): $RESPONSE"
+  EOF
+  sudo chmod 700 /opt/meeem-cron/run-orange-daily-sweep.sh
+
+Step 3 — Test manually (wait >= 65s before running second bucket!):
+  sudo /opt/meeem-cron/run-orange-daily-sweep.sh PRIVATE
+  sleep 65
+  sudo /opt/meeem-cron/run-orange-daily-sweep.sh DELIVERY
+  sudo tail -n 10 /var/log/meeem-orange-sweep.log
+
+Step 4 — Register BOTH daily cron lines in `/etc/cron.d/meeem-orange-daily-sweep`:
+  sudo tee /etc/cron.d/meeem-orange-daily-sweep >/dev/null <<'EOF'
+  SHELL=/bin/bash
+  PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+  15 2 * * * root /opt/meeem-cron/run-orange-daily-sweep.sh PRIVATE >> /var/log/meeem-orange-sweep.log 2>&1
+  17 2 * * * root /opt/meeem-cron/run-orange-daily-sweep.sh DELIVERY >> /var/log/meeem-orange-sweep.log 2>&1
+  EOF
+  sudo chmod 644 /etc/cron.d/meeem-orange-daily-sweep
+  sudo systemctl status cron --no-pager
+  cat /etc/cron.d/meeem-orange-daily-sweep
+
+--------------------------------------------------------------------------------
+OPTION B: AWS EVENTBRIDGE SCHEDULER + API DESTINATION (SERVERLESS)
+--------------------------------------------------------------------------------
+Step 1 — Connection (reuse `meeem-sweep-auth` if created for AfriMoney):
+  - Authorization type : API Key
+  - API key name       : Authorization
+  - Value              : Bearer <CRON_SECRET>
+
+Step 2 — Create 2 API Destinations:
+  1) `meeem-orange-sweep-private`
+     - HTTP method : GET
+     - Endpoint    : `https://www.meeemsl.com/api/admin/payouts/sweep?gateway=ORANGE_MONEY&toBucket=PRIVATE`
+     - Invocation rate limit: 1 per second
+  2) `meeem-orange-sweep-delivery`
+     - HTTP method : GET
+     - Endpoint    : `https://www.meeemsl.com/api/admin/payouts/sweep?gateway=ORANGE_MONEY&toBucket=DELIVERY`
+     - Invocation rate limit: 1 per second
+
+Step 3 — Create 2 EventBridge Schedules (Timezone: UTC / Africa/Freetown):
+  1) `meeem-orange-daily-private`  -> Cron `15 2 * * ? *` -> Target `meeem-orange-sweep-private`
+  2) `meeem-orange-daily-delivery` -> Cron `17 2 * * ? *` -> Target `meeem-orange-sweep-delivery`
+  - Flexible time window : Off
+  - Retry policy         : Max 0 or 1 attempt (endpoint has PENDING batch guard)
+
+================================================================================
+PART 4: DIAGNOSTICS, WEBHOOKS & POST-SETUP VERIFICATION CHECKLIST
+================================================================================
+1. Connectivity & OAuth diagnostic endpoint (Admin session or `x-test-secret`):
+     GET https://www.meeemsl.com/api/orangemoney/test
+     Actions: `?action=token_refresh`, `?action=webpay_test&amount=1`,
+              `?action=kyc&msisdn=78606638`, `?action=p2p_status&ref=<ptxn>`
+2. WebPay `notif_url` is sent dynamically per transaction (<= 120 chars):
+     https://www.meeemsl.com/api/webhooks/orangemoney?t=<ord|food|htl|ad|sub>&id=<entityId>
+   Make sure Orange SL servers can reach `https://www.meeemsl.com/api/webhooks/orangemoney`.
+3. Manual cURL Cron Test (wait 65s between PRIVATE & DELIVERY):
+     curl -i --max-time 60 -H "Authorization: Bearer <CRON_SECRET>" \
+       "https://www.meeemsl.com/api/admin/payouts/sweep?gateway=ORANGE_MONEY&toBucket=PRIVATE"
+     curl -i --max-time 60 -H "Authorization: Bearer <CRON_SECRET>" \
+       "https://www.meeemsl.com/api/admin/payouts/sweep?gateway=ORANGE_MONEY&toBucket=DELIVERY"
+4. Small-Amount Test Flow:
+   - Customer checkout (`MAIN`) -> WebPay OTP -> Webhook + `/verify-payment` COMPLETED
+   - Deliver -> Admin **Orange Wallet Transfers** -> Test Transfer / Sweep (`OMP...`)
+   - Verify **All Orange Money Wallet Payments & Transfers (Statement)** sum matches Ledger Balance.
+================================================================================
