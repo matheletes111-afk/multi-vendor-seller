@@ -52,6 +52,7 @@ export async function PUT(
     const { id } = await params
     const existing = await prisma.product.findFirst({
       where: { id, isDeleted: false },
+      include: { variants: true },
     })
     if (!existing) {
       return NextResponse.json({ error: "Product not found" }, { status: 404 })
@@ -72,8 +73,10 @@ export async function PUT(
         sku?: string
         price?: number
         discount?: number
+        sellingPrice?: number
         hasGst?: boolean
         stock?: number
+        deliveryDays?: number
         images?: string[] | unknown
         attributes?: Record<string, string> | unknown
         specification?: string
@@ -103,6 +106,9 @@ export async function PUT(
       }
       updateData.subcategoryId = body.subcategoryId || null
     }
+    if (Array.isArray(body.images)) {
+      updateData.images = body.images
+    }
     if (typeof body.isActive === "boolean") updateData.isActive = body.isActive
     if (typeof body.condition === "string") {
       const c = body.condition.toUpperCase()
@@ -119,19 +125,33 @@ export async function PUT(
     }
 
     if (Array.isArray(body.variants) && body.variants.length > 0) {
-      const firstVarImages = (Array.isArray(body.variants[0]?.images) ? body.variants[0].images : []) as string[]
-      updateData.images = firstVarImages.length > 0 ? [firstVarImages[0]] : []
-
-      // Re-create variants or update them (to keep it clean and match the seller panel's behavior, we delete existing and recreate them)
-      await prisma.productVariant.deleteMany({ where: { productId: id } })
+      const existingById = new Map(existing.variants.map((ev) => [ev.id, ev]))
       type V = (typeof body.variants)[number]
+      const normalizedVariants: Array<{
+        existingId?: string
+        name: string
+        sku: string | null
+        price: number
+        discount: number
+        hasGst: boolean
+        stock: number
+        deliveryDays: number
+        images?: object
+        attributes: object
+        specification?: string | null
+        details?: string | null
+        returnType: "NON_RETURNABLE" | "RETURNABLE"
+        returnDays: number | null
+        replacementAllowed: boolean
+      }> = []
+
       for (const v of body.variants as V[]) {
         const vName = typeof v?.name === "string" ? v.name.trim() : "Variant"
         const vPrice = Number(v?.price ?? 0)
         const vStock = Number(v?.stock ?? 0)
         const rawSellingPrice =
-          (v as any)?.sellingPrice !== undefined && (v as any)?.sellingPrice !== null && String((v as any).sellingPrice).trim() !== ""
-            ? Number((v as any).sellingPrice)
+          v?.sellingPrice !== undefined && v?.sellingPrice !== null && String(v.sellingPrice).trim() !== ""
+            ? Number(v.sellingPrice)
             : v?.discount !== undefined && v?.discount !== null && String(v.discount).trim() !== ""
             ? Number(v.discount)
             : undefined
@@ -146,6 +166,14 @@ export async function PUT(
         if (isNaN(vPrice) || vPrice <= 0 || isNaN(vStock) || vStock < 0) {
           return NextResponse.json({ error: "Each variant must have valid price and stock" }, { status: 400 })
         }
+        const matchedExisting = v?.id ? existingById.get(v.id) : undefined
+        const parsedDeliveryDays =
+          v?.deliveryDays !== undefined && v?.deliveryDays !== null && String(v.deliveryDays).trim() !== ""
+            ? Number(v.deliveryDays)
+            : (matchedExisting?.deliveryDays ?? 7)
+        if (!Number.isFinite(parsedDeliveryDays) || parsedDeliveryDays < 1) {
+          return NextResponse.json({ error: `Variant "${vName}" expected delivery days must be at least 1` }, { status: 400 })
+        }
         const vReturnType = v?.returnType === "RETURNABLE" ? "RETURNABLE" : "NON_RETURNABLE"
         const vReturnDaysRaw = typeof v?.returnDays === "number" ? v.returnDays : undefined
         const vReturnDays =
@@ -153,25 +181,89 @@ export async function PUT(
             ? Math.floor(vReturnDaysRaw)
             : null
         const replacementAllowed = v?.replacementAllowed === true
-        await prisma.productVariant.create({
-          data: {
-            productId: id,
-            name: vName,
-            sku: typeof v?.sku === "string" ? v.sku || null : null,
-            price: vPrice,
-            discount: vDiscount,
-            hasGst: v?.hasGst !== false,
-            stock: Math.floor(vStock),
-            images: Array.isArray(v?.images) ? (v.images as object) : [],
-            attributes: (v?.attributes && typeof v.attributes === "object" && !Array.isArray(v.attributes)) ? v.attributes as object : {},
-            specification: typeof v?.specification === "string" ? v.specification : null,
-            details: typeof v?.details === "string" ? v.details : null,
-            returnType: vReturnType,
-            returnDays: vReturnDays ?? undefined,
-            replacementAllowed,
-          },
+
+        normalizedVariants.push({
+          existingId: matchedExisting?.id,
+          name: vName,
+          sku: typeof v?.sku === "string" ? v.sku || null : null,
+          price: vPrice,
+          discount: vDiscount,
+          hasGst: v?.hasGst !== false,
+          stock: Math.floor(vStock),
+          deliveryDays: Math.floor(parsedDeliveryDays),
+          images: Array.isArray(v?.images) ? (v.images as object) : undefined,
+          attributes: (v?.attributes && typeof v.attributes === "object" && !Array.isArray(v.attributes)) ? v.attributes as object : {},
+          specification: typeof v?.specification === "string" ? v.specification : undefined,
+          details: typeof v?.details === "string" ? v.details : undefined,
+          returnType: vReturnType,
+          returnDays: vReturnDays,
+          replacementAllowed,
         })
       }
+
+      const incomingIds = new Set(normalizedVariants.map((nv) => nv.existingId).filter((vid): vid is string => Boolean(vid)))
+      const removedIds = existing.variants.map((ev) => ev.id).filter((evId) => !incomingIds.has(evId))
+
+      if (removedIds.length > 0) {
+        const orderedRefs = await prisma.orderItem.count({
+          where: { productVariantId: { in: removedIds } },
+        })
+        if (orderedRefs > 0) {
+          return NextResponse.json(
+            { error: "Cannot delete a variant that already has existing orders. Please set its stock to 0 instead." },
+            { status: 400 }
+          )
+        }
+      }
+
+      await prisma.$transaction(async (tx) => {
+        if (removedIds.length > 0) {
+          await tx.productVariant.deleteMany({ where: { id: { in: removedIds } } })
+        }
+        for (const nv of normalizedVariants) {
+          if (nv.existingId) {
+            await tx.productVariant.update({
+              where: { id: nv.existingId },
+              data: {
+                name: nv.name,
+                sku: nv.sku,
+                price: nv.price,
+                discount: nv.discount,
+                hasGst: nv.hasGst,
+                stock: nv.stock,
+                deliveryDays: nv.deliveryDays,
+                ...(nv.images !== undefined ? { images: nv.images } : {}),
+                attributes: nv.attributes,
+                ...(nv.specification !== undefined ? { specification: nv.specification } : {}),
+                ...(nv.details !== undefined ? { details: nv.details } : {}),
+                returnType: nv.returnType,
+                returnDays: nv.returnDays,
+                replacementAllowed: nv.replacementAllowed,
+              },
+            })
+          } else {
+            await tx.productVariant.create({
+              data: {
+                productId: id,
+                name: nv.name,
+                sku: nv.sku,
+                price: nv.price,
+                discount: nv.discount,
+                hasGst: nv.hasGst,
+                stock: nv.stock,
+                deliveryDays: nv.deliveryDays,
+                images: nv.images ?? [],
+                attributes: nv.attributes,
+                specification: nv.specification ?? null,
+                details: nv.details ?? null,
+                returnType: nv.returnType,
+                returnDays: nv.returnDays ?? undefined,
+                replacementAllowed: nv.replacementAllowed,
+              },
+            })
+          }
+        }
+      })
     }
 
     const product = await prisma.product.update({

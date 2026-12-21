@@ -9,6 +9,7 @@ import { PlanType } from "@prisma/client"
 import { AFRIMONEY_POLLING_CONFIG, buildAfriMoneyExternalRef, getAfriMoneyConfig, initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
 import { reconcileHotelBookingPayment } from "@/lib/afrimoney-reconcile"
 import { createFlotPaymentLink, normalizeFlotPaymentType } from "@/lib/flot"
+import { buildOrangeMoneyOrderId, buildOrangeMoneyUrls, createOrangeMoneyWebPayment, getOrangeMoneyConfig } from "@/lib/orangemoney"
 import { logPaymentEvent } from "@/lib/payment-logger"
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -42,6 +43,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const requestedPaymentMethod =
       paymentMethod === "AFRIMONEY"
         ? "AFRIMONEY"
+        : paymentMethod === "ORANGE_MONEY"
+        ? "ORANGE_MONEY"
         : paymentMethod === "FLOAT"
         ? "FLOAT"
         : "COD"
@@ -194,12 +197,20 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           sellerNetPayout,
           paymentMethod: requestedPaymentMethod,
           paymentStatus: "PENDING",
-          settlementStatus: requestedPaymentMethod === "AFRIMONEY" ? "ESCROW_HELD" : "PENDING",
+          settlementStatus:
+            requestedPaymentMethod === "AFRIMONEY" ||
+            requestedPaymentMethod === "FLOAT" ||
+            requestedPaymentMethod === "ORANGE_MONEY"
+              ? "ESCROW_HELD"
+              : "PENDING",
           totalPrice: finalPrice,
           couponId: coupon ? coupon.id : null,
           couponCode: coupon ? coupon.code : null,
           couponDiscount,
-          status: requestedPaymentMethod === "AFRIMONEY" ? "PENDING" : "CONFIRMED"
+          status:
+            requestedPaymentMethod === "AFRIMONEY" || requestedPaymentMethod === "ORANGE_MONEY"
+              ? "PENDING"
+              : "CONFIRMED"
         },
         include: { room: { include: { hotel: true } } }
       })
@@ -215,7 +226,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       }
 
       // Only credit the hotel seller immediately if Cash on Delivery/Arrival
-      if (requestedPaymentMethod !== "AFRIMONEY" && requestedPaymentMethod !== "FLOAT") {
+      if (
+        requestedPaymentMethod !== "AFRIMONEY" &&
+        requestedPaymentMethod !== "FLOAT" &&
+        requestedPaymentMethod !== "ORANGE_MONEY"
+      ) {
         await creditHotelSellerForBooking(tx, newBooking.id)
       }
 
@@ -249,6 +264,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     let flotPaymentLink: string | null = null
     let flotCode: string | null = null
     let flotOrderId: string | null = null
+    let omPaymentUrl: string | null = null
+    let omOrderId: string | null = null
+    let omPayToken: string | null = null
+    let omCurrency: string | undefined = undefined
 
     await logPaymentEvent({
       paymentSection: "HOTEL_BOOKING",
@@ -275,7 +294,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       request,
     })
 
-    if ((requestedPaymentMethod === "AFRIMONEY" || requestedPaymentMethod === "FLOAT") && booking.totalPrice <= 0) {
+    if (
+      (requestedPaymentMethod === "AFRIMONEY" ||
+        requestedPaymentMethod === "FLOAT" ||
+        requestedPaymentMethod === "ORANGE_MONEY") &&
+      booking.totalPrice <= 0
+    ) {
       const reconciled = await reconcileHotelBookingPayment(booking.id, {
         outcome: "COMPLETED",
         method: requestedPaymentMethod,
@@ -504,6 +528,108 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           { status: 502 }
         )
       }
+    } else if (requestedPaymentMethod === "ORANGE_MONEY") {
+      const mainConfig = getOrangeMoneyConfig("MAIN")
+      const externalOrderId = buildOrangeMoneyOrderId("HTL", booking.id)
+      const urls = buildOrangeMoneyUrls({ type: "htl", entityId: booking.id })
+      const webPayRes = await createOrangeMoneyWebPayment(
+        {
+          orderId: externalOrderId,
+          amount: booking.totalPrice,
+          returnUrl: urls.returnUrl,
+          cancelUrl: urls.cancelUrl,
+          notifUrl: urls.notifUrl,
+          reference: `MEEEM Hotel ${booking.id.slice(-8)}`,
+          lang: "en",
+        },
+        mainConfig
+      )
+
+      if (!webPayRes.success || !webPayRes.payToken || !webPayRes.paymentUrl) {
+        await logPaymentEvent({
+          paymentSection: "HOTEL_BOOKING",
+          entityId: booking.id,
+          entityRef: booking.id,
+          hotelBookingId: booking.id,
+          userId: session.user.id,
+          gateway: "ORANGE_MONEY",
+          accountBucket: "MAIN",
+          eventType: "GATEWAY_REJECTED",
+          status: "FAILED",
+          previousStatus: "INITIATED",
+          source: "Web Hotel Booking",
+          channel: "WEB",
+          amount: booking.totalPrice,
+          currency: mainConfig.currency,
+          omOrderId: externalOrderId,
+          httpStatus: webPayRes.httpStatus,
+          gatewayStatusCode: webPayRes.errorCode || String(webPayRes.httpStatus),
+          durationMs: webPayRes.durationMs,
+          errorReason: webPayRes.errorMessage || "Orange Money WebPay initiation failed",
+          responsePayload: webPayRes.raw,
+          request,
+        })
+        for (const date of stayDates) {
+          await prisma.roomAvailability.updateMany({
+            where: { roomId: room.id, date },
+            data: { bookedCount: { decrement: roomsToBook } },
+          }).catch(() => null)
+        }
+        await prisma.couponUsage.deleteMany({
+          where: { hotelBookingId: booking.id },
+        }).catch(() => null)
+        await prisma.hotelBooking.delete({ where: { id: booking.id } }).catch(() => null)
+        return NextResponse.json(
+          { success: false, error: webPayRes.errorMessage || "Orange Money payment initiation failed. Please try again." },
+          { status: 502 }
+        )
+      }
+
+      omPaymentUrl = webPayRes.paymentUrl
+      omOrderId = webPayRes.orderId
+      omPayToken = webPayRes.payToken
+      omCurrency = webPayRes.currency
+      pushMessage = "Orange Money WebPay checkout link created. Complete payment to confirm your room booking."
+
+      await prisma.hotelBooking.update({
+        where: { id: booking.id },
+        data: {
+          paymentMethod: "ORANGE_MONEY",
+          omOrderId: webPayRes.orderId,
+          omPayToken: webPayRes.payToken,
+          omNotifToken: webPayRes.notifToken,
+          omPaymentUrl: webPayRes.paymentUrl,
+          omMerchantWallet: mainConfig.channelMsisdn || null,
+          omAmountSent: webPayRes.amountSent,
+          accountBucket: "MAIN",
+        },
+      })
+
+      await logPaymentEvent({
+        paymentSection: "HOTEL_BOOKING",
+        entityId: booking.id,
+        entityRef: booking.id,
+        hotelBookingId: booking.id,
+        userId: session.user.id,
+        gateway: "ORANGE_MONEY",
+        accountBucket: "MAIN",
+        merchantWallet: mainConfig.channelMsisdn || null,
+        eventType: "HOLD_PENDING",
+        status: "PENDING",
+        previousStatus: "INITIATED",
+        source: "Web Hotel Booking",
+        channel: "WEB",
+        amount: booking.totalPrice,
+        currency: webPayRes.currency,
+        omOrderId: webPayRes.orderId,
+        omPayToken: webPayRes.payToken,
+        httpStatus: webPayRes.httpStatus,
+        gatewayStatusCode: String(webPayRes.httpStatus),
+        durationMs: webPayRes.durationMs,
+        message: "Orange Money WebPay link created for hotel booking",
+        responsePayload: { ...webPayRes.raw, notif_token: undefined },
+        request,
+      })
     }
 
     // ── Send Email, SMS & Mobile FCM Push Notifications (Only for COD here; prepaid sent on payment confirmation)
@@ -533,13 +659,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       message:
         requestedPaymentMethod === "AFRIMONEY"
           ? "AfriMoney prompt sent"
+          : requestedPaymentMethod === "ORANGE_MONEY"
+          ? "Orange Money payment link generated"
           : requestedPaymentMethod === "FLOAT"
           ? "Float card payment link generated"
           : "Booking confirmed successfully",
       data: booking,
       paymentMethod: requestedPaymentMethod,
       ussdPromptSent,
-      requiresPaymentVerification: ussdPromptSent,
+      requiresPaymentVerification: ussdPromptSent || Boolean(omPaymentUrl),
       ...(ussdPromptSent
         ? {
             pollingTimeoutSeconds: AFRIMONEY_POLLING_CONFIG.timeoutSeconds,
@@ -552,6 +680,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       ussdCode: flotCode,
       flotPaymentType,
       flotOrderId,
+      omPaymentUrl,
+      omOrderId,
+      omPayToken,
+      omCurrency,
       promptMessage: pushMessage,
     })
   } catch (error) {

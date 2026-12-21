@@ -20,6 +20,13 @@ import {
 } from "@/lib/afrimoney"
 import { logPaymentEvent } from "@/lib/payment-logger"
 import { roundMoney2 } from "@/lib/platform-split-ledger"
+import {
+  buildOrangeMoneyPtxn,
+  getOrangeMoneyBucketMsisdn,
+  getOrangeMoneyConfig,
+  initiateOrangeMoneyP2PTransfer,
+  queryOrangeMoneyCellcubeStatus,
+} from "@/lib/orangemoney"
 
 export const dynamic = "force-dynamic"
 
@@ -623,6 +630,575 @@ async function executeSweepForBucket(params: {
   }
 }
 
+async function promoteDueOrangeHotelCommissionsForSweepTx(): Promise<number> {
+  const now = new Date()
+  const pendingAllocations = await prisma.platformSplitLedger.findMany({
+    where: {
+      bucket: PlatformAccountBucket.PRIVATE,
+      gateway: PaymentGateway.ORANGE_MONEY,
+      sourceType: PlatformSplitSourceType.HOTEL_BOOKING,
+      settlementState: PlatformSplitSettlementState.ALLOCATED,
+      payoutRequestId: null,
+      sweepBatchId: null,
+      hotelBookingId: { not: null },
+    },
+    select: { hotelBookingId: true },
+  })
+  const bookingIds = Array.from(
+    new Set(pendingAllocations.map((r) => r.hotelBookingId).filter((v): v is string => Boolean(v)))
+  )
+  if (bookingIds.length === 0) return 0
+
+  const dueBookings = await prisma.hotelBooking.findMany({
+    where: {
+      id: { in: bookingIds },
+      paymentStatus: "COMPLETED",
+      status: { in: ["CONFIRMED", "CHECKED_IN", "CHECKED_OUT", "COMPLETED"] },
+      checkIn: { lte: now },
+    },
+    select: { id: true },
+  })
+  const dueIds = dueBookings.map((b) => b.id)
+  if (dueIds.length === 0) return 0
+
+  const res = await prisma.platformSplitLedger.updateMany({
+    where: {
+      bucket: PlatformAccountBucket.PRIVATE,
+      gateway: PaymentGateway.ORANGE_MONEY,
+      sourceType: PlatformSplitSourceType.HOTEL_BOOKING,
+      settlementState: PlatformSplitSettlementState.ALLOCATED,
+      payoutRequestId: null,
+      sweepBatchId: null,
+      hotelBookingId: { in: dueIds },
+    },
+    data: {
+      settlementState: PlatformSplitSettlementState.READY_FOR_SWEEP,
+    },
+  })
+  return res.count
+}
+
+async function reconcilePendingOrangeSweepBatch(
+  batch: Prisma.PlatformWalletSweepBatchGetPayload<Record<string, never>>
+) {
+  const mainConfig = getOrangeMoneyConfig("MAIN")
+  const statusRes = await queryOrangeMoneyCellcubeStatus(batch.sweepRef, mainConfig)
+  if (statusRes.outcome === "COMPLETED") {
+    const extId = statusRes.transactionId || batch.externalTransferId || batch.sweepRef
+    const finalized = await finalizeSweepBatchCompleted({
+      batchId: batch.id,
+      sweepRef: batch.sweepRef,
+      externalTransferId: extId,
+      note: `Verified completed via Orange Cellcube status (${statusRes.statusCode ?? "200"})`,
+    })
+    return {
+      resolved: true as const,
+      outcome: "COMPLETED" as const,
+      batch: { ...finalized, totalAmount: Number(finalized.totalAmount) },
+    }
+  }
+  if (statusRes.outcome === "FAILED") {
+    const failed = await releasePendingSweepBatchAsFailed({
+      batchId: batch.id,
+      errorNote: `Orange Cellcube status confirmed failure (${statusRes.message})`,
+    })
+    return {
+      resolved: true as const,
+      outcome: "FAILED" as const,
+      batch: { ...failed, totalAmount: Number(failed.totalAmount) },
+    }
+  }
+  return {
+    resolved: false as const,
+    outcome: "PENDING" as const,
+    batch: { ...batch, totalAmount: Number(batch.totalAmount) },
+  }
+}
+
+async function executeOrangeSweepForBucket(params: {
+  toBucket: SweepTarget
+  adminId: string | null
+  mode: SweepMode
+  externalTransferId?: string | null
+  note?: string | null
+  pendingBatchAction?: "CONFIRM_COMPLETED" | "MARK_FAILED_RELEASE" | null
+}) {
+  const fromBucket = PlatformAccountBucket.MAIN
+  const toBucketEnum =
+    params.toBucket === "DELIVERY" ? PlatformAccountBucket.DELIVERY : PlatformAccountBucket.PRIVATE
+  const mainConfig = getOrangeMoneyConfig("MAIN")
+  const fromWallet = getOrangeMoneyBucketMsisdn("MAIN")
+  const toWallet =
+    mainConfig.env === "sandbox"
+      ? mainConfig.p2pTestReceiverMsisdn || getOrangeMoneyBucketMsisdn(params.toBucket)
+      : getOrangeMoneyBucketMsisdn(params.toBucket)
+
+  const existingPending = await prisma.platformWalletSweepBatch.findFirst({
+    where: {
+      fromBucket,
+      toBucket: toBucketEnum,
+      gateway: PaymentGateway.ORANGE_MONEY,
+      status: "PENDING",
+    },
+    orderBy: { createdAt: "desc" },
+  })
+
+  if (existingPending) {
+    if (params.pendingBatchAction === "MARK_FAILED_RELEASE") {
+      await releasePendingSweepBatchAsFailed({
+        batchId: existingPending.id,
+        errorNote: `Admin released pending Orange P2P batch${params.note?.trim() ? `: ${params.note.trim()}` : ""}`,
+      })
+      return {
+        swept: false,
+        releasedPendingBatch: true,
+        toBucket: params.toBucket,
+        entryCount: existingPending.entryCount,
+        totalAmount: Number(existingPending.totalAmount),
+        message: `Pending Orange P2P batch ${existingPending.sweepRef} marked FAILED and entries released.`,
+      }
+    }
+
+    if (params.pendingBatchAction === "CONFIRM_COMPLETED") {
+      const extRef = params.externalTransferId?.trim() || existingPending.externalTransferId || ""
+      if (!extRef) {
+        return {
+          swept: false,
+          failed: true,
+          pendingVerification: true,
+          toBucket: params.toBucket,
+          entryCount: existingPending.entryCount,
+          totalAmount: Number(existingPending.totalAmount),
+          batch: { ...existingPending, totalAmount: Number(existingPending.totalAmount) },
+          message: `Actual Orange Money transfer reference is required to confirm batch ${existingPending.sweepRef}.`,
+        }
+      }
+      const finalized = await finalizeSweepBatchCompleted({
+        batchId: existingPending.id,
+        sweepRef: existingPending.sweepRef,
+        externalTransferId: extRef,
+        note: `Confirmed completed via Admin portal verification (${extRef})`,
+      })
+      return {
+        swept: true,
+        reconciledFromPending: true,
+        toBucket: params.toBucket,
+        batch: { ...finalized, totalAmount: Number(finalized.totalAmount) },
+        entryCount: existingPending.entryCount,
+        totalAmount: Number(existingPending.totalAmount),
+      }
+    }
+
+    const rec = await reconcilePendingOrangeSweepBatch(existingPending)
+    if (!rec.resolved) {
+      return {
+        swept: false,
+        pendingVerification: true,
+        toBucket: params.toBucket,
+        entryCount: existingPending.entryCount,
+        totalAmount: Number(existingPending.totalAmount),
+        batch: rec.batch,
+        message: `Previous Orange P2P batch ${existingPending.sweepRef} is still PENDING verification.`,
+      }
+    }
+    if (rec.outcome === "COMPLETED" && rec.batch) {
+      return {
+        swept: true,
+        reconciledFromPending: true,
+        toBucket: params.toBucket,
+        batch: rec.batch,
+        entryCount: existingPending.entryCount,
+        totalAmount: Number(existingPending.totalAmount),
+      }
+    }
+  }
+
+  if (params.toBucket === "PRIVATE") {
+    await promoteDueOrangeHotelCommissionsForSweepTx().catch(() => 0)
+  }
+
+  const canRunLiveP2P = Boolean(
+    mainConfig.bridgeUrl && mainConfig.channelPin && mainConfig.channelMsisdn
+  )
+  const resolvedMode: "C2C_API" | "MANUAL" = params.mode === "MANUAL" ? "MANUAL" : "C2C_API"
+
+  if (resolvedMode === "C2C_API" && !canRunLiveP2P) {
+    return {
+      swept: false,
+      failed: params.adminId !== "SYSTEM_DAILY_BATCH",
+      toBucket: params.toBucket,
+      entryCount: 0,
+      totalAmount: 0,
+      message:
+        "Live Orange Money P2P cannot run: Cellcube VPN bridge URL or Channel PIN (ORANGEMONEY_MAIN_PIN / ORANGEMONEY_BRIDGE_URL) is not configured yet.",
+    }
+  }
+
+  if (resolvedMode === "MANUAL") {
+    const cleanExtRef = params.externalTransferId?.trim() || ""
+    if (!cleanExtRef) {
+      return {
+        swept: false,
+        failed: true,
+        toBucket: params.toBucket,
+        entryCount: 0,
+        totalAmount: 0,
+        message: `Manual Orange sweep for ${params.toBucket} requires the transfer reference.`,
+      }
+    }
+
+    return prisma.$transaction(async (tx) => {
+      const eligible = await tx.platformSplitLedger.findMany({
+        where: {
+          bucket: toBucketEnum,
+          gateway: PaymentGateway.ORANGE_MONEY,
+          settlementState: PlatformSplitSettlementState.READY_FOR_SWEEP,
+          sweepBatchId: null,
+        },
+        orderBy: { createdAt: "asc" },
+        select: { id: true, splitAmount: true },
+      })
+      if (eligible.length === 0) {
+        return {
+          swept: false,
+          toBucket: params.toBucket,
+          entryCount: 0,
+          totalAmount: 0,
+          message: `No READY_FOR_SWEEP Orange Money entries pending for ${params.toBucket}`,
+        }
+      }
+      const totalAmount = roundMoney2(eligible.reduce((acc, row) => acc + Number(row.splitAmount), 0))
+      if (totalAmount <= 0) {
+        return {
+          swept: false,
+          toBucket: params.toBucket,
+          entryCount: eligible.length,
+          totalAmount,
+          message: `Net sweepable amount for ${params.toBucket} is ${totalAmount.toFixed(2)} SLE (must be > 0)`,
+        }
+      }
+      const now = new Date()
+      const sweepRef = buildOrangeMoneyPtxn("OMM")
+      const batch = await tx.platformWalletSweepBatch.create({
+        data: {
+          sweepRef,
+          fromBucket,
+          toBucket: toBucketEnum,
+          fromWallet,
+          toWallet,
+          gateway: PaymentGateway.ORANGE_MONEY,
+          totalAmount: new Prisma.Decimal(totalAmount.toFixed(2)),
+          entryCount: eligible.length,
+          mode: "MANUAL",
+          externalTransferId: cleanExtRef,
+          status: "COMPLETED",
+          initiatedByAdminId: params.adminId,
+          note:
+            params.note?.trim() ||
+            `Orange Manual sweep MAIN (${fromWallet}) -> ${params.toBucket} (${toWallet})`,
+        },
+      })
+      await tx.platformSplitLedger.updateMany({
+        where: {
+          id: { in: eligible.map((e) => e.id) },
+          settlementState: PlatformSplitSettlementState.READY_FOR_SWEEP,
+          sweepBatchId: null,
+        },
+        data: {
+          settlementState: PlatformSplitSettlementState.SWEPT,
+          sweepBatchId: batch.id,
+          transferRef: cleanExtRef,
+          sweptAt: now,
+        },
+      })
+      return {
+        swept: true,
+        toBucket: params.toBucket,
+        batch: { ...batch, totalAmount: Number(batch.totalAmount) },
+        entryCount: eligible.length,
+        totalAmount,
+      }
+    })
+  }
+
+  const reserved = await prisma.$transaction(async (tx) => {
+    const eligible = await tx.platformSplitLedger.findMany({
+      where: {
+        bucket: toBucketEnum,
+        gateway: PaymentGateway.ORANGE_MONEY,
+        settlementState: PlatformSplitSettlementState.READY_FOR_SWEEP,
+        sweepBatchId: null,
+      },
+      orderBy: { createdAt: "asc" },
+      select: { id: true, splitAmount: true },
+    })
+    if (eligible.length === 0) return { kind: "EMPTY" as const }
+    const totalAmount = roundMoney2(eligible.reduce((acc, row) => acc + Number(row.splitAmount), 0))
+    if (totalAmount <= 0) {
+      return { kind: "NON_POSITIVE" as const, entryCount: eligible.length, totalAmount }
+    }
+    const sweepRef = buildOrangeMoneyPtxn("OMP")
+    const batch = await tx.platformWalletSweepBatch.create({
+      data: {
+        sweepRef,
+        fromBucket,
+        toBucket: toBucketEnum,
+        fromWallet,
+        toWallet,
+        gateway: PaymentGateway.ORANGE_MONEY,
+        totalAmount: new Prisma.Decimal(totalAmount.toFixed(2)),
+        entryCount: eligible.length,
+        mode: "C2C_API",
+        status: "PENDING",
+        initiatedByAdminId: params.adminId,
+        note:
+          params.note?.trim() ||
+          `Live Orange P2P sweep MAIN (${fromWallet}) -> ${params.toBucket} (${toWallet})`,
+      },
+    })
+    await tx.platformSplitLedger.updateMany({
+      where: {
+        id: { in: eligible.map((e) => e.id) },
+        settlementState: PlatformSplitSettlementState.READY_FOR_SWEEP,
+        sweepBatchId: null,
+      },
+      data: { sweepBatchId: batch.id },
+    })
+    return { kind: "RESERVED" as const, batch, totalAmount, entryCount: eligible.length }
+  })
+
+  if (reserved.kind === "EMPTY") {
+    return {
+      swept: false,
+      toBucket: params.toBucket,
+      entryCount: 0,
+      totalAmount: 0,
+      message: `No READY_FOR_SWEEP Orange Money entries pending for ${params.toBucket}`,
+    }
+  }
+  if (reserved.kind === "NON_POSITIVE") {
+    return {
+      swept: false,
+      toBucket: params.toBucket,
+      entryCount: reserved.entryCount,
+      totalAmount: reserved.totalAmount,
+      message: `Net sweepable amount for ${params.toBucket} is ${reserved.totalAmount.toFixed(2)} SLE (must be > 0)`,
+    }
+  }
+
+  const p2pRes = await initiateOrangeMoneyP2PTransfer(
+    {
+      amount: reserved.totalAmount,
+      toWalletRole: params.toBucket,
+      externalReferenceId: reserved.batch.sweepRef,
+    },
+    mainConfig
+  )
+
+  const gatewayDiagnostics: SweepGatewayDiagnostics = {
+    httpStatus: p2pRes.status,
+    durationMs: p2pRes.durationMs,
+    gatewayStatusCode: String(p2pRes.status),
+    sanitizedRequest: p2pRes.sanitizedRequest ?? null,
+    rawResponse: p2pRes.raw ?? null,
+  }
+
+  if (p2pRes.success) {
+    const extId = p2pRes.transactionId || reserved.batch.sweepRef
+    const finalized = await finalizeSweepBatchCompleted({
+      batchId: reserved.batch.id,
+      sweepRef: reserved.batch.sweepRef,
+      externalTransferId: extId,
+      note: p2pRes.message || reserved.batch.note,
+    })
+    return {
+      swept: true,
+      toBucket: params.toBucket,
+      batch: { ...finalized, totalAmount: Number(finalized.totalAmount) },
+      entryCount: reserved.entryCount,
+      totalAmount: reserved.totalAmount,
+      gatewayDiagnostics,
+    }
+  }
+
+  if (!p2pRes.isAmbiguous) {
+    const failedBatch = await releasePendingSweepBatchAsFailed({
+      batchId: reserved.batch.id,
+      errorNote: p2pRes.cooldownBlocked
+        ? `Orange P2P deferred (60s MSISDN cooldown): ${p2pRes.message}`
+        : `Orange P2P failed (HTTP ${p2pRes.status}): ${p2pRes.message}`,
+    })
+    return {
+      swept: false,
+      failed: !p2pRes.cooldownBlocked,
+      ...(p2pRes.cooldownBlocked
+        ? { cooldownBlocked: true, waitSeconds: p2pRes.waitSeconds }
+        : {}),
+      toBucket: params.toBucket,
+      batch: { ...failedBatch, totalAmount: Number(failedBatch.totalAmount) },
+      entryCount: reserved.entryCount,
+      totalAmount: reserved.totalAmount,
+      message: p2pRes.message || "Orange Money P2P transfer rejected.",
+      gatewayDiagnostics,
+    }
+  }
+
+  return {
+    swept: false,
+    pendingVerification: true,
+    toBucket: params.toBucket,
+    entryCount: reserved.entryCount,
+    totalAmount: reserved.totalAmount,
+    batch: { ...reserved.batch, totalAmount: Number(reserved.batch.totalAmount) },
+    message: `Orange P2P timed out or status unknown (${p2pRes.message}). Batch ${reserved.batch.sweepRef} held as PENDING until verified.`,
+    gatewayDiagnostics,
+  }
+}
+
+async function executeOrangeP2PTestTransfer(params: {
+  toBucket: C2CTestTarget
+  amount: number
+  adminId: string | null
+  note?: string | null
+}) {
+  if (!params.adminId || params.adminId === "SYSTEM_DAILY_BATCH") {
+    return {
+      swept: false,
+      failed: true,
+      toBucket: params.toBucket,
+      entryCount: 0,
+      totalAmount: 0,
+      message: "Orange P2P test transfer requires an authorized Admin session.",
+    }
+  }
+
+  const normalizedAmount = roundMoney2(params.amount)
+  if (!Number.isFinite(normalizedAmount) || normalizedAmount <= 0 || normalizedAmount > 500) {
+    return {
+      swept: false,
+      failed: true,
+      toBucket: params.toBucket,
+      entryCount: 0,
+      totalAmount: 0,
+      message: "Small-amount P2P test must be between 0.01 and 500.00 SLE.",
+    }
+  }
+
+  const mainConfig = getOrangeMoneyConfig("MAIN")
+  const canRunLiveP2P = Boolean(
+    mainConfig.bridgeUrl && mainConfig.channelPin && mainConfig.channelMsisdn
+  )
+  if (!canRunLiveP2P) {
+    return {
+      swept: false,
+      failed: true,
+      toBucket: params.toBucket,
+      entryCount: 0,
+      totalAmount: normalizedAmount,
+      message:
+        "Live Orange Money P2P cannot run: Cellcube bridge URL, MAIN PIN, or MSISDN is missing in environment.",
+    }
+  }
+
+  const fromBucket = PlatformAccountBucket.MAIN
+  const toBucketEnum =
+    params.toBucket === "DELIVERY"
+      ? PlatformAccountBucket.DELIVERY
+      : params.toBucket === "GENERAL"
+      ? PlatformAccountBucket.GENERAL
+      : PlatformAccountBucket.PRIVATE
+  const fromWallet = getOrangeMoneyBucketMsisdn("MAIN")
+  const toWallet =
+    mainConfig.env === "sandbox"
+      ? mainConfig.p2pTestReceiverMsisdn || getOrangeMoneyBucketMsisdn(params.toBucket)
+      : getOrangeMoneyBucketMsisdn(params.toBucket)
+
+  const sweepRef = buildOrangeMoneyPtxn("OMT")
+  const testBatch = await prisma.platformWalletSweepBatch.create({
+    data: {
+      sweepRef,
+      fromBucket,
+      toBucket: toBucketEnum,
+      fromWallet,
+      toWallet,
+      gateway: PaymentGateway.ORANGE_MONEY,
+      totalAmount: new Prisma.Decimal(normalizedAmount.toFixed(2)),
+      entryCount: 0,
+      mode: "C2C_TEST",
+      status: "PENDING",
+      initiatedByAdminId: params.adminId,
+      note: params.note?.trim()
+        ? `[P2P TEST] ${params.note.trim()}`
+        : `[P2P TEST] Orange P2P test ${fromWallet} -> ${params.toBucket} (${toWallet})`,
+    },
+  })
+
+  const p2pRes = await initiateOrangeMoneyP2PTransfer(
+    {
+      amount: normalizedAmount,
+      toWalletRole: params.toBucket,
+      externalReferenceId: sweepRef,
+    },
+    mainConfig
+  )
+
+  const gatewayDiagnostics: SweepGatewayDiagnostics = {
+    httpStatus: p2pRes.status,
+    durationMs: p2pRes.durationMs,
+    gatewayStatusCode: String(p2pRes.status),
+    sanitizedRequest: p2pRes.sanitizedRequest ?? null,
+    rawResponse: p2pRes.raw ?? null,
+  }
+
+  if (p2pRes.success) {
+    const extId = p2pRes.transactionId || sweepRef
+    const completedBatch = await prisma.platformWalletSweepBatch.update({
+      where: { id: testBatch.id },
+      data: {
+        status: "COMPLETED",
+        externalTransferId: extId,
+        note: `[P2P TEST] ${p2pRes.message || "Completed"}`,
+      },
+    })
+    return {
+      swept: true,
+      isTestTransfer: true,
+      toBucket: params.toBucket,
+      batch: { ...completedBatch, totalAmount: Number(completedBatch.totalAmount) },
+      entryCount: 0,
+      totalAmount: normalizedAmount,
+      message: p2pRes.message || `Orange P2P test completed (${extId})`,
+      gatewayDiagnostics,
+    }
+  }
+
+  const failedBatch = await prisma.platformWalletSweepBatch.update({
+    where: { id: testBatch.id },
+    data: {
+      status: p2pRes.isAmbiguous ? "PENDING" : "FAILED",
+      note: `[P2P TEST ${p2pRes.isAmbiguous ? "PENDING" : "FAILED"}] (HTTP ${p2pRes.status}): ${p2pRes.message}`.slice(
+        0,
+        500
+      ),
+    },
+  })
+  return {
+    swept: false,
+    failed: !p2pRes.isAmbiguous && !p2pRes.cooldownBlocked,
+    ...(p2pRes.cooldownBlocked
+      ? { cooldownBlocked: true, waitSeconds: p2pRes.waitSeconds }
+      : {}),
+    pendingVerification: p2pRes.isAmbiguous,
+    isTestTransfer: true,
+    toBucket: params.toBucket,
+    batch: { ...failedBatch, totalAmount: Number(failedBatch.totalAmount) },
+    entryCount: 0,
+    totalAmount: normalizedAmount,
+    message: p2pRes.message || "Orange P2P test transfer failed.",
+    gatewayDiagnostics,
+  }
+}
+
 async function executeC2CTestTransfer(params: {
   toBucket: C2CTestTarget
   amount: number
@@ -836,17 +1412,20 @@ async function logSweepAuditEvent(
   res: any,
   channel: "ADMIN" | "SYSTEM",
   adminId: string | null,
-  request?: NextRequest
+  request?: NextRequest,
+  gatewayOverride?: "AFRIMONEY" | "ORANGE_MONEY"
 ) {
   const userId = adminId && adminId !== "SYSTEM_DAILY_BATCH" ? adminId : null
   const diag = (res.gatewayDiagnostics || {}) as SweepGatewayDiagnostics
+  const isOrange = gatewayOverride === "ORANGE_MONEY" || res.batch?.gateway === "ORANGE_MONEY"
+  const gw = isOrange ? "ORANGE_MONEY" : "AFRIMONEY"
   const isTest = res.isTestTransfer || res.batch?.mode === "C2C_TEST"
   const sourceLabel =
     channel === "SYSTEM"
-      ? "Daily Automated Wallet Sweep"
+      ? `${isOrange ? "Orange " : ""}Daily Automated Wallet Sweep`
       : isTest
-      ? "Admin C2C Test Transfer"
-      : "Admin Wallet Sweep"
+      ? `${isOrange ? "Orange P2P" : "Admin C2C"} Test Transfer`
+      : `${isOrange ? "Orange P2P" : "Admin Wallet"} Sweep`
 
   if (res.swept && res.batch) {
     await logPaymentEvent({
@@ -855,7 +1434,7 @@ async function logSweepAuditEvent(
       entityId: res.batch.id,
       entityRef: res.batch.sweepRef,
       userId,
-      gateway: "AFRIMONEY",
+      gateway: gw,
       subMethod: res.batch.mode,
       merchantWallet: res.batch.toWallet,
       accountBucket: res.batch.toBucket as PlatformAccountBucket,
@@ -864,8 +1443,10 @@ async function logSweepAuditEvent(
       source: sourceLabel,
       channel,
       amount: res.totalAmount,
-      gatewayTxnId: res.batch.externalTransferId || res.batch.sweepRef,
-      gatewayFtxnId: res.batch.sweepRef,
+      gatewayTxnId: isOrange ? undefined : (res.batch.externalTransferId || res.batch.sweepRef),
+      gatewayFtxnId: isOrange ? undefined : res.batch.sweepRef,
+      omOrderId: isOrange ? res.batch.sweepRef : undefined,
+      omTxnId: isOrange ? (res.batch.externalTransferId || res.batch.sweepRef) : undefined,
       httpStatus: diag.httpStatus ?? null,
       gatewayStatusCode: diag.gatewayStatusCode ?? null,
       durationMs: diag.durationMs ?? null,
@@ -892,9 +1473,11 @@ async function logSweepAuditEvent(
       entityId: batch?.id || null,
       entityRef: batch?.sweepRef || res.toBucket,
       userId,
-      gateway: "AFRIMONEY",
+      gateway: gw,
       subMethod: batch?.mode || null,
-      merchantWallet: getAfriMoneyBucketMsisdn(res.toBucket),
+      merchantWallet: isOrange
+        ? getOrangeMoneyBucketMsisdn(res.toBucket)
+        : getAfriMoneyBucketMsisdn(res.toBucket),
       accountBucket:
         res.toBucket === "DELIVERY"
           ? PlatformAccountBucket.DELIVERY
@@ -906,7 +1489,8 @@ async function logSweepAuditEvent(
       source: sourceLabel,
       channel,
       amount: res.totalAmount,
-      gatewayFtxnId: batch?.sweepRef || null,
+      gatewayFtxnId: isOrange ? undefined : (batch?.sweepRef || null),
+      omOrderId: isOrange ? (batch?.sweepRef || null) : undefined,
       httpStatus: diag.httpStatus ?? null,
       gatewayStatusCode: diag.gatewayStatusCode ?? null,
       durationMs: diag.durationMs ?? null,
@@ -951,6 +1535,9 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json().catch(() => ({}))
+    const rawGateway = String(body?.gateway || "AFRIMONEY").trim().toUpperCase()
+    const targetGateway: "AFRIMONEY" | "ORANGE_MONEY" =
+      rawGateway === "ORANGE_MONEY" ? "ORANGE_MONEY" : "AFRIMONEY"
     const rawTarget = String(body?.toBucket || "ALL").toUpperCase()
     const rawMode = String(body?.mode || "AUTO").toUpperCase()
     const mode: SweepMode =
@@ -970,13 +1557,21 @@ export async function POST(request: NextRequest) {
           : "PRIVATE"
       const testAmount = Number(body?.amount)
       const note = typeof body?.note === "string" ? body.note : null
-      const testRes = await executeC2CTestTransfer({
-        toBucket: testTarget,
-        amount: testAmount,
-        adminId: authRes.adminId,
-        note,
-      })
-      await logSweepAuditEvent(testRes, "ADMIN", authRes.adminId, request)
+      const testRes =
+        targetGateway === "ORANGE_MONEY"
+          ? await executeOrangeP2PTestTransfer({
+              toBucket: testTarget,
+              amount: testAmount,
+              adminId: authRes.adminId,
+              note,
+            })
+          : await executeC2CTestTransfer({
+              toBucket: testTarget,
+              amount: testAmount,
+              adminId: authRes.adminId,
+              note,
+            })
+      await logSweepAuditEvent(testRes, "ADMIN", authRes.adminId, request, targetGateway)
       return NextResponse.json({
         success: true,
         results: [testRes],
@@ -1023,15 +1618,25 @@ export async function POST(request: NextRequest) {
               ? `${externalTransferId}_DEL`
               : "")
 
-      const res = await executeSweepForBucket({
-        toBucket: t,
-        adminId: authRes.adminId,
-        mode,
-        externalTransferId: targetRef || null,
-        note,
-        pendingBatchAction,
-      })
-      await logSweepAuditEvent(res, channel, authRes.adminId, request)
+      const res =
+        targetGateway === "ORANGE_MONEY"
+          ? await executeOrangeSweepForBucket({
+              toBucket: t,
+              adminId: authRes.adminId,
+              mode,
+              externalTransferId: targetRef || null,
+              note,
+              pendingBatchAction,
+            })
+          : await executeSweepForBucket({
+              toBucket: t,
+              adminId: authRes.adminId,
+              mode,
+              externalTransferId: targetRef || null,
+              note,
+              pendingBatchAction,
+            })
+      await logSweepAuditEvent(res, channel, authRes.adminId, request, targetGateway)
       results.push(res)
     }
 
@@ -1059,20 +1664,40 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
   }
 
+  const rawCronGw = (request.nextUrl.searchParams.get("gateway") || "AFRIMONEY").toUpperCase()
+  const cronGateway: "AFRIMONEY" | "ORANGE_MONEY" =
+    rawCronGw === "ORANGE_MONEY" ? "ORANGE_MONEY" : "AFRIMONEY"
+  const rawCronBucket = (request.nextUrl.searchParams.get("toBucket") || "ALL").toUpperCase()
+  const cronTargets: SweepTarget[] =
+    rawCronBucket === "PRIVATE"
+      ? ["PRIVATE"]
+      : rawCronBucket === "DELIVERY"
+      ? ["DELIVERY"]
+      : ["PRIVATE", "DELIVERY"]
+
   const results = []
-  for (const t of ["PRIVATE", "DELIVERY"] as SweepTarget[]) {
-    const res = await executeSweepForBucket({
-      toBucket: t,
-      adminId: "SYSTEM_DAILY_BATCH",
-      mode: "C2C_API",
-      note: "Automated daily batch sweep (D4)",
-    })
-    await logSweepAuditEvent(res, "SYSTEM", "SYSTEM_DAILY_BATCH", request)
+  for (const t of cronTargets) {
+    const res =
+      cronGateway === "ORANGE_MONEY"
+        ? await executeOrangeSweepForBucket({
+            toBucket: t,
+            adminId: "SYSTEM_DAILY_BATCH",
+            mode: "C2C_API",
+            note: "Automated daily Orange P2P batch sweep (D4)",
+          })
+        : await executeSweepForBucket({
+            toBucket: t,
+            adminId: "SYSTEM_DAILY_BATCH",
+            mode: "C2C_API",
+            note: "Automated daily batch sweep (D4)",
+          })
+    await logSweepAuditEvent(res, "SYSTEM", "SYSTEM_DAILY_BATCH", request, cronGateway)
     results.push(res)
   }
 
   return NextResponse.json({
     success: true,
+    gateway: cronGateway,
     results,
   })
 }

@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma"
+import { isPrepaidGatewayMethod } from "@/lib/platform-split-ledger"
 
 export type RiderStatsPeriod =
   | "all"
@@ -379,8 +380,7 @@ export function calculateRiderAssignmentFee(a: RiderAssignmentStatsInput): numbe
 }
 
 function isPrepaidPayment(paymentMethod: string | null | undefined): boolean {
-  const pm = (paymentMethod || "").toUpperCase()
-  return pm === "AFRIMONEY" || pm === "FLOAT"
+  return isPrepaidGatewayMethod(paymentMethod)
 }
 
 function getEffectiveAssignmentDate(a: RiderAssignmentStatsInput): Date {

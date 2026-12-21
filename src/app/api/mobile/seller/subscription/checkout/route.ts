@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { auth } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { validateSellerCoupon, recordSellerCouponUsage } from "@/lib/coupons"
-import { createPlanSnapshot, activateOrQueuePurchase } from "@/lib/subscriptions"
+import { createPlanSnapshot, activateOrQueuePurchase, initiateOrangeMoneySubscriptionPayment } from "@/lib/subscriptions"
 import { PlanType } from "@prisma/client"
 import { getMobileUserAuth } from "@/app/mobileapi/_helpers/ad-afrimoney"
 
@@ -11,7 +11,7 @@ export async function POST(request: NextRequest) {
     const session = await auth()
     const mobileAuth = !session?.user?.id ? await getMobileUserAuth(request) : null
     const body = await request.json().catch(() => ({}))
-    const { planId, couponCode, sellerType, userId: bodyUserId } = body
+    const { planId, couponCode, sellerType, userId: bodyUserId, paymentMethod, forceNewToken, refresh } = body
 
     const userId = session?.user?.id || mobileAuth?.user?.id || bodyUserId
 
@@ -76,6 +76,24 @@ export async function POST(request: NextRequest) {
       const pSeller = await prisma.seller.findUnique({ where: { userId } })
       if (!pSeller) return NextResponse.json({ error: "Seller not found" }, { status: 404 })
       effectiveSellerId = pSeller.id
+    }
+
+    if (String(paymentMethod || "").toUpperCase() === "ORANGE_MONEY" && finalAmount > 0) {
+      const omRes = await initiateOrangeMoneySubscriptionPayment({
+        sellerType: targetType,
+        sellerId: effectiveSellerId,
+        planId: plan.id,
+        couponCode,
+        userId,
+        forceNewToken: Boolean(forceNewToken || refresh),
+      })
+      if (!omRes.success) {
+        return NextResponse.json(
+          { error: omRes.error || omRes.message || "Failed to initiate Orange Money subscription" },
+          { status: 400 }
+        )
+      }
+      return NextResponse.json(omRes)
     }
 
     const purchaseResult = await activateOrQueuePurchase({

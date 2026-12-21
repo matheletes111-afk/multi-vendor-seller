@@ -76,6 +76,10 @@ export async function GET(
       afriMsisdn: ad.afriMsisdn,
       flotPaymentLink: ad.flotPaymentLink,
       flotOrderId: ad.flotOrderId,
+      omOrderId: ad.omOrderId ?? null,
+      omPayToken: ad.omPayToken ?? null,
+      omTxnId: ad.omTxnId ?? null,
+      omPaymentUrl: ad.omPaymentUrl ?? null,
       targetCountries: ad.targetCountries as string[] | null,
     }
 

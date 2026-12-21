@@ -1495,9 +1495,21 @@ export function ProductSellerOrderDetailClient({ orderId }: { orderId: string })
                   <div className="flex justify-between items-center gap-2">
                     <span className="text-xs font-black uppercase tracking-widest text-muted-foreground/60 min-w-0">Checkout Method</span>
                     <span className="font-extrabold text-sm uppercase tracking-tighter text-primary/80 shrink-0">
-                      {order.paymentMethod === "FLOAT" ? formatFloatPaymentLabel(order.flotPaymentLink) : order.paymentMethod === "AFRIMONEY" ? "📱 AfriMoney" : (order.paymentMethod ?? "COD")}
+                      {order.paymentMethod === "FLOAT"
+                        ? formatFloatPaymentLabel(order.flotPaymentLink)
+                        : order.paymentMethod === "ORANGE_MONEY"
+                        ? "🟠 Orange Money"
+                        : order.paymentMethod === "AFRIMONEY"
+                        ? "📱 AfriMoney"
+                        : (order.paymentMethod ?? "COD")}
                     </span>
                   </div>
+                  {(order.omTxnId || order.omOrderId) && (
+                    <div className="flex justify-between items-center text-xs text-orange-600 font-mono">
+                      <span>Orange Money Ref:</span>
+                      <span className="font-bold">{order.omTxnId || order.omOrderId}</span>
+                    </div>
+                  )}
                   {order.afriTxnId && (
                     <div className="flex justify-between items-center text-xs text-emerald-600 font-mono">
                       <span>AfriMoney Txn:</span>
@@ -1805,11 +1817,19 @@ export function ProductSellerOrderDetailClient({ orderId }: { orderId: string })
                         <span className="font-bold text-foreground shrink-0">
                           {order.paymentMethod === "FLOAT"
                             ? `${formatFloatPaymentLabel(order.flotPaymentLink, false)} (Prepaid)`
+                            : order.paymentMethod === "ORANGE_MONEY"
+                            ? "Orange Money (Prepaid)"
                             : order.paymentMethod === "AFRIMONEY"
                             ? "AfriMoney (Prepaid)"
                             : (order.paymentMethod || "Cash on Delivery")}
                         </span>
                       </div>
+                      {(order.omTxnId || order.omOrderId) && (
+                        <div className="flex justify-between items-center px-1 text-[11px] text-orange-600 gap-2 min-w-0">
+                          <span className="truncate">Orange Money Ref</span>
+                          <span className="font-mono font-bold shrink-0">{order.omTxnId || order.omOrderId}</span>
+                        </div>
+                      )}
                       {order.flotOrderId && (
                         <div className="flex justify-between items-center px-1 text-[11px] text-muted-foreground gap-2 min-w-0">
                           <span className="truncate">Float Order ID</span>
@@ -1876,7 +1896,7 @@ export function ProductSellerOrderDetailClient({ orderId }: { orderId: string })
                       const settlementStatus = firstItem?.settlementStatus || "PENDING"
                       const isPaidOut = settlementStatus === "PAID_OUT"
                       const isYetToPay = settlementStatus === "YET_TO_PAY"
-                      const isEscrow = settlementStatus === "ESCROW_HELD" || (!isPaidOut && !isYetToPay && (order.paymentMethod === "AFRIMONEY" || order.paymentMethod === "FLOAT"))
+                      const isEscrow = settlementStatus === "ESCROW_HELD" || (!isPaidOut && !isYetToPay && (order.paymentMethod === "AFRIMONEY" || order.paymentMethod === "ORANGE_MONEY" || order.paymentMethod === "FLOAT"))
                       const isCodSeller = settlementStatus === "COD_COLLECTED_BY_SELLER"
 
                       return (

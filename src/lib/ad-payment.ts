@@ -15,6 +15,15 @@ import {
   queryAfriMoneyPaymentStatus,
 } from "@/lib/afrimoney"
 import { shouldRunAfriMoneyVerifyPollEnquiry } from "@/lib/afrimoney-reconcile"
+import {
+  ORANGEMONEY_WEBPAY_REUSE_WINDOW_MS,
+  buildOrangeMoneyOrderId,
+  buildOrangeMoneyUrls,
+  createOrangeMoneyWebPayment,
+  getOrangeMoneyConfig,
+  isOrangeWebPayTokenExpired,
+} from "@/lib/orangemoney"
+import { reconcileOrangeMoneyAdPayment } from "@/lib/orangemoney-reconcile"
 import { notifySellerAdEvent } from "@/lib/notifications"
 import { logPaymentEvent } from "@/lib/payment-logger"
 import { recordSellerAdSplitTx } from "@/lib/platform-split-ledger"
@@ -232,12 +241,15 @@ export async function initiateAdPayment(
 export async function reconcileAdPayment(identifier: {
   adId?: string
   orderId?: string
+  omOrderId?: string
   allowRecheckFailed?: boolean
 }) {
   const where = identifier.adId
     ? { id: identifier.adId }
     : identifier.orderId
     ? { flotOrderId: identifier.orderId }
+    : identifier.omOrderId
+    ? { omOrderId: identifier.omOrderId }
     : null
 
   if (!where) {
@@ -259,6 +271,17 @@ export async function reconcileAdPayment(identifier: {
       status: "COMPLETED",
       ad,
     }
+  }
+
+  // Reconcile Orange Money WebPay via /transactionstatus (throttled every 8s, immediate on ?recheck=true)
+  if (
+    (ad.paymentMethod === "ORANGE_MONEY" || Boolean(ad.omOrderId && ad.omPayToken)) &&
+    ad.omOrderId &&
+    ad.omPayToken
+  ) {
+    return await reconcileOrangeMoneyAdPayment(ad.id, {
+      allowRecheckFailed: identifier.allowRecheckFailed,
+    })
   }
 
   // Reconcile AfriMoney Push USSD via live TRANSREQ/FTXNENQ only on manual recheck (`?recheck=true`)
@@ -912,5 +935,250 @@ export async function initiateAfriMoneyAdPayment(
     pollingTimeoutSeconds: AFRIMONEY_POLLING_CONFIG.timeoutSeconds,
     pollingIntervalMs: AFRIMONEY_POLLING_CONFIG.intervalMs,
     message: "USSD payment prompt sent to your phone! Please enter your PIN to approve.",
+  }
+}
+
+export interface InitiateOrangeMoneyAdPaymentParams {
+  adId: string
+  userId?: string
+  forceNewToken?: boolean
+}
+
+export interface InitiateOrangeMoneyAdPaymentResult {
+  success: boolean
+  adId?: string
+  omOrderId?: string
+  omPayToken?: string
+  omPaymentUrl?: string
+  currency?: string
+  reused?: boolean
+  payableAmount: number
+  paymentStatus: string
+  message: string
+  error?: string
+}
+
+/**
+ * Initiate an Orange Money WebPay payment for any Seller/Customer Ad (GENERAL bucket).
+ */
+export async function initiateOrangeMoneyAdPayment(
+  params: InitiateOrangeMoneyAdPaymentParams
+): Promise<InitiateOrangeMoneyAdPaymentResult> {
+  const { adId, forceNewToken } = params
+
+  const ad = await prisma.sellerAd.findUnique({ where: { id: adId } })
+  if (!ad) {
+    return {
+      success: false,
+      payableAmount: 0,
+      paymentStatus: "NOT_FOUND",
+      message: "Ad not found",
+      error: "Ad not found",
+    }
+  }
+
+  if (ad.paymentStatus === "COMPLETED") {
+    return {
+      success: true,
+      adId: ad.id,
+      payableAmount: 0,
+      paymentStatus: "COMPLETED",
+      message: "Ad is already paid",
+    }
+  }
+
+  const payableAmount =
+    ad.payableAmount != null ? Number(ad.payableAmount) : Number(ad.totalBudget)
+
+  if (payableAmount <= 0) {
+    const transitioned = await prisma.sellerAd.updateMany({
+      where: { id: ad.id, paymentStatus: { not: "COMPLETED" } },
+      data: {
+        paymentStatus: "COMPLETED",
+        paymentMethod: "ORANGE_MONEY",
+        paidAt: new Date(),
+      },
+    })
+    if (transitioned.count > 0) {
+      await notifySellerAdEvent({ adId: ad.id, event: "PAYMENT_COMPLETED" })
+      await logPaymentEvent({
+        paymentSection: "SELLER_AD",
+        entityId: ad.id,
+        entityRef: ad.title || ad.id,
+        sellerAdId: ad.id,
+        userId: params.userId || ad.customerUserId || null,
+        gateway: "ORANGE_MONEY",
+        eventType: "COMPLETED",
+        status: "COMPLETED",
+        previousStatus: ad.paymentStatus,
+        source: "Ad Orange Money Payment",
+        amount: 0,
+        message: "Ad budget is zero; marked completed",
+      })
+    }
+    return {
+      success: true,
+      adId: ad.id,
+      payableAmount: 0,
+      paymentStatus: "COMPLETED",
+      message: "Ad budget is zero, marked completed.",
+    }
+  }
+
+  const generalConfig = getOrangeMoneyConfig("GENERAL")
+
+  // Reuse active WebPay session within 9-minute window (G18)
+  if (
+    !forceNewToken &&
+    ad.paymentMethod === "ORANGE_MONEY" &&
+    ad.paymentStatus === "PENDING" &&
+    ad.omOrderId &&
+    ad.omPayToken &&
+    ad.omPaymentUrl &&
+    Date.now() - ad.updatedAt.getTime() < ORANGEMONEY_WEBPAY_REUSE_WINDOW_MS &&
+    !isOrangeWebPayTokenExpired(ad.updatedAt) &&
+    (ad.omAmountSent == null || Math.abs(Number(ad.omAmountSent) - payableAmount) < 0.01)
+  ) {
+    return {
+      success: true,
+      adId: ad.id,
+      omOrderId: ad.omOrderId,
+      omPayToken: ad.omPayToken,
+      omPaymentUrl: ad.omPaymentUrl,
+      currency: generalConfig.currency,
+      reused: true,
+      payableAmount,
+      paymentStatus: "PENDING",
+      message: "Reusing your active Orange Money WebPay link.",
+    }
+  }
+
+  const isRetry = Boolean(ad.omOrderId || ad.omPayToken)
+  const omOrderId = buildOrangeMoneyOrderId(isRetry ? "ADR" : "AD", ad.id)
+  const urls = buildOrangeMoneyUrls({ type: "ad", entityId: ad.id })
+
+  await logPaymentEvent({
+    paymentSection: "SELLER_AD",
+    entityId: ad.id,
+    entityRef: ad.title || ad.id,
+    sellerAdId: ad.id,
+    userId: params.userId || ad.customerUserId || null,
+    gateway: "ORANGE_MONEY",
+    eventType: "INITIATED",
+    status: "INITIATED",
+    previousStatus: ad.paymentStatus,
+    source: isRetry ? "Ad Orange Money Retry" : "Ad Orange Money Payment",
+    amount: payableAmount,
+    currency: generalConfig.currency,
+    omOrderId,
+    merchantWallet: generalConfig.channelMsisdn || null,
+    accountBucket: "GENERAL",
+    message: `Initiating Orange Money WebPay payment for ad "${ad.title}"`,
+    requestPayload: {
+      adId: ad.id,
+      amount: payableAmount,
+      order_id: omOrderId,
+      return_url: urls.returnUrl,
+      cancel_url: urls.cancelUrl,
+      notif_url: urls.notifUrl,
+    },
+  })
+
+  const webPayRes = await createOrangeMoneyWebPayment(
+    {
+      orderId: omOrderId,
+      amount: payableAmount,
+      returnUrl: urls.returnUrl,
+      cancelUrl: urls.cancelUrl,
+      notifUrl: urls.notifUrl,
+      reference: `MEEEM Ad ${ad.title || ad.id}`,
+      lang: "en",
+    },
+    generalConfig
+  )
+
+  if (!webPayRes.success || !webPayRes.payToken || !webPayRes.paymentUrl) {
+    await logPaymentEvent({
+      paymentSection: "SELLER_AD",
+      entityId: ad.id,
+      entityRef: ad.title || ad.id,
+      sellerAdId: ad.id,
+      userId: params.userId || ad.customerUserId || null,
+      gateway: "ORANGE_MONEY",
+      eventType: "GATEWAY_REJECTED",
+      status: "FAILED",
+      previousStatus: "INITIATED",
+      source: isRetry ? "Ad Orange Money Retry" : "Ad Orange Money Payment",
+      amount: payableAmount,
+      currency: generalConfig.currency,
+      omOrderId,
+      httpStatus: webPayRes.httpStatus,
+      gatewayStatusCode: webPayRes.errorCode || String(webPayRes.httpStatus),
+      durationMs: webPayRes.durationMs,
+      errorReason: webPayRes.errorMessage || "Failed to initialize Orange Money WebPay for ad",
+      responsePayload: webPayRes.raw,
+    })
+    return {
+      success: false,
+      adId: ad.id,
+      omOrderId,
+      payableAmount,
+      paymentStatus: ad.paymentStatus,
+      message: webPayRes.errorMessage || "Failed to initialize Orange Money WebPay for ad",
+      error: webPayRes.errorMessage || "Failed to initialize Orange Money WebPay for ad",
+    }
+  }
+
+  await prisma.sellerAd.update({
+    where: { id: ad.id },
+    data: {
+      paymentStatus: "PENDING",
+      paymentMethod: "ORANGE_MONEY",
+      payableAmount,
+      omOrderId: webPayRes.orderId,
+      omPayToken: webPayRes.payToken,
+      omNotifToken: webPayRes.notifToken,
+      omPaymentUrl: webPayRes.paymentUrl,
+      omMerchantWallet: generalConfig.channelMsisdn || null,
+      omAmountSent: webPayRes.amountSent,
+      accountBucket: "GENERAL",
+    },
+  })
+
+  await logPaymentEvent({
+    paymentSection: "SELLER_AD",
+    entityId: ad.id,
+    entityRef: ad.title || ad.id,
+    sellerAdId: ad.id,
+    userId: params.userId || ad.customerUserId || null,
+    gateway: "ORANGE_MONEY",
+    eventType: "HOLD_PENDING",
+    status: "PENDING",
+    previousStatus: "INITIATED",
+    source: isRetry ? "Ad Orange Money Retry" : "Ad Orange Money Payment",
+    amount: payableAmount,
+    currency: generalConfig.currency,
+    omOrderId: webPayRes.orderId,
+    omPayToken: webPayRes.payToken,
+    merchantWallet: generalConfig.channelMsisdn || null,
+    accountBucket: "GENERAL",
+    httpStatus: webPayRes.httpStatus,
+    gatewayStatusCode: String(webPayRes.httpStatus),
+    durationMs: webPayRes.durationMs,
+    message: "Orange Money WebPay checkout link generated for SellerAd",
+    responsePayload: { ...webPayRes.raw, notif_token: undefined },
+  })
+
+  return {
+    success: true,
+    adId: ad.id,
+    omOrderId: webPayRes.orderId,
+    omPayToken: webPayRes.payToken,
+    omPaymentUrl: webPayRes.paymentUrl,
+    currency: webPayRes.currency,
+    reused: false,
+    payableAmount,
+    paymentStatus: "PENDING",
+    message: "Orange Money WebPay link ready. Complete payment on Orange Money.",
   }
 }

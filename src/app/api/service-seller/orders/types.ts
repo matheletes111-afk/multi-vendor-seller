@@ -77,6 +77,8 @@ export type SellerOrderDetailApi = {
   afriTxnId?: string | null
   afriFtxnId?: string | null
   flotOrderId?: string | null
+  omOrderId?: string | null
+  omTxnId?: string | null
   flotPaymentLink?: string | null
   flotPaymentType?: "in-app" | "momo" | "card" | null
   flotCode?: string | null

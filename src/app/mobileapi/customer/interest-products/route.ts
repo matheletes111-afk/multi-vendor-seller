@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server"
 import { getMobileCustomerAuth } from "@/app/mobileapi/_helpers/customer-auth"
 import { prisma } from "@/lib/prisma"
 import { getRequestPublicOrigin, toPublicMediaUrl, toPublicMediaUrlList } from "@/lib/media-url"
+import { estimateMobileShippingCharge, loadMobileShippingConfig, type MobileShippingConfig } from "@/lib/mobile-shipping-estimate"
+import { pickRepresentativeBrowseVariant } from "@/lib/browse-variant"
 
 /** Prisma delegate after `npx prisma generate` (UserCategoryInterest). */
 const p = prisma as any
@@ -26,10 +28,21 @@ interface SellerInfo {
 
 interface ProductResponse {
   id: string
+  defaultVariantId: string | null
+  variantId: string | null
   name: string
   slug: string
   description: string | null
   images: unknown
+  price: number
+  originalPrice: number | null
+  discountPercent: number
+  discountPercentage: number
+  deliveryDays: number
+  delivery_days: number
+  estimatedDeliveryDays: number
+  estimatedDeliveryCharge: number
+  estimated_delivery_charge: number
   priceRange: PriceRange
   lowestPrice: number | null
   category: CategoryInfo
@@ -65,11 +78,18 @@ interface InterestProductsResponse {
 }
 
 // Helper function to format product response with proper typing
-function formatProductResponse(product: any, origin?: string): ProductResponse {
+function formatProductResponse(product: any, shippingConfig: MobileShippingConfig, origin?: string): ProductResponse {
   // Safely extract variant prices
   const variants = product.variants || []
+  const { variant: repVariant, discountPercent } = pickRepresentativeBrowseVariant(variants)
+  const basePrice = repVariant?.price ?? 0
+  const discountAmt = repVariant?.discount ?? 0
+  const finalPrice = Math.max(0, basePrice - discountAmt)
+  const deliveryDays = repVariant?.deliveryDays ?? 7
+  const estimatedDeliveryCharge = estimateMobileShippingCharge(repVariant, shippingConfig)
+
   const prices = variants
-    .map((v: any) => v.price)
+    .map((v: any) => Math.max(0, (v.price || 0) - (v.discount || 0)))
     .filter((p: number) => typeof p === 'number' && !isNaN(p))
   
   const lowestPrice = prices.length > 0 ? Math.min(...prices) : null
@@ -83,10 +103,21 @@ function formatProductResponse(product: any, origin?: string): ProductResponse {
 
   return {
     id: product.id,
+    defaultVariantId: repVariant?.id ?? null,
+    variantId: repVariant?.id ?? null,
     name: product.name,
     slug: product.slug,
     description: product.description || null,
     images: toPublicMediaUrlList(product.images, origin),
+    price: finalPrice,
+    originalPrice: discountAmt > 0 ? basePrice : null,
+    discountPercent,
+    discountPercentage: discountPercent,
+    deliveryDays,
+    delivery_days: deliveryDays,
+    estimatedDeliveryDays: deliveryDays,
+    estimatedDeliveryCharge,
+    estimated_delivery_charge: estimatedDeliveryCharge,
     priceRange: {
       min: lowestPrice,
       max: highestPrice !== lowestPrice ? highestPrice : null
@@ -162,68 +193,77 @@ export async function GET(request: NextRequest): Promise<NextResponse<InterestPr
     }
 
     // Fetch products from user's interested categories with proper type includes
-    const products = await prisma.product.findMany({
-      where: {
-        isActive: true,
-        isDeleted: false,
-        categoryId: { in: interestCategoryIds },
-        seller: {
-          isApproved: true,
-          isSuspended: false,
-        },
-      },
-      include: {
-        seller: {
-          select: {
-            id: true,
-            store: { select: { name: true, logo: true } },
+    const [products, total, shippingConfig] = await Promise.all([
+      prisma.product.findMany({
+        where: {
+          isActive: true,
+          isDeleted: false,
+          categoryId: { in: interestCategoryIds },
+          seller: {
+            isApproved: true,
+            isSuspended: false,
           },
         },
-        category: {
-          select: {
-            id: true,
-            name: true,
-            slug: true
-          }
-        },
-        subcategory: {
-          select: {
-            id: true,
-            name: true,
-            slug: true
-          }
-        },
-        variants: {
-          select: {
-            price: true
+        include: {
+          seller: {
+            select: {
+              id: true,
+              store: { select: { name: true, logo: true } },
+            },
           },
-          orderBy: {
-            price: 'asc'
+          category: {
+            select: {
+              id: true,
+              name: true,
+              slug: true
+            }
+          },
+          subcategory: {
+            select: {
+              id: true,
+              name: true,
+              slug: true
+            }
+          },
+          variants: {
+            select: {
+              id: true,
+              price: true,
+              discount: true,
+              stock: true,
+              deliveryDays: true,
+              weight: true,
+              height: true,
+              width: true,
+              depth: true,
+            },
+            orderBy: {
+              price: 'asc'
+            }
+          },
+          reviews: {
+            select: {
+              rating: true
+            }
           }
         },
-        reviews: {
-          select: {
-            rating: true
-          }
+        skip,
+        take: limit,
+        orderBy: [{ isFeatured: "desc" }, { createdAt: "desc" }],
+      }),
+      prisma.product.count({
+        where: {
+          isActive: true,
+          isDeleted: false,
+          categoryId: { in: interestCategoryIds }
         }
-      },
-      skip,
-      take: limit,
-      orderBy: [{ isFeatured: "desc" }, { createdAt: "desc" }],
-    })
-
-    // Get total count for pagination
-    const total = await prisma.product.count({
-      where: {
-        isActive: true,
-        isDeleted: false,
-        categoryId: { in: interestCategoryIds }
-      }
-    })
+      }),
+      loadMobileShippingConfig(),
+    ])
 
     const origin = getRequestPublicOrigin(request)
     // Format products with proper typing
-    const formattedProducts: ProductResponse[] = products.map(product => formatProductResponse(product, origin))
+    const formattedProducts: ProductResponse[] = products.map(product => formatProductResponse(product, shippingConfig, origin))
 
     // Get category details for meta info
     const categories = await prisma.category.findMany({

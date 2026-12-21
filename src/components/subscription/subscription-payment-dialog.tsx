@@ -35,6 +35,10 @@ import {
   AFRIMONEY_POLL_TIMEOUT_SECONDS,
   formatPollingCountdown,
 } from "@/components/payments/afrimoney-polling"
+import {
+  OrangeMoneyCheckoutNotice,
+  OrangeMoneyWaitingPanel,
+} from "@/components/payments/orange-money-payment-options"
 
 export interface SubscriptionPaymentDialogProps {
   open: boolean
@@ -59,7 +63,7 @@ export interface SubscriptionPaymentDialogProps {
     discountAmount: number
     finalAmount: number
   } | null
-  initialMethod?: "AFRIMONEY" | "FLOAT"
+  initialMethod?: "AFRIMONEY" | "ORANGE_MONEY" | "FLOAT"
   onSuccess?: () => void
 }
 
@@ -73,7 +77,7 @@ export function SubscriptionPaymentDialog({
   initialMethod = "AFRIMONEY",
   onSuccess,
 }: SubscriptionPaymentDialogProps) {
-  const [method, setMethod] = useState<"AFRIMONEY" | "FLOAT">(initialMethod)
+  const [method, setMethod] = useState<"AFRIMONEY" | "ORANGE_MONEY" | "FLOAT">(initialMethod)
   const [phone, setPhone] = useState("")
   const [state, setState] = useState<"idle" | "initiating" | "waiting" | "success" | "error">("idle")
   const [message, setMessage] = useState("")
@@ -82,6 +86,8 @@ export function SubscriptionPaymentDialog({
   const [flotSubType, setFlotSubType] = useState<FloatSubType>("card")
   const [flotPaymentLink, setFlotPaymentLink] = useState<string | null>(null)
   const [flotUssdCode, setFlotUssdCode] = useState<string | null>(null)
+  const [omPaymentUrl, setOmPaymentUrl] = useState<string | null>(null)
+  const [omOrderId, setOmOrderId] = useState<string | null>(null)
   const [activatedStatus, setActivatedStatus] = useState<"ACTIVE" | "QUEUED">("ACTIVE")
   const [isChecking, setIsChecking] = useState(false)
   const [pollingCountdown, setPollingCountdown] = useState(AFRIMONEY_POLL_TIMEOUT_SECONDS)
@@ -125,6 +131,8 @@ export function SubscriptionPaymentDialog({
         setPurchaseId(null)
         setFlotPaymentLink(null)
         setFlotUssdCode(null)
+        setOmPaymentUrl(null)
+        setOmOrderId(null)
       }
     }
   }, [open, state])
@@ -205,6 +213,8 @@ export function SubscriptionPaymentDialog({
         setError(
           method === "FLOAT"
             ? "Payment confirmation timed out after 5 minutes. If you finished payment in the Float portal, please click 'Verify Now'."
+            : method === "ORANGE_MONEY"
+            ? "Payment confirmation timed out after 5 minutes. If you finished payment in Orange Money WebPay, please click 'Verify Now'."
             : "Payment confirmation timed out after 5 minutes. If you entered your PIN, please click 'Verify Now'."
         )
       }
@@ -319,6 +329,54 @@ export function SubscriptionPaymentDialog({
     }
   }
 
+  // Initiate Orange Money WebPay Subscription Payment
+  const handleInitiateOrangePayment = async () => {
+    setError("")
+    setState("initiating")
+
+    try {
+      const res = await fetch("/api/seller/subscription/pay-orangemoney", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          planId: plan.id,
+          couponCode: appliedCoupon?.code,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+
+      if (!res.ok || !data.success) {
+        setState("error")
+        setError(data.error || data.message || "Failed to initiate Orange Money subscription payment")
+        return
+      }
+
+      if (data.payableAmount === 0 || !data.omPaymentUrl) {
+        setState("success")
+        setActivatedStatus(data.status === "QUEUED" ? "QUEUED" : "ACTIVE")
+        if (onSuccess) onSuccess()
+        return
+      }
+
+      setPurchaseId(data.purchaseId)
+      setOmPaymentUrl(data.omPaymentUrl)
+      setOmOrderId(data.omOrderId || null)
+      setState("waiting")
+      setMessage(
+        data.message || "Orange Money WebPay checkout ready. Complete payment on Orange Money."
+      )
+      try {
+        window.open(data.omPaymentUrl, "_blank", "noopener,noreferrer")
+      } catch {
+        // Modal button still lets user open link
+      }
+      startPolling(data.purchaseId)
+    } catch (err: any) {
+      setState("error")
+      setError(err?.message || "Could not connect to Orange Money WebPay. Please try again.")
+    }
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[480px] p-6 rounded-3xl">
@@ -397,23 +455,30 @@ export function SubscriptionPaymentDialog({
             {payablePrice > 0 && (
               <Tabs
                 value={method}
-                onValueChange={(val) => setMethod(val as "AFRIMONEY" | "FLOAT")}
+                onValueChange={(val) => setMethod(val as "AFRIMONEY" | "ORANGE_MONEY" | "FLOAT")}
                 className="w-full"
               >
-                <TabsList className="grid w-full grid-cols-2 h-11 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl">
+                <TabsList className="grid w-full grid-cols-3 h-11 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl">
                   <TabsTrigger
                     value="AFRIMONEY"
-                    className="flex items-center gap-1.5 font-bold text-xs rounded-lg data-[state=active]:bg-white data-[state=active]:text-orange-600 data-[state=active]:shadow-sm"
+                    className="flex items-center gap-1 font-bold text-xs rounded-lg data-[state=active]:bg-white data-[state=active]:text-emerald-600 data-[state=active]:shadow-sm"
                   >
                     <Smartphone className="w-3.5 h-3.5" />
-                    AfriMoney (Push USSD)
+                    AfriMoney
+                  </TabsTrigger>
+                  <TabsTrigger
+                    value="ORANGE_MONEY"
+                    className="flex items-center gap-1 font-bold text-xs rounded-lg data-[state=active]:bg-white data-[state=active]:text-orange-600 data-[state=active]:shadow-sm"
+                  >
+                    <Smartphone className="w-3.5 h-3.5" />
+                    Orange Money
                   </TabsTrigger>
                   <TabsTrigger
                     value="FLOAT"
-                    className="flex items-center gap-1.5 font-bold text-xs rounded-lg data-[state=active]:bg-white data-[state=active]:text-blue-600 data-[state=active]:shadow-sm"
+                    className="flex items-center gap-1 font-bold text-xs rounded-lg data-[state=active]:bg-white data-[state=active]:text-blue-600 data-[state=active]:shadow-sm"
                   >
                     <CreditCard className="w-3.5 h-3.5" />
-                    Float (Card / Online)
+                    Float
                   </TabsTrigger>
                 </TabsList>
               </Tabs>
@@ -439,6 +504,8 @@ export function SubscriptionPaymentDialog({
                   </p>
                 </div>
               )
+            ) : method === "ORANGE_MONEY" ? (
+              payablePrice > 0 && <OrangeMoneyCheckoutNotice compact />
             ) : (
               payablePrice > 0 && (
                 <FloatMethodSelector
@@ -459,7 +526,7 @@ export function SubscriptionPaymentDialog({
 
             {method === "AFRIMONEY" ? (
               <Button
-                className="w-full h-12 rounded-xl font-bold bg-orange-600 hover:bg-orange-700 text-white shadow-lg shadow-orange-600/20"
+                className="w-full h-12 rounded-xl font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-lg shadow-emerald-600/20"
                 disabled={state === "initiating"}
                 onClick={handleInitiatePayment}
               >
@@ -472,6 +539,23 @@ export function SubscriptionPaymentDialog({
                   "Activate Now (Free with Coupon)"
                 ) : (
                   `Pay ${formatCurrency(payablePrice)} via AfriMoney`
+                )}
+              </Button>
+            ) : method === "ORANGE_MONEY" ? (
+              <Button
+                className="w-full h-12 rounded-xl font-bold bg-orange-500 hover:bg-orange-600 text-white shadow-lg shadow-orange-500/20"
+                disabled={state === "initiating"}
+                onClick={handleInitiateOrangePayment}
+              >
+                {state === "initiating" ? (
+                  <>
+                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                    Opening Orange Money WebPay...
+                  </>
+                ) : payablePrice === 0 ? (
+                  "Activate Now (Free with Coupon)"
+                ) : (
+                  `Pay ${formatCurrency(payablePrice)} via Orange Money`
                 )}
               </Button>
             ) : (
@@ -496,7 +580,28 @@ export function SubscriptionPaymentDialog({
         )}
 
         {/* State 2: WAITING / POLLING */}
-        {state === "waiting" && (
+        {state === "waiting" && method === "ORANGE_MONEY" && omPaymentUrl && (
+          <div className="py-4">
+            <OrangeMoneyWaitingPanel
+              title="Complete Orange Money Subscription Payment"
+              subtitle={
+                message ||
+                "Authorize your subscription payment in Orange Money WebPay, then return here."
+              }
+              paymentUrl={omPaymentUrl}
+              orderRef={omOrderId}
+              checking={isChecking}
+              onCheckStatus={() => checkPaymentStatus(false)}
+              onCancel={() => {
+                stopPolling()
+                setState("idle")
+              }}
+              cancelLabel="Change Method"
+            />
+          </div>
+        )}
+
+        {state === "waiting" && (method !== "ORANGE_MONEY" || !omPaymentUrl) && (
           <div className="py-6 space-y-5 text-center">
             <div className="relative mx-auto w-16 h-16 flex items-center justify-center">
               <div className="absolute inset-0 rounded-full bg-emerald-500/20 animate-ping" />

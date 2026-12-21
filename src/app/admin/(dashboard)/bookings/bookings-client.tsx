@@ -39,6 +39,8 @@ type Booking = {
   paymentStatus?: string
   afriTxnId?: string | null
   flotOrderId?: string | null
+  omOrderId?: string | null
+  omTxnId?: string | null
   paidAt?: string | null
   room: {
     id: string
@@ -435,6 +437,10 @@ export function AdminBookingsClient() {
                           <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200">
                             💳 Float
                           </span>
+                        ) : booking.paymentMethod === "ORANGE_MONEY" || booking.omTxnId || booking.omOrderId ? (
+                          <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-50 text-orange-800 border border-orange-200">
+                            🟠 Orange Money
+                          </span>
                         ) : booking.paymentMethod === "AFRIMONEY" || booking.afriTxnId ? (
                           <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
                             📱 AfriMoney
@@ -606,8 +612,20 @@ export function AdminBookingsClient() {
                   <div className="flex justify-between text-[11px] text-slate-500 font-semibold pt-1">
                     <span>Payment Method:</span>
                     <span className="uppercase font-bold text-slate-700">
-                      {selectedBooking.paymentMethod === "FLOAT" ? "💳 Float" : selectedBooking.paymentMethod === "AFRIMONEY" ? "📱 AfriMoney" : selectedBooking.paymentMethod} ({selectedBooking.paymentStatus || "PAID"})
+                      {selectedBooking.paymentMethod === "FLOAT"
+                        ? "💳 Float"
+                        : selectedBooking.paymentMethod === "ORANGE_MONEY"
+                        ? "🟠 Orange Money"
+                        : selectedBooking.paymentMethod === "AFRIMONEY"
+                        ? "📱 AfriMoney"
+                        : selectedBooking.paymentMethod} ({selectedBooking.paymentStatus || "PAID"})
                     </span>
+                  </div>
+                )}
+                {(selectedBooking.omTxnId || selectedBooking.omOrderId) && (
+                  <div className="flex justify-between text-[11px] font-mono text-orange-600 font-semibold">
+                    <span>Orange Money Ref:</span>
+                    <span>{selectedBooking.omTxnId || selectedBooking.omOrderId}</span>
                   </div>
                 )}
                 {selectedBooking.afriTxnId && (

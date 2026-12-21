@@ -16,6 +16,10 @@ import {
   type FloatSubType,
 } from "@/components/payments/float-payment-options"
 import {
+  OrangeMoneyCheckoutNotice,
+  OrangeMoneyWaitingPanel,
+} from "@/components/payments/orange-money-payment-options"
+import {
   AfriMoneyPhoneField,
   useAfriMoneyPhone,
   validateAfriMoneyPhone,
@@ -70,7 +74,7 @@ export default function RoomBookingPage() {
   const [bookingError, setBookingError] = useState<string | null>(null)
   const [bookingSuccess, setBookingSuccess] = useState<any>(null)
 
-  const [paymentMethod, setPaymentMethod] = useState<"COD" | "AFRIMONEY" | "FLOAT">("COD")
+  const [paymentMethod, setPaymentMethod] = useState<"COD" | "AFRIMONEY" | "ORANGE_MONEY" | "FLOAT">("COD")
   const {
     phone: afriPhone,
     setPhone: setAfriPhone,
@@ -99,6 +103,15 @@ export default function RoomBookingPage() {
   const [checkingFlotStatus, setCheckingFlotStatus] = useState(false)
   const flotPollIntervalRef = useRef<NodeJS.Timeout | null>(null)
 
+  const [waitingForOrange, setWaitingForOrange] = useState(false)
+  const [orangePaymentInfo, setOrangePaymentInfo] = useState<{
+    bookingId: string
+    paymentUrl: string
+    omOrderId: string
+  } | null>(null)
+  const [checkingOrangeStatus, setCheckingOrangeStatus] = useState(false)
+  const orangePollIntervalRef = useRef<NodeJS.Timeout | null>(null)
+
   useEffect(() => {
     return () => {
       if (pollIntervalRef.current) {
@@ -109,8 +122,79 @@ export default function RoomBookingPage() {
         clearInterval(flotPollIntervalRef.current)
         flotPollIntervalRef.current = null
       }
+      if (orangePollIntervalRef.current) {
+        clearInterval(orangePollIntervalRef.current)
+        orangePollIntervalRef.current = null
+      }
     }
   }, [])
+
+  const handleCancelOrange = async (bookingIdToCancel?: string) => {
+    if (orangePollIntervalRef.current) {
+      clearInterval(orangePollIntervalRef.current)
+      orangePollIntervalRef.current = null
+    }
+    const targetId = bookingIdToCancel || orangePaymentInfo?.bookingId
+    if (targetId) {
+      try {
+        const cancelRes = await fetch(`/api/customer/hotel-bookings/${encodeURIComponent(targetId)}/cancel-pending`, {
+          method: "POST",
+        })
+        const cancelData = await cancelRes.json().catch(() => null)
+        if (cancelData?.paymentStatus === "COMPLETED" || cancelData?.status === "CONFIRMED") {
+          await handleManualCheckOrange()
+          return
+        }
+      } catch (err) {
+        console.warn("Error cancelling pending hotel booking on Orange Money cancel:", err)
+      }
+    }
+    setWaitingForOrange(false)
+    setBookingLoading(false)
+  }
+
+  const handleManualCheckOrange = async () => {
+    if (!orangePaymentInfo) return
+    setCheckingOrangeStatus(true)
+    try {
+      const res = await fetch(
+        `/api/customer/hotel-bookings/${encodeURIComponent(orangePaymentInfo.bookingId)}/verify-payment?recheck=true`
+      )
+      const data = await res.json()
+      if (data.success || data.paymentStatus === "COMPLETED") {
+        if (orangePollIntervalRef.current) {
+          clearInterval(orangePollIntervalRef.current)
+          orangePollIntervalRef.current = null
+        }
+        setWaitingForOrange(false)
+        setBookingSuccess(
+          data.data || {
+            id: orangePaymentInfo.bookingId,
+            totalPrice: finalPrice,
+            subtotal: calculatedTotalPrice,
+            couponDiscount: appliedCoupon?.discountAmount ?? 0,
+            couponCode: appliedCoupon?.code ?? null,
+            paymentMethod: "ORANGE_MONEY",
+            omOrderId: orangePaymentInfo.omOrderId,
+            checkIn,
+            checkOut,
+          }
+        )
+      } else if (data.paymentStatus === "FAILED") {
+        if (orangePollIntervalRef.current) {
+          clearInterval(orangePollIntervalRef.current)
+          orangePollIntervalRef.current = null
+        }
+        setWaitingForOrange(false)
+        setBookingLoading(false)
+        setBookingError("Orange Money payment was declined or cancelled. You may retry or choose another payment method.")
+      }
+    } catch (err) {
+      console.warn("Manual Orange Money hotel status error:", err)
+    } finally {
+      setCheckingOrangeStatus(false)
+    }
+  }
 
   const handleCancelFlot = async (bookingIdToCancel?: string) => {
     if (flotPollIntervalRef.current) {
@@ -525,11 +609,81 @@ export default function RoomBookingPage() {
         return
       }
 
+      if (paymentMethod === "ORANGE_MONEY" && data.omPaymentUrl) {
+        setWaitingForOrange(true)
+        setOrangePaymentInfo({
+          bookingId: data.data.id,
+          paymentUrl: data.omPaymentUrl,
+          omOrderId: data.omOrderId || `HTL_${data.data.id}`,
+        })
+        try {
+          window.open(data.omPaymentUrl, "_blank", "noopener,noreferrer")
+        } catch {
+          // Popup blocked; modal button lets user open
+        }
+
+        const bookingId = data.data.id
+        let omAttempts = 0
+        const maxOmAttempts = AFRIMONEY_POLL_MAX_ATTEMPTS
+        if (orangePollIntervalRef.current) clearInterval(orangePollIntervalRef.current)
+        orangePollIntervalRef.current = setInterval(async () => {
+          omAttempts++
+          try {
+            const verifyRes = await fetch(`/api/customer/hotel-bookings/${encodeURIComponent(bookingId)}/verify-payment`)
+            const verifyData = await verifyRes.json()
+            if (verifyData.success || verifyData.paymentStatus === "COMPLETED") {
+              if (orangePollIntervalRef.current) {
+                clearInterval(orangePollIntervalRef.current)
+                orangePollIntervalRef.current = null
+              }
+              setWaitingForOrange(false)
+              setBookingSuccess(
+                verifyData.data ||
+                  data.data || {
+                    id: bookingId,
+                    totalPrice: finalPrice,
+                    subtotal: calculatedTotalPrice,
+                    couponDiscount: appliedCoupon?.discountAmount ?? 0,
+                    couponCode: appliedCoupon?.code ?? null,
+                    paymentMethod: "ORANGE_MONEY",
+                    omOrderId: data.omOrderId,
+                    checkIn,
+                    checkOut,
+                  }
+              )
+              return
+            } else if (verifyData.paymentStatus === "FAILED") {
+              if (orangePollIntervalRef.current) {
+                clearInterval(orangePollIntervalRef.current)
+                orangePollIntervalRef.current = null
+              }
+              setWaitingForOrange(false)
+              setBookingLoading(false)
+              setBookingError("Orange Money payment failed or was cancelled. You may retry or choose another payment method.")
+              return
+            }
+          } catch (err) {
+            console.warn("Hotel booking Orange Money verification error:", err)
+          }
+
+          if (omAttempts >= maxOmAttempts) {
+            if (orangePollIntervalRef.current) {
+              clearInterval(orangePollIntervalRef.current)
+              orangePollIntervalRef.current = null
+            }
+            setWaitingForOrange(false)
+            setBookingLoading(false)
+            setBookingError("Orange Money payment verification timed out. If you paid, click My Bookings to confirm.")
+          }
+        }, AFRIMONEY_POLL_INTERVAL_MS)
+        return
+      }
+
       setBookingSuccess(data.data)
     } catch (err: any) {
       setBookingError(err.message || "An unexpected error occurred during your booking.")
     } finally {
-      if (paymentMethod !== "AFRIMONEY" && paymentMethod !== "FLOAT") {
+      if (paymentMethod !== "AFRIMONEY" && paymentMethod !== "FLOAT" && paymentMethod !== "ORANGE_MONEY") {
         setBookingLoading(false)
       }
     }
@@ -588,6 +742,10 @@ export default function RoomBookingPage() {
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-50 text-blue-800 border border-blue-200">
                     💳 Float (Card / Online)
                   </span>
+                ) : bookingSuccess.paymentMethod === "ORANGE_MONEY" || bookingSuccess.omOrderId || bookingSuccess.omTxnId ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-orange-50 text-orange-800 border border-orange-200">
+                    🟠 Orange Money
+                  </span>
                 ) : bookingSuccess.paymentMethod === "AFRIMONEY" || bookingSuccess.afriTxnId ? (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200">
                     📱 AfriMoney
@@ -600,11 +758,11 @@ export default function RoomBookingPage() {
               </div>
             </div>
 
-            {(bookingSuccess.flotOrderId || bookingSuccess.afriTxnId) && (
+            {(bookingSuccess.flotOrderId || bookingSuccess.afriTxnId || bookingSuccess.omTxnId || bookingSuccess.omOrderId) && (
               <div className="flex justify-between border-b border-slate-100 pb-3 text-xs">
                 <span>Transaction Ref ID:</span>
                 <span className="font-mono font-semibold text-slate-800 truncate max-w-xs">
-                  {bookingSuccess.flotOrderId || bookingSuccess.afriTxnId}
+                  {bookingSuccess.flotOrderId || bookingSuccess.afriTxnId || bookingSuccess.omTxnId || bookingSuccess.omOrderId}
                 </span>
               </div>
             )}
@@ -915,7 +1073,7 @@ export default function RoomBookingPage() {
                         {/* Payment Method Selector */}
                         <div className="bg-slate-50 border border-slate-100 rounded-2xl p-4 text-xs space-y-2">
                           <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Payment Method</label>
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                             <button
                               type="button"
                               onClick={() => setPaymentMethod("COD")}
@@ -958,6 +1116,26 @@ export default function RoomBookingPage() {
 
                             <button
                               type="button"
+                              onClick={() => setPaymentMethod("ORANGE_MONEY")}
+                              className={`flex items-center gap-2 p-2.5 rounded-xl border text-left transition-all ${
+                                paymentMethod === "ORANGE_MONEY"
+                                  ? "border-orange-500 bg-orange-50/80 ring-2 ring-orange-400/40"
+                                  : "border-slate-200 bg-white hover:bg-slate-50"
+                              }`}
+                            >
+                              <div className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center shrink-0 ${paymentMethod === "ORANGE_MONEY" ? "border-orange-600 bg-orange-600" : "border-slate-300"}`}>
+                                {paymentMethod === "ORANGE_MONEY" && <div className="w-1 h-1 rounded-full bg-white" />}
+                              </div>
+                              <div>
+                                <p className="text-xs font-bold text-slate-900 flex items-center gap-1">
+                                  <span>🟠</span> Orange Money
+                                </p>
+                                <p className="text-[9px] text-slate-500">WebPay OTP</p>
+                              </div>
+                            </button>
+
+                            <button
+                              type="button"
                               onClick={() => setPaymentMethod("FLOAT")}
                               className={`flex items-center gap-2 p-2.5 rounded-xl border text-left transition-all ${
                                 paymentMethod === "FLOAT"
@@ -991,6 +1169,8 @@ export default function RoomBookingPage() {
                             />
                           )}
 
+                          {paymentMethod === "ORANGE_MONEY" && <OrangeMoneyCheckoutNotice compact />}
+
                           {paymentMethod === "FLOAT" && (
                             <div className="mt-2">
                               <FloatMethodSelector
@@ -1017,13 +1197,19 @@ export default function RoomBookingPage() {
                     <Button
                       type="submit"
                       disabled={bookingLoading}
-                      className="w-full h-12 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl font-bold uppercase tracking-wider text-xs shadow-md shadow-emerald-500/10 flex items-center justify-center gap-1.5"
+                      className={`w-full h-12 rounded-2xl font-bold uppercase tracking-wider text-xs shadow-md flex items-center justify-center gap-1.5 ${
+                        paymentMethod === "ORANGE_MONEY"
+                          ? "bg-orange-500 hover:bg-orange-600 text-white shadow-orange-500/15"
+                          : "bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-500/10"
+                      }`}
                     >
                       {bookingLoading ? (
                         <>
                           <Loader2 className="h-4 w-4 animate-spin" />
                           {paymentMethod === "AFRIMONEY"
                             ? "Sending AfriMoney Prompt..."
+                            : paymentMethod === "ORANGE_MONEY"
+                            ? "Opening Orange Money WebPay..."
                             : paymentMethod === "FLOAT"
                             ? "Opening Float Gateway..."
                             : "Processing Booking..."}
@@ -1031,6 +1217,8 @@ export default function RoomBookingPage() {
                       ) : (
                         paymentMethod === "AFRIMONEY"
                           ? "Pay with AfriMoney"
+                          : paymentMethod === "ORANGE_MONEY"
+                          ? "Pay with Orange Money"
                           : paymentMethod === "FLOAT"
                           ? "Pay with Float"
                           : "Confirm Booking (Pay on Arrival)"
@@ -1151,6 +1339,24 @@ export default function RoomBookingPage() {
             >
               Cancel / Choose Another Method
             </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Orange Money WebPay Waiting Modal */}
+      {waitingForOrange && orangePaymentInfo && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+            <OrangeMoneyWaitingPanel
+              title="Pay with Orange Money"
+              subtitle="Complete your hotel booking payment in Orange Money WebPay."
+              paymentUrl={orangePaymentInfo.paymentUrl}
+              orderRef={orangePaymentInfo.omOrderId}
+              checking={checkingOrangeStatus}
+              onCheckStatus={handleManualCheckOrange}
+              onCancel={() => handleCancelOrange()}
+              cancelLabel="Cancel / Choose Another Method"
+            />
           </div>
         </div>
       )}

@@ -8,6 +8,7 @@ import { PlanType } from "@prisma/client"
 import { AFRIMONEY_POLLING_CONFIG, buildAfriMoneyExternalRef, getAfriMoneyConfig, initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
 import { reconcileFoodOrderPayment } from "@/lib/afrimoney-reconcile"
 import { createFlotPaymentLink, normalizeFlotPaymentType, parseStoredFlotLink } from "@/lib/flot"
+import { buildOrangeMoneyOrderId, buildOrangeMoneyUrls, createOrangeMoneyWebPayment, getOrangeMoneyConfig } from "@/lib/orangemoney"
 import { getRequestPublicOrigin, toFirstPublicMediaUrl, toPublicMediaUrl } from "@/lib/media-url"
 import { logPaymentEvent } from "@/lib/payment-logger"
 
@@ -76,6 +77,9 @@ export async function GET(request: NextRequest) {
       paymentStatus: o.paymentStatus,
       afriTxnId: o.afriTxnId,
       flotOrderId: o.flotOrderId,
+      omOrderId: o.omOrderId ?? null,
+      omTxnId: o.omTxnId ?? null,
+      omPaymentUrl: o.omPaymentUrl ?? null,
       ...parseStoredFlotLink(o.flotPaymentLink),
       paidAt: o.paidAt,
       status: o.status,
@@ -132,6 +136,8 @@ export async function POST(request: NextRequest) {
     const requestedPaymentMethod =
       paymentMethod === "AFRIMONEY"
         ? "AFRIMONEY"
+        : paymentMethod === "ORANGE_MONEY"
+        ? "ORANGE_MONEY"
         : paymentMethod === "FLOAT"
         ? "FLOAT"
         : "COD"
@@ -247,7 +253,12 @@ export async function POST(request: NextRequest) {
           sellerNetPayout,
           paymentMethod: requestedPaymentMethod,
           paymentStatus: "PENDING",
-          settlementStatus: (requestedPaymentMethod === "AFRIMONEY" || requestedPaymentMethod === "FLOAT") ? "ESCROW_HELD" : "PENDING",
+          settlementStatus:
+            requestedPaymentMethod === "AFRIMONEY" ||
+            requestedPaymentMethod === "FLOAT" ||
+            requestedPaymentMethod === "ORANGE_MONEY"
+              ? "ESCROW_HELD"
+              : "PENDING",
           totalAmount: finalAmount,
           deliveryFullName,
           deliveryPhone,
@@ -286,6 +297,10 @@ export async function POST(request: NextRequest) {
     let flotPaymentLink: string | null = null
     let flotCode: string | null = null
     let flotOrderId: string | null = null
+    let omPaymentUrl: string | null = null
+    let omOrderId: string | null = null
+    let omPayToken: string | null = null
+    let omCurrency: string | undefined = undefined
 
     await logPaymentEvent({
       paymentSection: "FOOD_ORDER",
@@ -310,7 +325,12 @@ export async function POST(request: NextRequest) {
       request,
     })
 
-    if ((requestedPaymentMethod === "AFRIMONEY" || requestedPaymentMethod === "FLOAT") && result.totalAmount <= 0) {
+    if (
+      (requestedPaymentMethod === "AFRIMONEY" ||
+        requestedPaymentMethod === "FLOAT" ||
+        requestedPaymentMethod === "ORANGE_MONEY") &&
+      result.totalAmount <= 0
+    ) {
       const reconciled = await reconcileFoodOrderPayment(result.id, {
         outcome: "COMPLETED",
         method: requestedPaymentMethod,
@@ -520,6 +540,100 @@ export async function POST(request: NextRequest) {
           { status: 502 }
         )
       }
+    } else if (requestedPaymentMethod === "ORANGE_MONEY") {
+      const mainConfig = getOrangeMoneyConfig("MAIN")
+      const externalOrderId = buildOrangeMoneyOrderId("FOOD", result.id)
+      const urls = buildOrangeMoneyUrls({ type: "food", entityId: result.id })
+      const webPayRes = await createOrangeMoneyWebPayment(
+        {
+          orderId: externalOrderId,
+          amount: result.totalAmount,
+          returnUrl: urls.returnUrl,
+          cancelUrl: urls.cancelUrl,
+          notifUrl: urls.notifUrl,
+          reference: `MEEEM ${result.orderNumber}`,
+          lang: "en",
+        },
+        mainConfig
+      )
+
+      if (!webPayRes.success || !webPayRes.payToken || !webPayRes.paymentUrl) {
+        await logPaymentEvent({
+          paymentSection: "FOOD_ORDER",
+          entityId: result.id,
+          entityRef: result.orderNumber,
+          foodOrderId: result.id,
+          userId,
+          gateway: "ORANGE_MONEY",
+          accountBucket: "MAIN",
+          eventType: "GATEWAY_REJECTED",
+          status: "FAILED",
+          previousStatus: "INITIATED",
+          source: "Mobile Food Checkout",
+          channel: "MOBILE",
+          amount: result.totalAmount,
+          currency: mainConfig.currency,
+          omOrderId: externalOrderId,
+          httpStatus: webPayRes.httpStatus,
+          gatewayStatusCode: webPayRes.errorCode || String(webPayRes.httpStatus),
+          durationMs: webPayRes.durationMs,
+          errorReason: webPayRes.errorMessage || "Orange Money WebPay initiation failed",
+          responsePayload: webPayRes.raw,
+          request,
+        })
+        await prisma.couponUsage.deleteMany({ where: { foodOrderId: result.id } }).catch(() => null)
+        await prisma.foodOrder.delete({ where: { id: result.id } }).catch(() => null)
+        return NextResponse.json(
+          { success: false, error: webPayRes.errorMessage || "Orange Money payment initiation failed. Please try again." },
+          { status: 502 }
+        )
+      }
+
+      omPaymentUrl = webPayRes.paymentUrl
+      omOrderId = webPayRes.orderId
+      omPayToken = webPayRes.payToken
+      omCurrency = webPayRes.currency
+      pushMessage = "Orange Money WebPay checkout link created. Complete payment to confirm your food order."
+
+      await prisma.foodOrder.update({
+        where: { id: result.id },
+        data: {
+          paymentMethod: "ORANGE_MONEY",
+          omOrderId: webPayRes.orderId,
+          omPayToken: webPayRes.payToken,
+          omNotifToken: webPayRes.notifToken,
+          omPaymentUrl: webPayRes.paymentUrl,
+          omMerchantWallet: mainConfig.channelMsisdn || null,
+          omAmountSent: webPayRes.amountSent,
+          accountBucket: "MAIN",
+        },
+      })
+
+      await logPaymentEvent({
+        paymentSection: "FOOD_ORDER",
+        entityId: result.id,
+        entityRef: result.orderNumber,
+        foodOrderId: result.id,
+        userId,
+        gateway: "ORANGE_MONEY",
+        accountBucket: "MAIN",
+        merchantWallet: mainConfig.channelMsisdn || null,
+        eventType: "HOLD_PENDING",
+        status: "PENDING",
+        previousStatus: "INITIATED",
+        source: "Mobile Food Checkout",
+        channel: "MOBILE",
+        amount: result.totalAmount,
+        currency: webPayRes.currency,
+        omOrderId: webPayRes.orderId,
+        omPayToken: webPayRes.payToken,
+        httpStatus: webPayRes.httpStatus,
+        gatewayStatusCode: String(webPayRes.httpStatus),
+        durationMs: webPayRes.durationMs,
+        message: "Mobile Orange Money WebPay link created for food order",
+        responsePayload: { ...webPayRes.raw, notif_token: undefined },
+        request,
+      })
     }
 
     // ── Send Email, SMS & Mobile FCM Push Notifications (Only for COD here; prepaid sent on payment confirmation)
@@ -550,7 +664,7 @@ export async function POST(request: NextRequest) {
       data: result,
       paymentMethod: requestedPaymentMethod,
       ussdPromptSent,
-      requiresPaymentVerification: ussdPromptSent,
+      requiresPaymentVerification: ussdPromptSent || Boolean(omPaymentUrl),
       ...(ussdPromptSent
         ? {
             pollingTimeoutSeconds: AFRIMONEY_POLLING_CONFIG.timeoutSeconds,
@@ -563,6 +677,10 @@ export async function POST(request: NextRequest) {
       ussdCode: flotCode,
       flotPaymentType,
       flotOrderId,
+      omPaymentUrl,
+      omOrderId,
+      omPayToken,
+      omCurrency,
       messageDetail: pushMessage,
       promptMessage: pushMessage
     }, { status: 201 })

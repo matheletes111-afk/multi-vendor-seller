@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client"
 import {
+  isPrepaidGatewayMethod,
   recordHotelBookingCancellationSplitReversalTx,
   recordHotelBookingConfirmedSplitTx,
 } from "@/lib/platform-split-ledger"
@@ -60,7 +61,7 @@ export async function creditHotelSellerForBooking(
     ? booking.sellerNetPayout
     : Math.max(0, Math.round((grossAmount - commissionAmount) * 100) / 100)
 
-  const isPrepaid = booking.paymentMethod === "AFRIMONEY" || booking.paymentMethod === "FLOAT"
+  const isPrepaid = isPrepaidGatewayMethod(booking.paymentMethod)
   const newSettlementStatus = isPrepaid ? "YET_TO_PAY" : "COD_COLLECTED_BY_SELLER"
 
   await tx.hotelBooking.update({
@@ -92,7 +93,7 @@ export async function creditHotelSellerForBooking(
         kind: "CREDIT",
         reason: HOTEL_REVENUE_REASON_BOOKING_CONFIRMED,
         bookingId,
-        note: `Credited for room booking: ${booking.room.name} at hotel: ${booking.room.hotel.name} (Gross: $${grossAmount.toFixed(2)}, Commission ${commissionPct}%: -$${commissionAmount.toFixed(2)})`
+        note: `Credited for room booking: ${booking.room.name} at hotel: ${booking.room.hotel.name} (Gross: NLe ${grossAmount.toFixed(2)}, Commission ${commissionPct}%: -NLe ${commissionAmount.toFixed(2)})`
       }
     })
   }
@@ -167,7 +168,7 @@ export async function debitHotelSellerForCancellation(
         kind: "DEBIT",
         reason: HOTEL_REVENUE_REASON_BOOKING_CANCELLED,
         bookingId,
-        note: `Debited due to cancellation of booking ID: ${bookingId} ($${debitAmount.toFixed(2)})`
+        note: `Debited due to cancellation of booking ID: ${bookingId} (NLe ${debitAmount.toFixed(2)})`
       }
     })
 

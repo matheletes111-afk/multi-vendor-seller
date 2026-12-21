@@ -14,7 +14,6 @@ import {
   Calendar,
   User,
   CreditCard,
-  DollarSign,
   ReceiptText,
 } from "lucide-react"
 import type { AnalyticsOrderItem } from "@/app/api/admin/sellers/[id]/analytics/route"

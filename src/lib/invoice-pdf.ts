@@ -274,7 +274,10 @@ export async function generateOrderInvoicePdf(invoices: InvoiceData[]): Promise<
       color: COLOR_INK,
     })
 
-    const refText = inv.flotOrderId || inv.afriTxnId ? `Ref: ${inv.flotOrderId || inv.afriTxnId}` : ""
+    const refText =
+      inv.flotOrderId || inv.omTxnId || inv.omOrderId || inv.afriTxnId
+        ? `Ref: ${inv.flotOrderId || inv.omTxnId || inv.omOrderId || inv.afriTxnId}`
+        : ""
     const zoneText = `Delivery Region: ${toWinAnsiSafe(inv.deliveryZoneLabel)}`
     drawRightText(
       page,
@@ -554,6 +557,7 @@ export async function generateOrderInvoicePdf(invoices: InvoiceData[]): Promise<
       ...(inv.paidAt ? [`Paid At: ${fmtDate(inv.paidAt)}`] : []),
       ...(inv.flotOrderId ? [`Float Ref: ${inv.flotOrderId}`] : []),
       ...(inv.afriTxnId ? [`AfriMoney Ref: ${inv.afriTxnId}`] : []),
+      ...((inv.omTxnId || inv.omOrderId) ? [`Orange Money Ref: ${inv.omTxnId || inv.omOrderId}`] : []),
     ]
     const leftMetaRendered: Array<{ text: string; bold: boolean }> = []
     leftMetaRaw.forEach((rawLine, mIdx) => {

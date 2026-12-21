@@ -34,6 +34,7 @@ type Variant = {
   returnType: "NON_RETURNABLE" | "RETURNABLE"
   returnDays?: number | null
   deliveryDays?: number | null
+  estimatedDeliveryCharge?: number
 }
 type RelatedProduct = {
   id: string
@@ -42,6 +43,7 @@ type RelatedProduct = {
   basePrice: number
   discount: number
   finalPrice: number
+  defaultVariantId?: string | null
   category: { id: string; name: string; slug: string }
   seller: { store: { name: string } | null } | null
   _count: { reviews: number }
@@ -212,7 +214,12 @@ export function ProductDetailClient({ productId }: { productId: string }) {
     return null
   })()
 
-  const displayPrice = selectedVariant ? Math.max(0, selectedVariant.price - (selectedVariant.discount ?? 0)) : 0
+  const activePriceVariant = selectedVariant || variants[0] || null
+  const displayPrice = activePriceVariant ? Math.max(0, activePriceVariant.price - (activePriceVariant.discount ?? 0)) : 0
+  const displayDiscountPercent =
+    activePriceVariant && activePriceVariant.price > 0 && (activePriceVariant.discount ?? 0) > 0
+      ? Math.round(((activePriceVariant.discount ?? 0) / activePriceVariant.price) * 100)
+      : 0
 
   // Combine master product images (ALWAYS FIRST) with all variant images (deduplicated)
   const productImages = (Array.isArray(product.images) ? (product.images as string[]) : []).filter((s): s is string => typeof s === "string" && s.trim().length > 0)
@@ -471,10 +478,17 @@ export function ProductDetailClient({ productId }: { productId: string }) {
                   </div>
                 </div>
               )}
-              <div className="mt-4 flex flex-wrap items-baseline gap-2">
+              <div className="mt-4 flex flex-wrap items-baseline gap-2.5">
                 <span className="text-xl font-bold text-slate-900 sm:text-2xl md:text-3xl">{formatCurrency(displayPrice)}</span>
-                {selectedVariant && (selectedVariant.discount ?? 0) > 0 && (
-                  <span className="text-sm text-slate-500 line-through">{formatCurrency(selectedVariant.price)}</span>
+                {activePriceVariant && (activePriceVariant.discount ?? 0) > 0 && activePriceVariant.price > displayPrice && (
+                  <>
+                    <span className="text-sm text-slate-500 line-through">{formatCurrency(activePriceVariant.price)}</span>
+                    {displayDiscountPercent > 0 && (
+                      <span className="rounded bg-red-100 px-2 py-0.5 text-xs font-bold text-red-600">
+                        {displayDiscountPercent}% OFF
+                      </span>
+                    )}
+                  </>
                 )}
               </div>
               {selectedVariant && (
@@ -489,7 +503,7 @@ export function ProductDetailClient({ productId }: { productId: string }) {
               <div className="mt-3 flex flex-col gap-2 text-sm text-slate-600">
                 <div className="flex items-center gap-2 font-medium text-slate-700">
                   <Truck className="h-4 w-4 text-amber-600 shrink-0" />
-                  <span>Estimated Delivery Charge: <strong className="text-slate-900">{formatCurrency(product.estimatedDeliveryCharge ?? 50)}</strong></span>
+                  <span>Estimated Delivery Charge: <strong className="text-slate-900">{formatCurrency(targetVariant?.estimatedDeliveryCharge ?? product.estimatedDeliveryCharge ?? 50)}</strong></span>
                 </div>
                 <div className="flex items-center gap-2 font-medium text-slate-700">
                   <Clock className="h-4 w-4 text-emerald-600 shrink-0" />
@@ -728,6 +742,7 @@ export function ProductDetailClient({ productId }: { productId: string }) {
                           <div className="mt-2">
                             <AddToCartButton
                               productId={relItem.id}
+                              productVariantId={relItem.defaultVariantId ?? undefined}
                               name={relItem.name}
                               price={relItem.finalPrice}
                               image={relFirstImg}

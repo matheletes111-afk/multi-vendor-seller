@@ -52,6 +52,8 @@ type Ad = {
   payableAmount?: number
   flotPaymentLink?: string | null
   flotOrderId?: string | null
+  omPaymentUrl?: string | null
+  omOrderId?: string | null
   _count: { adClicks: number }
 }
 
@@ -270,6 +272,8 @@ export function ProductSellerAdmanagementPageClient() {
                               adId={ad.id}
                               paymentStatus={ad.paymentStatus || "PENDING"}
                               flotPaymentLink={ad.flotPaymentLink}
+                              omPaymentUrl={ad.omPaymentUrl}
+                              omOrderId={ad.omOrderId}
                               onStatusChanged={fetchAds}
                             />
                           )}

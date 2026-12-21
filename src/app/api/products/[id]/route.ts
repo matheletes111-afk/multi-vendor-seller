@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { calculateShippingBreakup } from "@/lib/shipping-calculator"
 import { activeProductSellerWhere } from "@/lib/subscriptions"
+import { pickRepresentativeBrowseVariant } from "@/lib/browse-variant"
 
 function extractImageUrls(images: unknown): string[] {
   if (Array.isArray(images)) return images.filter((value): value is string => typeof value === "string")
@@ -56,26 +57,27 @@ export async function GET(
   const weightRanges = (globalSetting?.deliveryChargeRanges as any[]) || []
   const dimensionRanges = (globalSetting?.dimensionDeliveryChargeRanges as any[]) || []
   const regionCharges = (globalSetting?.regionDeliveryCharges as any[]) || []
-  
-  const variant = product.variants?.[0]
 
-  const shippingBreakup = calculateShippingBreakup({
-    items: [
-      {
-        weight: variant?.weight ?? 0,
-        height: variant?.height ?? 0,
-        width: variant?.width ?? 0,
-        depth: variant?.depth ?? 0,
-        quantity: 1,
-        isPhysical: true,
-      },
-    ],
-    weightRanges,
-    dimensionRanges,
-    regionCharges,
-  })
+  const { variant: repVariant } = pickRepresentativeBrowseVariant(product.variants ?? [])
 
-  const estimatedDeliveryCharge = shippingBreakup.totalShippingFee
+  const computeVariantShipping = (v: typeof repVariant) =>
+    calculateShippingBreakup({
+      items: [
+        {
+          weight: v?.weight ?? 0,
+          height: v?.height ?? 0,
+          width: v?.width ?? 0,
+          depth: v?.depth ?? 0,
+          quantity: 1,
+          isPhysical: true,
+        },
+      ],
+      weightRanges,
+      dimensionRanges,
+      regionCharges,
+    }).totalShippingFee
+
+  const estimatedDeliveryCharge = computeVariantShipping(repVariant)
 
   // Fetch related products from same category
   const relatedProductsRaw = await prisma.product.findMany({
@@ -84,6 +86,7 @@ export async function GET(
       id: { not: id },
       isActive: true,
       isDeleted: false,
+      seller: activeProductSellerWhere(),
     },
     take: 8,
     include: {
@@ -96,7 +99,7 @@ export async function GET(
   })
 
   const relatedProducts = relatedProductsRaw.map((p) => {
-    const v0 = p.variants?.[0]
+    const { variant: v0, discountPercent } = pickRepresentativeBrowseVariant(p.variants ?? [])
     const basePrice = v0?.price ?? 0
     const discount = v0?.discount ?? 0
     const finalPrice = Math.max(0, basePrice - discount)
@@ -107,6 +110,8 @@ export async function GET(
       basePrice,
       discount,
       finalPrice,
+      discountPercent,
+      defaultVariantId: v0?.id ?? null,
       category: p.category,
       seller: p.seller,
       _count: p._count,
@@ -137,6 +142,7 @@ export async function GET(
     const base = {
       ...v,
       deliveryDays: v.deliveryDays ?? 7,
+      estimatedDeliveryCharge: computeVariantShipping(v),
     }
     if (v.attributes && typeof v.attributes === "object" && !Array.isArray(v.attributes)) {
       const attrs = { ...(v.attributes as Record<string, unknown>) }

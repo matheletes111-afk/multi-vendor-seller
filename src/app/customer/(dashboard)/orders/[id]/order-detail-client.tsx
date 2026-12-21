@@ -1002,9 +1002,21 @@ export function OrderDetailClient({ orderId }: { orderId: string }) {
                 <div className="flex justify-between items-center text-sm">
                   <span className="text-gray-600 font-medium">Payment Method</span>
                   <span className="font-bold text-slate-900 inline-flex items-center gap-1.5">
-                    {order.paymentMethod === "FLOAT" ? formatFloatPaymentLabel(order.flotPaymentLink) : order.paymentMethod === "AFRIMONEY" ? "AfriMoney (Prepaid)" : (order.paymentMethod || "Cash on Delivery")}
+                    {order.paymentMethod === "FLOAT"
+                      ? formatFloatPaymentLabel(order.flotPaymentLink)
+                      : order.paymentMethod === "ORANGE_MONEY"
+                      ? "Orange Money (Prepaid)"
+                      : order.paymentMethod === "AFRIMONEY"
+                      ? "AfriMoney (Prepaid)"
+                      : (order.paymentMethod || "Cash on Delivery")}
                   </span>
                 </div>
+                {(order.omTxnId || order.omOrderId) && (
+                  <div className="flex justify-between items-center text-xs text-orange-600">
+                    <span>Orange Money Ref</span>
+                    <span className="font-mono font-bold">{order.omTxnId || order.omOrderId}</span>
+                  </div>
+                )}
                 <div className="flex justify-between items-center text-sm">
                   <span className="text-gray-600 font-medium">Payment Status</span>
                   <span className={cn(

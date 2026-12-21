@@ -5,10 +5,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/ui/
 import { Badge } from "@/ui/badge"
 import { Button } from "@/ui/button"
 import { formatCurrency } from "@/lib/utils"
+import { NleIcon } from "@/components/ui/nle-icon"
 import {
   BarChart3,
   TrendingUp,
-  DollarSign,
   ShoppingCart,
   Package,
   Wrench,
@@ -267,7 +267,7 @@ export function MonthlyBarChart({ data }: MonthlyBarChartProps) {
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                <DollarSign className="h-3.5 w-3.5 text-emerald-500" />
+                <NleIcon className="h-3.5 text-emerald-500 text-[10px]" />
                 <span>Monthly Revenue</span>
               </button>
               <button

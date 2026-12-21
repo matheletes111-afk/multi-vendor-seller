@@ -117,6 +117,8 @@ export type AdminOrderListItemApi = {
   paymentStatus: string
   afriTxnId?: string | null
   flotOrderId?: string | null
+  omOrderId?: string | null
+  omTxnId?: string | null
   flotPaymentLink?: string | null
   flotPaymentType?: "in-app" | "momo" | "card" | null
   flotCode?: string | null
@@ -167,6 +169,8 @@ export type AdminOrderDetailApi = {
   paymentStatus: string
   afriTxnId?: string | null
   flotOrderId?: string | null
+  omOrderId?: string | null
+  omTxnId?: string | null
   flotPaymentLink?: string | null
   flotPaymentType?: "in-app" | "momo" | "card" | null
   flotCode?: string | null

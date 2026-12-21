@@ -4,6 +4,7 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { shuffleArray, fairMarketplaceInterleave } from "@/lib/utils";
 import { activeProductSellerWhere } from "@/lib/subscriptions";
+import { pickRepresentativeBrowseVariant } from "@/lib/browse-variant";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -49,9 +50,8 @@ export async function GET(request: NextRequest) {
         category: { select: { id: true, name: true, slug: true } },
         seller: { select: { id: true, store: { select: { name: true } } } },
         variants: {
-          take: 1,
           orderBy: { createdAt: "asc" },
-          select: { price: true, discount: true },
+          select: { price: true, discount: true, stock: true },
         },
         _count: { select: { reviews: true } },
       },
@@ -77,7 +77,7 @@ export async function GET(request: NextRequest) {
     ) as Record<string, number>;
 
     const serialized = products.map((p) => {
-      const first = p.variants[0];
+      const { variant: rep } = pickRepresentativeBrowseVariant(p.variants);
       return {
         id: p.id,
         name: p.name,
@@ -85,8 +85,8 @@ export async function GET(request: NextRequest) {
         images: (p.images as string[]) || [],
         category: p.category,
         seller: p.seller,
-        basePrice: first?.price ?? 0,
-        discount: first?.discount ?? 0,
+        basePrice: rep?.price ?? 0,
+        discount: rep?.discount ?? 0,
         _count: p._count,
         averageRating: ratingByProduct[p.id] ?? 0,
       };

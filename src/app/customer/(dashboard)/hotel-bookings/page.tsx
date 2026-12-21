@@ -27,6 +27,8 @@ type Booking = {
   paymentStatus?: string | null
   afriTxnId?: string | null
   flotOrderId?: string | null
+  omOrderId?: string | null
+  omTxnId?: string | null
   paidAt?: string | null
   createdAt: string
   room: {
@@ -425,9 +427,21 @@ function CustomerHotelBookingsClient() {
               <div className="flex justify-between border-b border-slate-100 pb-2.5">
                 <span>Payment Method:</span>
                 <span className="font-bold text-slate-900">
-                  {selectedBooking.paymentMethod === "FLOAT" ? "💳 Float" : selectedBooking.paymentMethod === "AFRIMONEY" ? "AfriMoney (Prepaid)" : (selectedBooking.paymentMethod || "Pay on Arrival / Cash")}
+                  {selectedBooking.paymentMethod === "FLOAT"
+                    ? "💳 Float"
+                    : selectedBooking.paymentMethod === "ORANGE_MONEY"
+                    ? "Orange Money (Prepaid)"
+                    : selectedBooking.paymentMethod === "AFRIMONEY"
+                    ? "AfriMoney (Prepaid)"
+                    : (selectedBooking.paymentMethod || "Pay on Arrival / Cash")}
                 </span>
               </div>
+              {(selectedBooking.omTxnId || selectedBooking.omOrderId) && (
+                <div className="flex justify-between border-b border-slate-100 pb-2.5 text-xs text-orange-600">
+                  <span>Orange Money Ref:</span>
+                  <span className="font-mono font-bold">{selectedBooking.omTxnId || selectedBooking.omOrderId}</span>
+                </div>
+              )}
               {selectedBooking.afriTxnId && (
                 <div className="flex justify-between border-b border-slate-100 pb-2.5 text-xs text-slate-500">
                   <span>AfriMoney Txn ID:</span>

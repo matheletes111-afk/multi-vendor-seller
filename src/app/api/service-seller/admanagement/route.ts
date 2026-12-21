@@ -277,7 +277,13 @@ export async function POST(request: NextRequest) {
       },
     })
 
-    const requestedMethod = (body.paymentMethod as string)?.toUpperCase() === "FLOAT" ? "FLOAT" : "AFRIMONEY";
+    const rawPaymentMethod = ((body.paymentMethod as string) || "AFRIMONEY").toUpperCase();
+    const requestedMethod =
+      rawPaymentMethod === "FLOAT"
+        ? "FLOAT"
+        : rawPaymentMethod === "ORANGE_MONEY"
+        ? "ORANGE_MONEY"
+        : "AFRIMONEY";
     let couponDiscount = 0;
     if (appliedCoupon) {
       if (appliedCoupon.discountType === "PERCENTAGE") {
@@ -367,6 +373,50 @@ export async function POST(request: NextRequest) {
         payableAmount,
         couponDiscount,
         warning: "Float payment is temporarily unavailable. Please complete your payment using AfriMoney Push USSD.",
+      });
+    }
+
+    // 2b. Orange Money WebPay payment path
+    if (requestedMethod === "ORANGE_MONEY") {
+      await prisma.sellerAd.update({
+        where: { id: createdAd.id },
+        data: {
+          paymentStatus: "PENDING",
+          paymentMethod: "ORANGE_MONEY",
+          payableAmount,
+        },
+      });
+      const { initiateOrangeMoneyAdPayment } = await import("@/lib/ad-payment");
+      const omRes = await initiateOrangeMoneyAdPayment({
+        adId: createdAd.id,
+        userId: session.user.id,
+      });
+      if (!omRes.success) {
+        await prisma.sellerAd.delete({ where: { id: createdAd.id } }).catch(() => null);
+        return NextResponse.json(
+          { success: false, error: omRes.error || omRes.message || "Failed to initialize Orange Money payment" },
+          { status: 502 }
+        );
+      }
+      if (appliedCoupon) {
+        const { recordSellerCouponUsage } = await import("@/lib/coupons");
+        await recordSellerCouponUsage({
+          couponId: appliedCoupon.id,
+          userId: session.user.id,
+          sellerAdId: createdAd.id,
+        }).catch(() => {});
+      }
+      return NextResponse.json({
+        success: true,
+        ad: createdAd,
+        requiresPayment: true,
+        paymentMethod: "ORANGE_MONEY",
+        paymentUrl: omRes.omPaymentUrl || null,
+        omPaymentUrl: omRes.omPaymentUrl || null,
+        omOrderId: omRes.omOrderId || null,
+        omPayToken: omRes.omPayToken || null,
+        payableAmount: omRes.payableAmount,
+        couponDiscount,
       });
     }
 

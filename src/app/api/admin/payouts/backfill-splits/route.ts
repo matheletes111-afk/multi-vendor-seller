@@ -339,6 +339,8 @@ export async function POST() {
       if (sub.afriTxnId) coveredSubRefs.add(sub.afriTxnId)
       if (sub.afriFtxnId) coveredSubRefs.add(sub.afriFtxnId)
       if (sub.flotOrderId) coveredSubRefs.add(sub.flotOrderId)
+      if (sub.omOrderId) coveredSubRefs.add(sub.omOrderId)
+      if (sub.omTxnId) coveredSubRefs.add(sub.omTxnId)
 
       if (
         sub.paymentMethod === "FREE_TRIAL" ||
@@ -424,7 +426,7 @@ export async function POST() {
       prisma.subscription.findMany({
         where: {
           status: "ACTIVE",
-          paymentMethod: { in: ["AFRIMONEY", "FLOAT", "APPLE_IAP"] },
+          paymentMethod: { in: ["AFRIMONEY", "FLOAT", "ORANGE_MONEY", "APPLE_IAP"] },
           paidPrice: { gt: 0 },
         },
         include: { plan: { select: { name: true, displayName: true } } },
@@ -432,7 +434,7 @@ export async function POST() {
       prisma.hotelSubscription.findMany({
         where: {
           status: "ACTIVE",
-          paymentMethod: { in: ["AFRIMONEY", "FLOAT", "APPLE_IAP"] },
+          paymentMethod: { in: ["AFRIMONEY", "FLOAT", "ORANGE_MONEY", "APPLE_IAP"] },
           paidPrice: { gt: 0 },
         },
         include: { plan: { select: { name: true, displayName: true } } },
@@ -440,7 +442,7 @@ export async function POST() {
       prisma.restaurantSubscription.findMany({
         where: {
           status: "ACTIVE",
-          paymentMethod: { in: ["AFRIMONEY", "FLOAT", "APPLE_IAP"] },
+          paymentMethod: { in: ["AFRIMONEY", "FLOAT", "ORANGE_MONEY", "APPLE_IAP"] },
           paidPrice: { gt: 0 },
         },
         include: { plan: { select: { name: true, displayName: true } } },
@@ -451,11 +453,15 @@ export async function POST() {
       afriTxnId: string | null
       afriFtxnId: string | null
       flotOrderId: string | null
+      omOrderId?: string | null
+      omTxnId?: string | null
     }) =>
       !(
         (row.afriTxnId && coveredSubRefs.has(row.afriTxnId)) ||
         (row.afriFtxnId && coveredSubRefs.has(row.afriFtxnId)) ||
-        (row.flotOrderId && coveredSubRefs.has(row.flotOrderId))
+        (row.flotOrderId && coveredSubRefs.has(row.flotOrderId)) ||
+        (row.omOrderId && coveredSubRefs.has(row.omOrderId)) ||
+        (row.omTxnId && coveredSubRefs.has(row.omTxnId))
       )
 
     for (const row of legacyProdSubs) {

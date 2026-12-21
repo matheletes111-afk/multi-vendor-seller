@@ -261,15 +261,27 @@ export function ServiceSellerOrderDetailClient({ orderId }: { orderId: string })
             <div className="flex justify-between items-center text-sm">
               <span className="text-muted-foreground">Payment Method</span>
               <span className="font-medium">
-                {order.paymentMethod === "FLOAT" ? formatFloatPaymentLabel(order.flotPaymentLink) : order.paymentMethod === "AFRIMONEY" ? "AfriMoney (Prepaid)" : (order.paymentMethod || "Cash on Delivery")}
+                {order.paymentMethod === "FLOAT"
+                  ? formatFloatPaymentLabel(order.flotPaymentLink)
+                  : order.paymentMethod === "ORANGE_MONEY"
+                  ? "Orange Money (Prepaid)"
+                  : order.paymentMethod === "AFRIMONEY"
+                  ? "AfriMoney (Prepaid)"
+                  : (order.paymentMethod || "Cash on Delivery")}
               </span>
             </div>
             <div className="flex justify-between items-center text-sm">
               <span className="text-muted-foreground">Payment Status</span>
-              <Badge variant={order.paymentStatus === "PAID" ? "default" : "secondary"} className={`uppercase text-[10px] ${order.paymentMethod === "FLOAT" ? "border-blue-300 text-blue-600 bg-blue-50" : ""}`}>
+              <Badge variant={order.paymentStatus === "PAID" ? "default" : "secondary"} className={`uppercase text-[10px] ${order.paymentMethod === "FLOAT" ? "border-blue-300 text-blue-600 bg-blue-50" : order.paymentMethod === "ORANGE_MONEY" ? "border-orange-300 text-orange-700 bg-orange-50" : ""}`}>
                 {order.paymentStatus}
               </Badge>
             </div>
+            {(order.omTxnId || order.omOrderId) && (
+              <div className="flex justify-between items-center text-xs text-orange-600">
+                <span>Orange Money Ref</span>
+                <span className="font-mono font-medium">{order.omTxnId || order.omOrderId}</span>
+              </div>
+            )}
             {order.afriTxnId && (
               <div className="flex justify-between items-center text-xs text-muted-foreground">
                 <span>AfriMoney Txn ID</span>
@@ -665,7 +677,7 @@ export function ServiceSellerOrderDetailClient({ orderId }: { orderId: string })
             const settlementStatus = firstItem?.settlementStatus || "PENDING"
             const isPaidOut = settlementStatus === "PAID_OUT"
             const isYetToPay = settlementStatus === "YET_TO_PAY"
-            const isEscrow = settlementStatus === "ESCROW_HELD" || (!isPaidOut && !isYetToPay && (order.paymentMethod === "AFRIMONEY" || order.paymentMethod === "FLOAT"))
+            const isEscrow = settlementStatus === "ESCROW_HELD" || (!isPaidOut && !isYetToPay && (order.paymentMethod === "AFRIMONEY" || order.paymentMethod === "ORANGE_MONEY" || order.paymentMethod === "FLOAT"))
             const isCodSeller = settlementStatus === "COD_COLLECTED_BY_SELLER"
 
             return (

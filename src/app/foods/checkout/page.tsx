@@ -19,6 +19,10 @@ import {
   type FloatSubType,
 } from "@/components/payments/float-payment-options"
 import {
+  OrangeMoneyCheckoutNotice,
+  OrangeMoneyWaitingPanel,
+} from "@/components/payments/orange-money-payment-options"
+import {
   AfriMoneyPhoneField,
   sanitizeAfriMoneyCandidate,
   useAfriMoneyPhone,
@@ -130,7 +134,7 @@ function CheckoutContent() {
   const [submittingOrder, setSubmittingOrder] = useState(false)
   const [errorMessage, setErrorMessage] = useState("")
 
-  const [paymentMethod, setPaymentMethod] = useState<"COD" | "AFRIMONEY" | "FLOAT">("COD")
+  const [paymentMethod, setPaymentMethod] = useState<"COD" | "AFRIMONEY" | "ORANGE_MONEY" | "FLOAT">("COD")
   const selectedFoodAddress = addresses.find((a) => a.id === selectedAddressId)
   const validFoodAddressPhone = sanitizeAfriMoneyCandidate(selectedFoodAddress?.phone)
   const validFoodFormPhone = sanitizeAfriMoneyCandidate(phone)
@@ -163,6 +167,16 @@ function CheckoutContent() {
   const [floatChecking, setFloatChecking] = useState(false)
   const floatPollIntervalRef = useRef<NodeJS.Timeout | null>(null)
 
+  const [waitingForOrange, setWaitingForOrange] = useState(false)
+  const [orangePaymentInfo, setOrangePaymentInfo] = useState<{
+    orderId: string
+    orderNumber: string
+    paymentUrl: string
+    omOrderId: string
+  } | null>(null)
+  const [orangeChecking, setOrangeChecking] = useState(false)
+  const orangePollIntervalRef = useRef<NodeJS.Timeout | null>(null)
+
   useEffect(() => {
     return () => {
       if (pollIntervalRef.current) {
@@ -173,8 +187,72 @@ function CheckoutContent() {
         clearInterval(floatPollIntervalRef.current)
         floatPollIntervalRef.current = null
       }
+      if (orangePollIntervalRef.current) {
+        clearInterval(orangePollIntervalRef.current)
+        orangePollIntervalRef.current = null
+      }
     }
   }, [])
+
+  const handleCancelOrange = async (orderIdToCancel?: string) => {
+    if (orangePollIntervalRef.current) {
+      clearInterval(orangePollIntervalRef.current)
+      orangePollIntervalRef.current = null
+    }
+    const targetId = orderIdToCancel || orangePaymentInfo?.orderId
+    if (targetId) {
+      try {
+        const cancelRes = await fetch(`/api/customer/foods/orders/${encodeURIComponent(targetId)}/cancel-pending`, {
+          method: "POST",
+        })
+        const cancelData = await cancelRes.json().catch(() => null)
+        if (cancelData?.paymentStatus === "COMPLETED" || cancelData?.status === "CONFIRMED") {
+          setWaitingForOrange(false)
+          if (!isSingleItem) {
+            localStorage.removeItem("meeem-food-cart")
+          }
+          router.push("/customer/food-orders")
+          return
+        }
+      } catch (err) {
+        console.warn("Error cancelling pending Orange food order:", err)
+      }
+    }
+    setWaitingForOrange(false)
+    setSubmittingOrder(false)
+  }
+
+  const handleCheckOrangeStatus = async (orderId?: string) => {
+    const targetId = orderId || orangePaymentInfo?.orderId
+    if (!targetId) return
+    setOrangeChecking(true)
+    try {
+      const verifyRes = await fetch(`/api/customer/foods/orders/${encodeURIComponent(targetId)}/verify-payment?recheck=true`)
+      const verifyData = await verifyRes.json()
+      if (verifyData.success || verifyData.paymentStatus === "COMPLETED") {
+        if (orangePollIntervalRef.current) {
+          clearInterval(orangePollIntervalRef.current)
+          orangePollIntervalRef.current = null
+        }
+        if (!isSingleItem) {
+          localStorage.removeItem("meeem-food-cart")
+        }
+        router.push("/customer/food-orders")
+      } else if (verifyData.paymentStatus === "FAILED") {
+        if (orangePollIntervalRef.current) {
+          clearInterval(orangePollIntervalRef.current)
+          orangePollIntervalRef.current = null
+        }
+        setWaitingForOrange(false)
+        setSubmittingOrder(false)
+        setErrorMessage("Orange Money payment failed or was cancelled. You may retry or choose another payment method.")
+      }
+    } catch (err) {
+      console.warn("Orange Money food status check error:", err)
+    } finally {
+      setOrangeChecking(false)
+    }
+  }
 
   const handleCancelFloat = async (orderIdToCancel?: string) => {
     if (floatPollIntervalRef.current) {
@@ -629,6 +707,64 @@ function CheckoutContent() {
           return
         }
 
+        if (paymentMethod === "ORANGE_MONEY" && orderData.omPaymentUrl) {
+          setWaitingForOrange(true)
+          setOrangePaymentInfo({
+            orderId: orderData.data.id,
+            orderNumber: orderData.data.orderNumber,
+            paymentUrl: orderData.omPaymentUrl,
+            omOrderId: orderData.omOrderId || "",
+          })
+          try {
+            window.open(orderData.omPaymentUrl, "_blank", "noopener,noreferrer")
+          } catch {
+            // Popup blocked; modal button lets user open
+          }
+
+          const orderId = orderData.data.id
+          let omAttempts = 0
+          const maxOmAttempts = AFRIMONEY_POLL_MAX_ATTEMPTS
+          if (orangePollIntervalRef.current) clearInterval(orangePollIntervalRef.current)
+          orangePollIntervalRef.current = setInterval(async () => {
+            omAttempts++
+            try {
+              const verifyRes = await fetch(`/api/customer/foods/orders/${encodeURIComponent(orderId)}/verify-payment`)
+              const verifyData = await verifyRes.json()
+              if (verifyData.success || verifyData.paymentStatus === "COMPLETED") {
+                if (orangePollIntervalRef.current) {
+                  clearInterval(orangePollIntervalRef.current)
+                  orangePollIntervalRef.current = null
+                }
+                if (!isSingleItem) {
+                  localStorage.removeItem("meeem-food-cart")
+                }
+                router.push("/customer/food-orders")
+                return
+              } else if (verifyData.paymentStatus === "FAILED") {
+                if (orangePollIntervalRef.current) {
+                  clearInterval(orangePollIntervalRef.current)
+                  orangePollIntervalRef.current = null
+                }
+                setWaitingForOrange(false)
+                setSubmittingOrder(false)
+                setErrorMessage("Orange Money payment failed or was cancelled. You may retry or choose another payment method.")
+                return
+              }
+            } catch (err) {
+              console.warn("Food order Orange Money verification error:", err)
+            }
+
+            if (omAttempts >= maxOmAttempts) {
+              if (orangePollIntervalRef.current) {
+                clearInterval(orangePollIntervalRef.current)
+                orangePollIntervalRef.current = null
+              }
+              setErrorMessage("Automatic checking paused after 5 minutes. If you completed Orange Money payment, click 'I Have Paid'.")
+            }
+          }, AFRIMONEY_POLL_INTERVAL_MS)
+          return
+        }
+
         if (!isSingleItem) {
           localStorage.removeItem("meeem-food-cart")
         }
@@ -641,7 +777,7 @@ function CheckoutContent() {
       setErrorMessage("An unexpected error occurred.")
       console.error(error)
     } finally {
-      if (paymentMethod !== "AFRIMONEY" && paymentMethod !== "FLOAT") {
+      if (paymentMethod !== "AFRIMONEY" && paymentMethod !== "FLOAT" && paymentMethod !== "ORANGE_MONEY") {
         setSubmittingOrder(false)
       }
     }
@@ -1130,7 +1266,7 @@ function CheckoutContent() {
               {/* Payment Method Selector */}
               <div className="border-t border-slate-100 pt-3 space-y-2">
                 <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Payment Method</label>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => setPaymentMethod("COD")}
@@ -1173,6 +1309,26 @@ function CheckoutContent() {
 
                   <button
                     type="button"
+                    onClick={() => setPaymentMethod("ORANGE_MONEY")}
+                    className={`flex items-center gap-2 p-2.5 rounded-xl border text-left transition-all ${
+                      paymentMethod === "ORANGE_MONEY"
+                        ? "border-orange-500 bg-orange-50/80 ring-2 ring-orange-400/40"
+                        : "border-slate-200 bg-white hover:bg-slate-50"
+                    }`}
+                  >
+                    <div className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center shrink-0 ${paymentMethod === "ORANGE_MONEY" ? "border-orange-600 bg-orange-600" : "border-slate-300"}`}>
+                      {paymentMethod === "ORANGE_MONEY" && <div className="w-1 h-1 rounded-full bg-white" />}
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold text-slate-900 flex items-center gap-1">
+                        <span>🟠</span> Orange Money
+                      </p>
+                      <p className="text-[9px] text-slate-500">WebPay OTP</p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setPaymentMethod("FLOAT")}
                     className={`flex items-center gap-2 p-2.5 rounded-xl border text-left transition-all ${
                       paymentMethod === "FLOAT"
@@ -1205,6 +1361,8 @@ function CheckoutContent() {
                     helperText="You will receive an instant prompt on your phone to enter your PIN and approve payment."
                   />
                 )}
+
+                {paymentMethod === "ORANGE_MONEY" && <OrangeMoneyCheckoutNotice compact />}
 
                 {paymentMethod === "FLOAT" && (
                   <div className="mt-2">
@@ -1239,6 +1397,8 @@ function CheckoutContent() {
               className={`rounded-2xl font-black text-xs uppercase tracking-widest w-full h-12 flex items-center justify-center gap-2 shadow-lg border ${
                 paymentMethod === "FLOAT"
                   ? "bg-blue-600 hover:bg-blue-700 text-white shadow-blue-500/25 border-blue-700/20"
+                  : paymentMethod === "ORANGE_MONEY"
+                  ? "bg-orange-500 hover:bg-orange-600 text-white shadow-orange-500/25 border-orange-600/20"
                   : "bg-amber-500 hover:bg-amber-600 text-amber-950 shadow-amber-500/25 border-amber-600/10"
               }`}
             >
@@ -1247,6 +1407,8 @@ function CheckoutContent() {
                   <Loader2 className="h-4 w-4 animate-spin" />
                   {paymentMethod === "AFRIMONEY"
                     ? "Sending Prompt..."
+                    : paymentMethod === "ORANGE_MONEY"
+                    ? "Opening Orange Money WebPay..."
                     : paymentMethod === "FLOAT"
                     ? "Connecting to Float Gateway..."
                     : "Placing Order..."}
@@ -1256,6 +1418,8 @@ function CheckoutContent() {
                   <ShieldCheck className="h-4.5 w-4.5" />
                   {paymentMethod === "AFRIMONEY"
                     ? "Pay with AfriMoney"
+                    : paymentMethod === "ORANGE_MONEY"
+                    ? "Pay with Orange Money"
                     : paymentMethod === "FLOAT"
                     ? "Pay with Float"
                     : "Confirm & Place Order (COD)"}
@@ -1368,6 +1532,24 @@ function CheckoutContent() {
                 Cancel / Choose Another Method
               </Button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Orange Money WebPay Waiting Modal */}
+      {waitingForOrange && orangePaymentInfo && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+            <OrangeMoneyWaitingPanel
+              title="Pay with Orange Money"
+              subtitle={`Complete your payment for Food Order #${orangePaymentInfo.orderNumber} on Orange Money WebPay.`}
+              paymentUrl={orangePaymentInfo.paymentUrl}
+              orderRef={orangePaymentInfo.omOrderId || orangePaymentInfo.orderNumber}
+              checking={orangeChecking}
+              onCheckStatus={() => handleCheckOrangeStatus()}
+              onCancel={() => handleCancelOrange()}
+              cancelLabel="Cancel / Choose Another Method"
+            />
           </div>
         </div>
       )}

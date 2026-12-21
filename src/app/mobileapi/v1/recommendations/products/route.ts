@@ -3,6 +3,8 @@ import { prisma } from "@/lib/prisma"
 import { shuffleArray } from "@/lib/utils"
 import { activeProductSellerWhere } from "@/lib/subscriptions"
 import { getRequestPublicOrigin, toFirstPublicMediaUrl } from "@/lib/media-url"
+import { estimateMobileShippingCharge, loadMobileShippingConfig } from "@/lib/mobile-shipping-estimate"
+import { pickRepresentativeBrowseVariant } from "@/lib/browse-variant"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
@@ -20,7 +22,7 @@ export async function GET(request: NextRequest) {
       seller: activeProductSellerWhere(),
     }
 
-    const [totalItems, products] = await Promise.all([
+    const [totalItems, products, shippingConfig] = await Promise.all([
       prisma.product.count({ where }),
       prisma.product.findMany({
         where,
@@ -29,29 +31,47 @@ export async function GET(request: NextRequest) {
 
         include: {
           category: { select: { name: true } },
-          variants: { select: { price: true, discount: true, stock: true }, take: 1 },
+          variants: {
+            orderBy: { createdAt: "asc" },
+            select: {
+              id: true,
+              price: true,
+              discount: true,
+              stock: true,
+              deliveryDays: true,
+              weight: true,
+              height: true,
+              width: true,
+              depth: true,
+            },
+          },
           reviews: { select: { rating: true } },
         },
       }),
+      loadMobileShippingConfig(),
     ])
 
     const origin = getRequestPublicOrigin(request)
     const formattedFeed = products.map((p) => {
-      const variant = p.variants[0]
+      const { variant, totalStock, discountPercent } = pickRepresentativeBrowseVariant(p.variants)
       const originalPrice = variant ? variant.price : 0
       const discountAmount = variant ? (variant.discount || 0) : 0
       const currentPrice = Math.max(0, originalPrice - discountAmount)
+      const deliveryDays = variant?.deliveryDays ?? 7
+      const estimatedDeliveryCharge = estimateMobileShippingCharge(variant, shippingConfig)
 
       const imageUrl = toFirstPublicMediaUrl(p.images, origin)
 
       const totalRating = p.reviews.reduce((acc, r) => acc + r.rating, 0)
       const rating = p.reviews.length > 0 ? parseFloat((totalRating / p.reviews.length).toFixed(1)) : 0.0
 
-      const badge = discountAmount > 0 ? `${Math.round((discountAmount / originalPrice) * 100)}% OFF` : null
+      const badge = discountPercent > 0 ? `${discountPercent}% OFF` : null
 
       return {
         id: p.id,
         product_id: p.id,
+        defaultVariantId: variant?.id ?? null,
+        variantId: variant?.id ?? null,
         title: p.name,
         name: p.name,
         slug: p.slug,
@@ -62,6 +82,12 @@ export async function GET(request: NextRequest) {
         current_price: currentPrice,
         original_price: discountAmount > 0 ? originalPrice : null,
         originalPrice: discountAmount > 0 ? originalPrice : null,
+        discount_percentage: discountPercent,
+        deliveryDays,
+        delivery_days: deliveryDays,
+        estimatedDeliveryDays: deliveryDays,
+        estimatedDeliveryCharge,
+        estimated_delivery_charge: estimatedDeliveryCharge,
         rating,
         averageRating: rating,
         review_count: p.reviews.length,
@@ -69,8 +95,8 @@ export async function GET(request: NextRequest) {
         totalReviews: p.reviews.length,
         reviewsCount: p.reviews.length,
         badge,
-        in_stock: variant ? variant.stock > 0 : true,
-        inStock: variant ? variant.stock > 0 : true,
+        in_stock: p.variants.length > 0 ? totalStock > 0 : true,
+        inStock: p.variants.length > 0 ? totalStock > 0 : true,
       }
     })
 

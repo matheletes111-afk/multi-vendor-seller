@@ -80,7 +80,7 @@ export function SellerSubscriptionBanner({ sellerType }: SellerSubscriptionBanne
                 size="sm"
                 className="bg-white text-rose-700 hover:bg-rose-50 font-bold text-xs rounded-xl shadow-sm h-8"
               >
-                Recharge via AfriMoney
+                Recharge Plan Now
                 <ArrowRight className="w-3.5 h-3.5 ml-1" />
               </Button>
             </Link>

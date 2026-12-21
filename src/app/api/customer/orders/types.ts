@@ -101,6 +101,9 @@ export type OrderDetailApi = {
   afriTxnId?: string | null
   afriFtxnId?: string | null
   flotOrderId?: string | null
+  omOrderId?: string | null
+  omTxnId?: string | null
+  omPaymentUrl?: string | null
   flotPaymentLink?: string | null
   flotPaymentType?: "in-app" | "momo" | "card" | null
   flotCode?: string | null

@@ -63,7 +63,6 @@ import {
   Sparkles,
   AlertTriangle,
   Info,
-  DollarSign,
   Percent,
   Megaphone,
   Plus,

@@ -3,6 +3,8 @@ import { prisma } from "@/lib/prisma"
 import { Prisma } from "@prisma/client"
 import { activeProductSellerWhere } from "@/lib/subscriptions"
 import { getRequestPublicOrigin, toPublicMediaUrl, toPublicMediaUrlList } from "@/lib/media-url"
+import { pickRepresentativeBrowseVariant } from "@/lib/browse-variant"
+import { calculateShippingBreakup } from "@/lib/shipping-calculator"
 
 export const dynamic = "force-dynamic"
 
@@ -54,9 +56,18 @@ export async function GET(request: NextRequest) {
           subcategory: { select: { id: true, name: true, slug: true } },
           seller: { select: { id: true, store: { select: { name: true, logo: true } } } },
           variants: {
-            take: 1,
-            orderBy: { price: "asc" },
-            select: { price: true, discount: true, stock: true },
+            orderBy: { createdAt: "asc" },
+            select: {
+              id: true,
+              price: true,
+              discount: true,
+              stock: true,
+              deliveryDays: true,
+              weight: true,
+              height: true,
+              width: true,
+              depth: true,
+            },
           },
           _count: { select: { reviews: true } },
         },
@@ -64,14 +75,22 @@ export async function GET(request: NextRequest) {
     ])
 
     const productIds = rawProducts.map((p) => p.id)
-    const ratingAggs =
+    const [ratingAggs, globalSetting] = await Promise.all([
       productIds.length > 0
-        ? await prisma.review.groupBy({
+        ? prisma.review.groupBy({
             by: ["productId"],
             where: { productId: { in: productIds } },
             _avg: { rating: true },
           })
-        : []
+        : Promise.resolve([]),
+      prisma.globalSetting
+        .findFirst({ select: { deliveryChargeRanges: true, dimensionDeliveryChargeRanges: true, regionDeliveryCharges: true } })
+        .catch(() => null),
+    ])
+
+    const weightRanges = (globalSetting?.deliveryChargeRanges as any[]) || []
+    const dimensionRanges = (globalSetting?.dimensionDeliveryChargeRanges as any[]) || []
+    const regionCharges = (globalSetting?.regionDeliveryCharges as any[]) || []
 
     const ratingMap = Object.fromEntries(
       ratingAggs.map((r) => [r.productId, parseFloat(Number(r._avg.rating ?? 0).toFixed(1))])
@@ -79,21 +98,48 @@ export async function GET(request: NextRequest) {
 
     const origin = getRequestPublicOrigin(request)
     const products = rawProducts.map((p) => {
-      const v = p.variants[0]
+      const { variant: v, totalStock, discountPercent } = pickRepresentativeBrowseVariant(p.variants)
       const basePrice = v?.price ?? 0
       const discount = v?.discount ?? 0
       const finalPrice = Math.max(0, basePrice - discount)
+      const deliveryDays = v?.deliveryDays ?? 7
+      const estimatedDeliveryCharge = calculateShippingBreakup({
+        items: [
+          {
+            weight: v?.weight ?? 0,
+            height: v?.height ?? 0,
+            width: v?.width ?? 0,
+            depth: v?.depth ?? 0,
+            quantity: 1,
+            isPhysical: true,
+          },
+        ],
+        weightRanges,
+        dimensionRanges,
+        regionCharges,
+      }).totalShippingFee
       const reviewsCount = p._count?.reviews ?? 0
       const averageRating = ratingMap[p.id] ?? 0.0
 
       return {
         id: p.id,
+        defaultVariantId: v?.id ?? null,
+        variantId: v?.id ?? null,
         name: p.name,
         slug: p.slug,
         images: toPublicMediaUrlList(p.images, origin),
         price: finalPrice,
+        basePrice,
+        discount,
+        finalPrice,
         originalPrice: discount > 0 ? basePrice : null,
-        discountPercentage: basePrice > 0 && discount > 0 ? Math.round((discount / basePrice) * 100) : 0,
+        discountPercent,
+        discountPercentage: discountPercent,
+        deliveryDays,
+        delivery_days: deliveryDays,
+        estimatedDeliveryDays: deliveryDays,
+        estimatedDeliveryCharge,
+        estimated_delivery_charge: estimatedDeliveryCharge,
         averageRating,
         reviewsCount,
         totalReviews: reviewsCount,
@@ -110,7 +156,7 @@ export async function GET(request: NextRequest) {
                 : p.seller.store,
             }
           : p.seller,
-        inStock: v ? v.stock > 0 : true,
+        inStock: p.variants.length > 0 ? totalStock > 0 : true,
       }
     })
 

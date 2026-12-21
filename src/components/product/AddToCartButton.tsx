@@ -10,6 +10,7 @@ import { useCart } from "@/app/cart/cart-context"
 
 type Props = {
   productId: string
+  productVariantId?: string
   name: string
   price: number
   image: string | null
@@ -34,6 +35,7 @@ type Props = {
 
 export function AddToCartButton({
   productId,
+  productVariantId,
   name,
   price,
   image,
@@ -70,7 +72,7 @@ export function AddToCartButton({
         if (!canUseCart) return
         const res = await addItem({
           productId,
-          productVariantId: undefined,
+          productVariantId: productVariantId || undefined,
           name,
           price,
           image,

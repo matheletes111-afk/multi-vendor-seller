@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { activeProductSellerWhere } from "@/lib/subscriptions"
 import { getRequestPublicOrigin, toPublicMediaUrl, toPublicMediaUrlList } from "@/lib/media-url"
+import { estimateMobileShippingCharge, loadMobileShippingConfig } from "@/lib/mobile-shipping-estimate"
+import { pickRepresentativeBrowseVariant } from "@/lib/browse-variant"
 
 export async function GET(
   request: NextRequest,
@@ -54,14 +56,25 @@ export async function GET(
       ? String(firstVariantAttrs.brand ?? firstVariantAttrs.Brand ?? firstVariantAttrs.BRAND).trim() || null
       : null
 
+    const [ratingAgg, shippingConfig] = await Promise.all([
+      prisma.review.aggregate({
+        where: { productId: id },
+        _avg: { rating: true },
+      }),
+      loadMobileShippingConfig(),
+    ])
+
     const cleanVariants = product.variants.map((v) => {
       const deliveryDays = v.deliveryDays ?? 7
+      const variantEstimatedDeliveryCharge = estimateMobileShippingCharge(v, shippingConfig)
       const base = {
         ...v,
         images: toPublicMediaUrlList(v.images, origin),
         deliveryDays,
         delivery_days: deliveryDays,
         estimated_delivery_days: deliveryDays,
+        estimatedDeliveryCharge: variantEstimatedDeliveryCharge,
+        estimated_delivery_charge: variantEstimatedDeliveryCharge,
       }
       if (v.attributes && typeof v.attributes === "object" && !Array.isArray(v.attributes)) {
         const attrs = { ...(v.attributes as Record<string, unknown>) }
@@ -76,12 +89,12 @@ export async function GET(
       return base
     })
 
-    const [ratingAgg] = await Promise.all([
-      prisma.review.aggregate({
-        where: { productId: id },
-        _avg: { rating: true },
-      }),
-    ])
+    const { variant: repVariant, discountPercent } = pickRepresentativeBrowseVariant(cleanVariants)
+    const estimatedDeliveryCharge = estimateMobileShippingCharge(repVariant, shippingConfig)
+    const topDeliveryDays = repVariant?.deliveryDays ?? 7
+    const repOriginalPrice = repVariant?.price ?? 0
+    const repDiscount = repVariant?.discount ?? 0
+    const repDisplayPrice = Math.max(0, repOriginalPrice - repDiscount)
 
     const averageRating = parseFloat(Number(ratingAgg._avg.rating ?? 0).toFixed(1))
     const reviewsCount = product._count?.reviews ?? 0
@@ -109,6 +122,16 @@ export async function GET(
         })),
         variants: cleanVariants,
         brand,
+        price: repDisplayPrice,
+        displayPrice: repDisplayPrice,
+        originalPrice: repDiscount > 0 ? repOriginalPrice : null,
+        discount: repDiscount,
+        discountPercent,
+        deliveryDays: topDeliveryDays,
+        delivery_days: topDeliveryDays,
+        estimatedDeliveryDays: topDeliveryDays,
+        estimatedDeliveryCharge,
+        estimated_delivery_charge: estimatedDeliveryCharge,
         averageRating,
         totalRatings: reviewsCount,
         reviewsCount,

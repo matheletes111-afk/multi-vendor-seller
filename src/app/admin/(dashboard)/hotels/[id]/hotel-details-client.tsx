@@ -22,7 +22,6 @@ import {
   Briefcase,
   Clock,
   BedDouble,
-  DollarSign,
   Users,
   HeartHandshake
 } from "lucide-react"
@@ -357,8 +356,8 @@ export function HotelDetailsClient({ id }: { id: string }) {
                         </div>
                       </TableCell>
                       <TableCell>
-                        <span className="font-black text-sm text-primary flex items-center">
-                          <DollarSign className="h-3.5 w-3.5 shrink-0" />
+                        <span className="font-black text-sm text-primary flex items-center gap-1">
+                          <span>NLe</span>
                           {room.price.toFixed(2)}
                         </span>
                       </TableCell>

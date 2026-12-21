@@ -113,6 +113,7 @@ export async function GET(request: NextRequest): Promise<NextResponse<SuccessRes
       const basePrice = s.basePrice || 0
       const discount = s.discount || 0
       const finalPrice = Math.max(0, basePrice - discount)
+      const discountPercentage = basePrice > 0 && discount > 0 ? Math.round((discount / basePrice) * 100) : 0
       const reviewsCount = s._count?.reviews ?? 0
       const averageRating = ratingMap[s.id] ?? 0.0
 
@@ -122,7 +123,11 @@ export async function GET(request: NextRequest): Promise<NextResponse<SuccessRes
         title: s.name,
         provider_name: s.seller?.user?.name || s.seller?.store?.name || "Professional Provider",
         price: finalPrice,
-        original_price: discount > 0 ? basePrice : basePrice || null,
+        displayPrice: s.basePrice != null ? finalPrice : null,
+        original_price: discount > 0 ? basePrice : null,
+        discountPercent: discountPercentage,
+        discount_percentage: discountPercentage,
+        discount_tag: discountPercentage > 0 ? `${discountPercentage}% OFF` : null,
         rating: averageRating,
         averageRating,
         review_count: reviewsCount,

@@ -82,6 +82,8 @@ export async function GET(request: NextRequest) {
       paymentStatus: b.paymentStatus,
       afriTxnId: b.afriTxnId,
       flotOrderId: b.flotOrderId,
+      omOrderId: b.omOrderId,
+      omTxnId: b.omTxnId,
       paidAt: b.paidAt,
       createdAt: b.createdAt,
       room: b.room,

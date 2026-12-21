@@ -1,0 +1,80 @@
+import { NextRequest, NextResponse } from "next/server"
+import { auth } from "@/lib/auth"
+import { prisma } from "@/lib/prisma"
+import { PlanType } from "@prisma/client"
+import { initiateOrangeMoneySubscriptionPayment } from "@/lib/subscriptions"
+import { getMobileUserAuth } from "@/app/mobileapi/_helpers/ad-afrimoney"
+
+export const dynamic = "force-dynamic"
+
+/**
+ * Universal Orange Money WebPay Subscription Payment initiation for ALL 4 Seller Types (Web Session + Mobile Bearer JWT).
+ */
+export async function POST(request: NextRequest) {
+  try {
+    const session = await auth()
+    let authUserId = session?.user?.id || null
+    if (!authUserId) {
+      const mobileAuth = await getMobileUserAuth(request)
+      if (mobileAuth.ok && mobileAuth.user) {
+        authUserId = mobileAuth.user.id
+      }
+    }
+    if (!authUserId) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+    }
+
+    const body = await request.json().catch(() => ({}))
+    const { planId, couponCode, forceNewToken, refresh } = body
+
+    if (!planId) {
+      return NextResponse.json({ error: "planId is required" }, { status: 400 })
+    }
+
+    const [productSeller, hotelSeller, restaurantSeller] = await Promise.all([
+      prisma.seller.findUnique({ where: { userId: authUserId } }),
+      prisma.hotelSeller.findUnique({ where: { userId: authUserId } }),
+      prisma.restaurantSeller.findUnique({ where: { userId: authUserId } }),
+    ])
+
+    let sellerType: PlanType = PlanType.PRODUCT_SERVICE
+    let sellerId = ""
+
+    if (hotelSeller) {
+      sellerType = PlanType.HOTEL
+      sellerId = hotelSeller.id
+    } else if (restaurantSeller) {
+      sellerType = PlanType.RESTAURANT
+      sellerId = restaurantSeller.id
+    } else if (productSeller) {
+      sellerType = PlanType.PRODUCT_SERVICE
+      sellerId = productSeller.id
+    } else {
+      return NextResponse.json({ error: "Seller account not found" }, { status: 404 })
+    }
+
+    const result = await initiateOrangeMoneySubscriptionPayment({
+      sellerType,
+      sellerId,
+      planId,
+      couponCode,
+      userId: authUserId,
+      forceNewToken: Boolean(forceNewToken || refresh),
+    })
+
+    if (!result.success) {
+      return NextResponse.json(
+        { error: result.error || result.message, ...result },
+        { status: 400 }
+      )
+    }
+
+    return NextResponse.json(result)
+  } catch (error: any) {
+    console.error("[POST /api/seller/subscription/pay-orangemoney] Error:", error)
+    return NextResponse.json(
+      { error: error?.message || "Internal server error" },
+      { status: 500 }
+    )
+  }
+}

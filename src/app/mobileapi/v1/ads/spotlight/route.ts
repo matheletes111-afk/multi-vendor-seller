@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { shuffleArray } from "@/lib/utils"
 import { getRequestPublicOrigin, normalizeHotelMedia, toFirstPublicMediaUrl, toPublicMediaUrl } from "@/lib/media-url"
+import { activeProductSellerWhere } from "@/lib/subscriptions"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
@@ -14,6 +15,7 @@ export async function GET(request: NextRequest) {
 
     const where: any = {
       status: "ACTIVE",
+      seller: activeProductSellerWhere(),
     }
 
     if (type === "product") where.productId = { not: null }
@@ -85,34 +87,10 @@ export async function GET(request: NextRequest) {
       })
     }
 
-    // Default fallback spotlight ad card per slot/type
-    const fallbackAd = {
-      ad_id: `ad_spotlight_${slot}`,
-      is_sponsored: true,
-      title: type === "service"
-        ? "Professional Villa Deep Cleaning"
-        : type === "food"
-        ? "Gourmet Artisan Burger Combo"
-        : type === "hotel"
-        ? "5-Star Luxury Resort Staycation"
-        : "Exclusive Wireless ANC Headphones",
-      subtitle: "Sponsored Spotlight Unit",
-      image_url: type === "service"
-        ? "https://images.unsplash.com/photo-1581578731548-c64695cc6952?auto=format&fit=crop&w=800&q=80"
-        : type === "food"
-        ? "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?auto=format&fit=crop&w=800&q=80"
-        : type === "hotel"
-        ? "https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=800&q=80"
-        : "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=800&q=80",
-      slot,
-      cta_text: "Shop Now",
-      click_url: "/browse",
-    }
-
     return NextResponse.json(
       {
         success: true,
-        data: fallbackAd,
+        data: null,
       },
       {
         headers: {

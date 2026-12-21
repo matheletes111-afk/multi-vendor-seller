@@ -4,6 +4,8 @@ import { Prisma, ReturnPolicyType, SubscriptionPlan, ProductCondition } from "@p
 import { shuffleArray, seededShuffle, fairMarketplaceInterleave } from "@/lib/utils"
 import { resolveFeedSeed, parseExcludedIds } from "@/lib/feed-session"
 import { activeProductSellerWhere } from "@/lib/subscriptions"
+import { pickRepresentativeBrowseVariant } from "@/lib/browse-variant"
+import { calculateShippingBreakup } from "@/lib/shipping-calculator"
 import { getRequestPublicOrigin, toPublicMediaUrl, toPublicMediaUrlList } from "@/lib/media-url"
 
 export const dynamic = "force-dynamic"
@@ -26,7 +28,22 @@ type EnrichedProduct = {
     store: { name: string; logo: string | null } | null
     subscription: { plan: { name: SubscriptionPlan } } | null
   } | null
-  variants: { price: number; discount: number; stock: number; returnType: ReturnPolicyType; returnDays: number | null; attributes: unknown }[]
+  variants: {
+    id?: string
+    price: number
+    discount: number
+    stock: number
+    returnType: ReturnPolicyType
+    returnDays: number | null
+    attributes: unknown
+    weight?: number | null
+    height?: number | null
+    width?: number | null
+    depth?: number | null
+    deliveryDays?: number | null
+  }[]
+  deliveryDays: number
+  defaultVariantId?: string | null
   _count: { reviews: number }
   basePrice: number
   discount: number
@@ -276,15 +293,20 @@ export async function GET(request: NextRequest) {
                 },
               },
               variants: {
-                take: 1,
                 orderBy: { createdAt: "asc" },
                 select: {
+                  id: true,
                   price: true,
                   discount: true,
                   stock: true,
                   returnType: true,
                   returnDays: true,
                   attributes: true,
+                  weight: true,
+                  height: true,
+                  width: true,
+                  depth: true,
+                  deliveryDays: true,
                 },
               },
               _count: { select: { reviews: true } },
@@ -356,12 +378,12 @@ export async function GET(request: NextRequest) {
     const deduplicatedProductsRaw = Array.from(uniqueProductsMap.values())
 
     const enriched: EnrichedProduct[] = deduplicatedProductsRaw.map((p) => {
-      const v = p.variants[0]
+      const { variant: v, totalStock, discountPercent } = pickRepresentativeBrowseVariant(p.variants)
       const basePrice = v?.price ?? 0
       const discount = v?.discount ?? 0
       const finalPrice = Math.max(0, basePrice - discount)
       const planName = p.seller?.subscription?.plan?.name
-      const stock = v?.stock ?? 0
+      const stock = totalStock
       const returnType = v?.returnType ?? ReturnPolicyType.NON_RETURNABLE
       const returnDays = v?.returnDays ?? null
       return {
@@ -385,15 +407,22 @@ export async function GET(request: NextRequest) {
         variants: v
           ? [
               {
+                id: v.id,
                 price: v.price,
                 discount: v.discount,
                 stock,
                 returnType: v.returnType,
                 returnDays: v.returnDays,
                 attributes: v.attributes,
+                weight: v.weight,
+                height: v.height,
+                width: v.width,
+                depth: v.depth,
+                deliveryDays: v.deliveryDays ?? 7,
               },
             ]
           : [],
+        deliveryDays: v?.deliveryDays ?? 7,
         _count: p._count,
         basePrice,
         discount,
@@ -408,7 +437,7 @@ export async function GET(request: NextRequest) {
         returnType,
         returnDays,
         isBrandedSeller: isBrandedSeller(p.seller?.store ?? null, planName),
-        discountPercent: computeDiscountPercent(basePrice, discount),
+        discountPercent: discountPercent || computeDiscountPercent(basePrice, discount),
         condition: p.condition,
       }
     })
@@ -465,17 +494,14 @@ export async function GET(request: NextRequest) {
 
     const isProductCategoryFilter = Boolean(effectiveCategoryIds.length > 0 || subcategoryId)
     const resolvedServiceCategoryId = serviceCategoryId ?? undefined
-    const [servicesRaw, serviceCategoryWithName] = await Promise.all([
+    const [servicesRaw, serviceCategoryWithName, globalSetting] = await Promise.all([
       isProductCategoryFilter
         ? Promise.resolve([])
         : prisma.service.findMany({
             where: {
               isActive: true,
               isDeleted: false,
-              seller: {
-                isApproved: true,
-                isSuspended: false,
-              },
+              seller: activeProductSellerWhere(),
               ...(resolvedServiceCategoryId && { serviceCategoryId: resolvedServiceCategoryId }),
               ...(q && { name: { contains: q, mode: Prisma.QueryMode.insensitive } }),
             },
@@ -493,7 +519,14 @@ export async function GET(request: NextRequest) {
             select: { name: true },
           })
         : Promise.resolve(null),
+      prisma.globalSetting
+        .findFirst({ select: { deliveryChargeRanges: true, dimensionDeliveryChargeRanges: true, regionDeliveryCharges: true } })
+        .catch(() => null),
     ])
+
+    const weightRanges = (globalSetting?.deliveryChargeRanges as any[]) || []
+    const dimensionRanges = (globalSetting?.dimensionDeliveryChargeRanges as any[]) || []
+    const regionCharges = (globalSetting?.regionDeliveryCharges as any[]) || []
 
     const serviceIds = servicesRaw.map((s) => s.id)
     const serviceRatingRows = serviceIds.length > 0
@@ -508,23 +541,33 @@ export async function GET(request: NextRequest) {
     ) as Record<string, number>
 
     const origin = getRequestPublicOrigin(request)
-    const rawMappedServices = servicesRaw.map((s) => ({
-      ...s,
-      images: toPublicMediaUrlList(s.images, origin),
-      galleryImages: toPublicMediaUrlList(s.galleryImages, origin),
-      seller: s.seller
-        ? {
-            ...s.seller,
-            store: s.seller.store
-              ? {
-                  ...s.seller.store,
-                  logo: toPublicMediaUrl(s.seller.store.logo, origin),
-                }
-              : s.seller.store,
-          }
-        : s.seller,
-      averageRating: ratingByService[s.id] ?? 0,
-    }))
+    const rawMappedServices = servicesRaw.map((s) => {
+      const base = s.basePrice ?? null
+      const disc = s.discount ?? 0
+      const finalPrice = base != null ? Math.max(0, base - disc) : null
+      const discountPercent = base != null && base > 0 && disc > 0 ? Math.round((disc / base) * 100) : 0
+      return {
+        ...s,
+        displayPrice: finalPrice,
+        finalPrice,
+        discountPercent,
+        originalPrice: disc > 0 ? base : null,
+        images: toPublicMediaUrlList(s.images, origin),
+        galleryImages: toPublicMediaUrlList(s.galleryImages, origin),
+        seller: s.seller
+          ? {
+              ...s.seller,
+              store: s.seller.store
+                ? {
+                    ...s.seller.store,
+                    logo: toPublicMediaUrl(s.seller.store.logo, origin),
+                  }
+                : s.seller.store,
+            }
+          : s.seller,
+        averageRating: ratingByService[s.id] ?? 0,
+      }
+    })
     const services = (!sortParam || sort === "random")
       ? fairMarketplaceInterleave(
           rawMappedServices,
@@ -535,45 +578,71 @@ export async function GET(request: NextRequest) {
 
     const serviceCategoryName = serviceCategoryWithName?.name ?? null
 
-    const serializeProduct = (p: EnrichedProduct) => ({
-      id: p.id,
-      name: p.name,
-      slug: p.slug,
-      description: p.description,
-      images: toPublicMediaUrlList(p.images, origin),
-      isFeatured: p.isFeatured,
-      createdAt: p.createdAt.toISOString(),
-      category: p.category,
-      seller: p.seller
-        ? {
-            ...p.seller,
-            store: p.seller.store
-              ? {
-                  ...p.seller.store,
-                  logo: toPublicMediaUrl(p.seller.store.logo, origin),
-                }
-              : p.seller.store,
-          }
-        : p.seller,
-      variants: p.variants,
-      _count: p._count,
-      price: p.finalPrice,
-      basePrice: p.basePrice,
-      discount: p.discount,
-      finalPrice: p.finalPrice,
-      avgRating: p.avgRating,
-      averageRating: p.avgRating,
-      reviewsCount: p._count?.reviews ?? 0,
-      totalReviews: p._count?.reviews ?? 0,
-      soldCount: p.soldCount,
-      brand: p.brand,
-      stock: p.stock,
-      returnType: p.returnType,
-      returnDays: p.returnDays,
-      isBrandedSeller: p.isBrandedSeller,
-      discountPercent: p.discountPercent,
-      condition: p.condition,
-    })
+    const serializeProduct = (p: EnrichedProduct) => {
+      const repVar = p.variants?.[0]
+      const estimatedDeliveryCharge = calculateShippingBreakup({
+        items: [
+          {
+            weight: repVar?.weight ?? 0,
+            height: repVar?.height ?? 0,
+            width: repVar?.width ?? 0,
+            depth: repVar?.depth ?? 0,
+            quantity: 1,
+            isPhysical: true,
+          },
+        ],
+        weightRanges,
+        dimensionRanges,
+        regionCharges,
+      }).totalShippingFee
+      return {
+        id: p.id,
+        name: p.name,
+        slug: p.slug,
+        description: p.description,
+        images: toPublicMediaUrlList(p.images, origin),
+        isFeatured: p.isFeatured,
+        createdAt: p.createdAt.toISOString(),
+        category: p.category,
+        seller: p.seller
+          ? {
+              ...p.seller,
+              store: p.seller.store
+                ? {
+                    ...p.seller.store,
+                    logo: toPublicMediaUrl(p.seller.store.logo, origin),
+                  }
+                : p.seller.store,
+            }
+          : p.seller,
+        variants: p.variants,
+        defaultVariantId: repVar?.id ?? null,
+        variantId: repVar?.id ?? null,
+        _count: p._count,
+        price: p.finalPrice,
+        basePrice: p.basePrice,
+        discount: p.discount,
+        finalPrice: p.finalPrice,
+        originalPrice: p.discount > 0 ? p.basePrice : null,
+        avgRating: p.avgRating,
+        averageRating: p.avgRating,
+        reviewsCount: p._count?.reviews ?? 0,
+        totalReviews: p._count?.reviews ?? 0,
+        soldCount: p.soldCount,
+        brand: p.brand,
+        stock: p.stock,
+        returnType: p.returnType,
+        returnDays: p.returnDays,
+        isBrandedSeller: p.isBrandedSeller,
+        discountPercent: p.discountPercent,
+        condition: p.condition,
+        deliveryDays: p.deliveryDays,
+        delivery_days: p.deliveryDays,
+        estimatedDeliveryDays: p.deliveryDays,
+        estimatedDeliveryCharge,
+        estimated_delivery_charge: estimatedDeliveryCharge,
+      }
+    }
 
     return NextResponse.json({
       success: true,

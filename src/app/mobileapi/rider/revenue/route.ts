@@ -6,6 +6,7 @@ import {
   computeRiderDeliveryStatsFromAssignments,
   parseRiderDateRange,
 } from "@/lib/rider-delivery-stats"
+import { isPrepaidGatewayMethod } from "@/lib/platform-split-ledger"
 
 // GET /mobileapi/rider/revenue — Fetch comprehensive rider revenue & earnings
 export async function GET(request: NextRequest) {
@@ -179,7 +180,7 @@ export async function GET(request: NextRequest) {
         statusCategory, // "DELIVERED" | "IN_PROGRESS"
         isDelivered,
         paymentMethod: a.order?.paymentMethod || "COD",
-        settlementStatus: a.settlementStatus || (isDelivered ? ((a.order?.paymentMethod === "AFRIMONEY" || a.order?.paymentMethod === "FLOAT") ? "YET_TO_PAY" : "COD_COLLECTED_BY_RIDER") : "PENDING"),
+        settlementStatus: a.settlementStatus || (isDelivered ? (isPrepaidGatewayMethod(a.order?.paymentMethod) ? "YET_TO_PAY" : "COD_COLLECTED_BY_RIDER") : "PENDING"),
         codAmountCollected: a.codAmountCollected || null,
         payoutDisbursedAt: a.payoutDisbursedAt || null,
         payoutReference: a.payoutReference || null,
@@ -257,7 +258,7 @@ export async function GET(request: NextRequest) {
         0
       )
       const fee = itemsShippingSum > 0 ? itemsShippingSum : Number(a.order?.shipping || 0)
-      const isPrepaid = a.order?.paymentMethod === "AFRIMONEY" || a.order?.paymentMethod === "FLOAT"
+      const isPrepaid = isPrepaidGatewayMethod(a.order?.paymentMethod)
 
       if (a.status === "DELIVERED") {
         totalDeliveredRevenue += fee

@@ -14,6 +14,9 @@ import {
   type AfriMoneyWalletRole,
 } from "@/lib/afrimoney"
 import { roundMoney2 } from "@/lib/platform-split-ledger"
+import { buildAfriMoneyWalletStatement } from "@/lib/afrimoney-wallet-statement"
+import { getOrangeMoneyBucketMsisdn, getOrangeMoneyConfig } from "@/lib/orangemoney"
+import { buildOrangeMoneyWalletStatement } from "@/lib/orangemoney-wallet-statement"
 
 export const dynamic = "force-dynamic"
 
@@ -194,6 +197,12 @@ export async function GET(request: NextRequest) {
     const sweepLimit = Math.min(100, Math.max(1, Number(searchParams.get("sweepLimit") || 20) || 20))
     const cashInPage = Math.max(1, Number(searchParams.get("cashInPage") || 1) || 1)
     const cashInLimit = Math.min(100, Math.max(1, Number(searchParams.get("cashInLimit") || 20) || 20))
+    const stmtBucketParam = (searchParams.get("stmtBucket") || "ALL").toUpperCase()
+    const stmtCategoryParam = (searchParams.get("stmtCategory") || "ALL").toUpperCase()
+    const stmtDirectionParam = (searchParams.get("stmtDirection") || "ALL").toUpperCase()
+    const stmtSearchParam = searchParams.get("stmtSearch")?.trim() || ""
+    const stmtPage = Math.max(1, Number(searchParams.get("stmtPage") || 1) || 1)
+    const stmtLimit = Math.min(2000, Math.max(1, Number(searchParams.get("stmtLimit") || 25) || 25))
 
     const validGateway =
       gatewayParam !== "ALL" &&
@@ -281,7 +290,11 @@ export async function GET(request: NextRequest) {
       ? { gateway: validGateway }
       : {}
 
-    const includeAfriCashIn = !validGateway || validGateway === PaymentGateway.AFRIMONEY
+    const isOrangeMode = validGateway === PaymentGateway.ORANGE_MONEY
+    const includeAfriCashIn =
+      !validGateway ||
+      validGateway === PaymentGateway.AFRIMONEY ||
+      validGateway === PaymentGateway.ORANGE_MONEY
     const cashInPeriodDateFilter: Prisma.DateTimeFilter | null =
       periodParam === "TODAY"
         ? { gte: todayStart }
@@ -304,10 +317,29 @@ export async function GET(request: NextRequest) {
           })()
         : null
 
+    const afriPayoutFilter: Prisma.SellerPayoutRequestWhereInput = isOrangeMode
+      ? {
+          OR: [
+            { payoutChannel: { in: ["ORANGE_MONEY", "ORANGE_MONEY_P2P", "ORANGE_MONEY_MANUAL"] } },
+            { payoutMethod: { contains: "Orange", mode: "insensitive" } },
+          ],
+        }
+      : {
+          OR: [
+            { payoutChannel: { in: ["AFRIMONEY_CASHIN", "AFRIMONEY_MANUAL"] } },
+            {
+              AND: [
+                { payoutMethod: "AfriMoney" },
+                { OR: [{ payoutChannel: null }, { payoutChannel: { in: ["AFRIMONEY_CASHIN", "AFRIMONEY_MANUAL"] } }] },
+              ],
+            },
+          ],
+        }
+
     const cashInWhere: Prisma.SellerPayoutRequestWhereInput = cashInPeriodDateFilter
       ? {
           AND: [
-            { OR: [{ payoutChannel: "AFRIMONEY_CASHIN" }, { payoutMethod: "AfriMoney" }] },
+            afriPayoutFilter,
             {
               OR: [
                 { disbursedAt: cashInPeriodDateFilter },
@@ -316,15 +348,15 @@ export async function GET(request: NextRequest) {
             },
           ],
         }
-      : {
-          OR: [{ payoutChannel: "AFRIMONEY_CASHIN" }, { payoutMethod: "AfriMoney" }],
-        }
+      : afriPayoutFilter
 
     const escrowPaymentMethodFilter = validGateway
-      ? validGateway === PaymentGateway.AFRIMONEY || validGateway === PaymentGateway.FLOAT
+      ? validGateway === PaymentGateway.AFRIMONEY ||
+        validGateway === PaymentGateway.FLOAT ||
+        validGateway === PaymentGateway.ORANGE_MONEY
         ? String(validGateway)
         : "__NONE__"
-      : { in: ["AFRIMONEY", "FLOAT"] }
+      : { in: ["AFRIMONEY", "FLOAT", "ORANGE_MONEY"] }
 
     const [
       grouped,
@@ -340,6 +372,7 @@ export async function GET(request: NextRequest) {
       allAfriCashIns,
       pendingEscrowOrders,
       pendingEscrowFoodOrders,
+      walletStatement,
     ] = await Promise.all([
       prisma.platformSplitLedger.groupBy({
         by: ["bucket", "settlementState"],
@@ -412,7 +445,7 @@ export async function GET(request: NextRequest) {
       includeAfriCashIn
         ? prisma.sellerPayoutRequest.findMany({
             where: {
-              OR: [{ payoutChannel: "AFRIMONEY_CASHIN" }, { payoutMethod: "AfriMoney" }],
+              ...afriPayoutFilter,
               status: { in: ["DISBURSED", "CASHIN_PENDING"] },
             },
             select: {
@@ -443,6 +476,41 @@ export async function GET(request: NextRequest) {
         _sum: { totalAmount: true },
         _count: { id: true },
       }),
+      includeAfriCashIn
+        ? isOrangeMode
+          ? buildOrangeMoneyWalletStatement({
+              bucketFilter: stmtBucketParam,
+              categoryFilter: stmtCategoryParam,
+              directionFilter: stmtDirectionParam,
+              search: stmtSearchParam,
+              dateGte:
+                cashInPeriodDateFilter?.gte instanceof Date
+                  ? cashInPeriodDateFilter.gte
+                  : null,
+              dateLte:
+                cashInPeriodDateFilter?.lte instanceof Date
+                  ? cashInPeriodDateFilter.lte
+                  : null,
+              page: stmtPage,
+              limit: stmtLimit,
+            })
+          : buildAfriMoneyWalletStatement({
+              bucketFilter: stmtBucketParam,
+              categoryFilter: stmtCategoryParam,
+              directionFilter: stmtDirectionParam,
+              search: stmtSearchParam,
+              dateGte:
+                cashInPeriodDateFilter?.gte instanceof Date
+                  ? cashInPeriodDateFilter.gte
+                  : null,
+              dateLte:
+                cashInPeriodDateFilter?.lte instanceof Date
+                  ? cashInPeriodDateFilter.lte
+                  : null,
+              page: stmtPage,
+              limit: stmtLimit,
+            })
+        : Promise.resolve(null),
     ])
 
     const escrowSummary = {
@@ -561,7 +629,7 @@ export async function GET(request: NextRequest) {
     > = {
       MAIN: {
         bucket: PlatformAccountBucket.MAIN,
-        walletMsisdn: getAfriMoneyBucketMsisdn("MAIN"),
+        walletMsisdn: isOrangeMode ? getOrangeMoneyBucketMsisdn("MAIN") : getAfriMoneyBucketMsisdn("MAIN"),
         netLiveTotal: 0,
         allocated: 0,
         readyForSweep: 0,
@@ -573,7 +641,7 @@ export async function GET(request: NextRequest) {
       },
       PRIVATE: {
         bucket: PlatformAccountBucket.PRIVATE,
-        walletMsisdn: getAfriMoneyBucketMsisdn("PRIVATE"),
+        walletMsisdn: isOrangeMode ? getOrangeMoneyBucketMsisdn("PRIVATE") : getAfriMoneyBucketMsisdn("PRIVATE"),
         netLiveTotal: 0,
         allocated: 0,
         readyForSweep: 0,
@@ -585,7 +653,7 @@ export async function GET(request: NextRequest) {
       },
       GENERAL: {
         bucket: PlatformAccountBucket.GENERAL,
-        walletMsisdn: getAfriMoneyBucketMsisdn("GENERAL"),
+        walletMsisdn: isOrangeMode ? getOrangeMoneyBucketMsisdn("GENERAL") : getAfriMoneyBucketMsisdn("GENERAL"),
         netLiveTotal: 0,
         allocated: 0,
         readyForSweep: 0,
@@ -597,7 +665,7 @@ export async function GET(request: NextRequest) {
       },
       DELIVERY: {
         bucket: PlatformAccountBucket.DELIVERY,
-        walletMsisdn: getAfriMoneyBucketMsisdn("DELIVERY"),
+        walletMsisdn: isOrangeMode ? getOrangeMoneyBucketMsisdn("DELIVERY") : getAfriMoneyBucketMsisdn("DELIVERY"),
         netLiveTotal: 0,
         allocated: 0,
         readyForSweep: 0,
@@ -632,7 +700,23 @@ export async function GET(request: NextRequest) {
     }
 
     let walletBalances: Record<string, any> | null = null
-    if (includeBalances) {
+    if (isOrangeMode) {
+      const roles: AfriMoneyWalletRole[] = ["MAIN", "PRIVATE", "GENERAL", "DELIVERY"]
+      const reconList = walletStatement?.reconciliation || []
+      walletBalances = {}
+      roles.forEach((role) => {
+        const cfg = getOrangeMoneyConfig(role)
+        const reconRow = reconList.find((r) => r.bucket === role)
+        walletBalances![role] = {
+          walletRole: role,
+          msisdn: getOrangeMoneyBucketMsisdn(role),
+          configured: Boolean(cfg.channelMsisdn && (cfg.channelPin || cfg.merchantKey)),
+          ok: true,
+          balance: reconRow?.netCalculatedBalance ?? 0,
+          message: `Ledger Balance (${cfg.env}) • No Cellcube Balance API`,
+        }
+      })
+    } else if (includeBalances) {
       const roles: AfriMoneyWalletRole[] = ["MAIN", "PRIVATE", "GENERAL", "DELIVERY"]
       const settled = await Promise.allSettled(
         roles.map((role) => queryAfriMoneyMerchantBalance(role))
@@ -735,6 +819,7 @@ export async function GET(request: NextRequest) {
           total: totalEntries,
           totalPages: Math.max(1, Math.ceil(totalEntries / limit)),
         },
+        walletStatement,
         walletBalances,
       },
     })

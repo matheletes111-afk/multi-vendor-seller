@@ -59,6 +59,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       paymentMethod: booking.paymentMethod ?? "COD",
       paymentStatus: booking.paymentStatus,
       afriTxnId: booking.afriTxnId,
+      omOrderId: booking.omOrderId,
+      omTxnId: booking.omTxnId,
       paidAt: booking.paidAt,
       createdAt: booking.createdAt,
       room: booking.room,

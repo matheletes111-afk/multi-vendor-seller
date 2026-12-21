@@ -41,16 +41,23 @@ export async function GET(request: NextRequest) {
       ]
     }
 
-    if (minPrice !== undefined || maxPrice !== undefined) {
-      whereCondition.basePrice = {}
-      if (minPrice !== undefined && !isNaN(minPrice)) whereCondition.basePrice.gte = minPrice
-      if (maxPrice !== undefined && !isNaN(maxPrice)) whereCondition.basePrice.lte = maxPrice
+    const hasEffectivePriceFilter =
+      (minPrice !== undefined && !isNaN(minPrice)) || (maxPrice !== undefined && !isNaN(maxPrice))
+    const needsEffectivePricePass =
+      hasEffectivePriceFilter || sortBy === "price_asc" || sortBy === "price_desc"
+
+    if (hasEffectivePriceFilter) {
+      whereCondition.basePrice = { not: null }
+      if (minPrice !== undefined && !isNaN(minPrice)) {
+        whereCondition.basePrice.gte = minPrice
+      }
     }
 
-    // When no search + default sort on page 1, we randomize — oversample for genuine variety
+    // When no search + default sort on page 1, we randomize — oversample for genuine variety.
+    // When filtering/sorting by price (including discounts), fetch matching candidates so effective finalPrice is exact.
     const isDefaultView = !search && sortBy === "newest" && page === 1
-    const fetchLimit = isDefaultView ? Math.max(limit * 3, 60) : limit
-    const fetchSkip = isDefaultView ? 0 : skip
+    const fetchLimit = needsEffectivePricePass ? undefined : isDefaultView ? Math.max(limit * 3, 60) : limit
+    const fetchSkip = needsEffectivePricePass ? undefined : isDefaultView ? 0 : skip
 
     let orderByClause: any = { createdAt: "desc" }
     if (sortBy === "price_asc") {
@@ -59,12 +66,12 @@ export async function GET(request: NextRequest) {
       orderByClause = { basePrice: "desc" }
     }
 
-    const [totalCount, rawServices] = await Promise.all([
+    const [totalCountRaw, rawServices] = await Promise.all([
       prisma.service.count({ where: whereCondition }),
       prisma.service.findMany({
         where: whereCondition,
-        skip: fetchSkip,
-        take: fetchLimit,
+        ...(fetchSkip !== undefined ? { skip: fetchSkip } : {}),
+        ...(fetchLimit !== undefined ? { take: fetchLimit } : {}),
         orderBy: orderByClause,
         select: {
           id: true,
@@ -130,33 +137,56 @@ export async function GET(request: NextRequest) {
       }
     })
 
-    let services = rawServices.map((s) => ({
-      ...s,
-      rating: ratingMap[s.id] || 0, // 0 if unreviewed
-      averageRating: ratingMap[s.id] || 0,
-      reviewCount: s._count.reviews || 0,
-      reviewsCount: s._count.reviews || 0,
-      totalReviews: s._count.reviews || 0,
-      totalRatings: s._count.reviews || 0,
-      bookingsCount: s._count.orderItems || 0,
-    }))
+    let services = rawServices.map((s) => {
+      const base = s.basePrice ?? null
+      const disc = s.discount ?? 0
+      const finalPrice = base != null ? Math.max(0, base - disc) : null
+      const discountPercent = base != null && base > 0 && disc > 0 ? Math.round((disc / base) * 100) : 0
+      return {
+        ...s,
+        finalPrice,
+        discountPercent,
+        rating: ratingMap[s.id] || 0, // 0 if unreviewed
+        averageRating: ratingMap[s.id] || 0,
+        reviewCount: s._count.reviews || 0,
+        reviewsCount: s._count.reviews || 0,
+        totalReviews: s._count.reviews || 0,
+        totalRatings: s._count.reviews || 0,
+        bookingsCount: s._count.orderItems || 0,
+      }
+    })
+
+    if (hasEffectivePriceFilter) {
+      services = services.filter((s) => {
+        if (s.finalPrice == null) return false
+        if (minPrice !== undefined && !isNaN(minPrice) && s.finalPrice < minPrice) return false
+        if (maxPrice !== undefined && !isNaN(maxPrice) && s.finalPrice > maxPrice) return false
+        return true
+      })
+    }
 
     // Filter by min rating if requested
     if (minRating !== undefined && !isNaN(minRating)) {
       services = services.filter((s) => s.rating >= minRating)
     }
 
-    // Sort by rating or popularity if requested
-    if (sortBy === "rating") {
+    // Sort by effective discounted price, rating, or popularity if requested
+    if (sortBy === "price_asc") {
+      services.sort((a, b) => (a.finalPrice ?? Number.MAX_SAFE_INTEGER) - (b.finalPrice ?? Number.MAX_SAFE_INTEGER))
+    } else if (sortBy === "price_desc") {
+      services.sort((a, b) => (b.finalPrice ?? -1) - (a.finalPrice ?? -1))
+    } else if (sortBy === "rating") {
       services.sort((a, b) => b.rating - a.rating)
     } else if (sortBy === "popular") {
       services.sort((a, b) => b.bookingsCount - a.bookingsCount)
     }
 
-    // Randomize on default view (no search, no explicit sort) — skip/take handled via oversample+slice
-    const finalServices = isDefaultView
-      ? shuffleArray(services).slice(0, limit)
-      : services
+    const totalCount = needsEffectivePricePass ? services.length : totalCountRaw
+    const finalServices = needsEffectivePricePass
+      ? services.slice(skip, skip + limit)
+      : isDefaultView
+        ? shuffleArray(services).slice(0, limit)
+        : services
 
     // Fetch active service banners for the header carousel
     const rawBanners = await prisma.banner.findMany({

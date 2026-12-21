@@ -299,7 +299,14 @@ export async function POST(request: NextRequest) {
         totalBudget,
         payableAmount,
         paymentStatus: payableAmount <= 0 ? "COMPLETED" : "PENDING",
-        paymentMethod: payableAmount <= 0 ? "COUPON_100_PERCENT" : (String(body.paymentMethod || "").toUpperCase() === "FLOAT" ? "FLOAT" : "AFRIMONEY"),
+        paymentMethod:
+          payableAmount <= 0
+            ? "COUPON_100_PERCENT"
+            : String(body.paymentMethod || "").toUpperCase() === "FLOAT"
+            ? "FLOAT"
+            : String(body.paymentMethod || "").toUpperCase() === "ORANGE_MONEY"
+            ? "ORANGE_MONEY"
+            : "AFRIMONEY",
         paidAt: payableAmount <= 0 ? new Date() : null,
         spentAmount: 0,
         maxCpc,
@@ -317,6 +324,9 @@ export async function POST(request: NextRequest) {
     let flotCode: string | null = null
     let flotPaymentType: string | null = null
     let flotOrderId: string | null = null
+    let omPaymentUrl: string | null = null
+    let omOrderId: string | null = null
+    let omPayToken: string | null = null
     if (createdAd.paymentMethod === "FLOAT" && payableAmount > 0) {
       const { refreshAdPaymentLink } = await import("@/lib/ad-payment")
       const flotRes = await refreshAdPaymentLink(createdAd.id, body.flotPaymentType ?? body.paymentType).catch(() => null)
@@ -325,6 +335,15 @@ export async function POST(request: NextRequest) {
         flotCode = flotRes.paymentCode || null
         flotPaymentType = flotRes.paymentType || "card"
         flotOrderId = flotRes.ad?.flotOrderId || null
+      }
+    } else if (createdAd.paymentMethod === "ORANGE_MONEY" && payableAmount > 0) {
+      const { initiateOrangeMoneyAdPayment } = await import("@/lib/ad-payment")
+      const omRes = await initiateOrangeMoneyAdPayment({ adId: createdAd.id, userId }).catch(() => null)
+      if (omRes?.success && omRes.omPaymentUrl) {
+        omPaymentUrl = omRes.omPaymentUrl
+        omOrderId = omRes.omOrderId || null
+        omPayToken = omRes.omPayToken || null
+        paymentUrl = omRes.omPaymentUrl
       }
     }
 
@@ -347,6 +366,9 @@ export async function POST(request: NextRequest) {
         ussdCode: flotCode,
         flotPaymentType,
         flotOrderId,
+        omPaymentUrl,
+        omOrderId,
+        omPayToken,
         payableAmount,
         couponDiscount,
         couponCode: validatedCoupon?.code || null,

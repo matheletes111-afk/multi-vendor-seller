@@ -1,0 +1,182 @@
+================================================================================
+MEEEM MARKETPLACE - MOBILE DEV IMPLEMENTATION GUIDE
+DISCOUNTS, EXPECTED DELIVERY DAYS, ESTIMATED DELIVERY CHARGE & NLE CURRENCY
+================================================================================
+Updated: December 21, 2026
+Applies to:
+  1. Customer Mobile App (Flutter - Products, Browse, Search, Home Feeds, Cart/Checkout)
+  2. Product Seller Mobile App (Flutter - Product Create, Edit, Bulk Import)
+
+IMPORTANT DEPLOYMENT NOTE:
+Ensure the backend server is rebuilt and restarted with the latest December 21,
+2026 release before testing these fields in the live app. If the server has not
+been redeployed, older API responses will omit `estimatedDeliveryCharge`.
+
+================================================================================
+1. WHAT CHANGED IN CUSTOMER BACKEND APIS (PRODUCTS)
+================================================================================
+Previously:
+  - Product list APIs (home, deals, promotions, recommendations, categories,
+    recent searches, spotlight ads) and `variants[]` inside product details did
+    NOT return `estimatedDeliveryCharge` / `estimated_delivery_charge`.
+  - Fallback UI in Flutter showed "FREE Delivery Tomorrow" or "Free" when values
+    were missing.
+  - Some feeds picked `variants[0]` instead of the active discounted/in-stock
+    representative variant.
+
+Now (Across ALL Customer Product Endpoints):
+Every product card/list endpoint and product detail endpoint uses consistent
+representative-variant selection and returns real backend shipping estimates
+from `GlobalSetting` (Weight + Dimension + Region tiers, falling back to Admin's
+configured default/Other tier when 0 or unspecified).
+
+Updated Endpoints:
+  1. GET /mobileapi/browse
+  2. GET /mobileapi/search
+  3. GET /mobileapi/product/{id}        (Top-level AND every item in `variants[]`)
+  4. GET /mobileapi/v1/products
+  5. GET /mobileapi/v1/deals/products
+  6. GET /mobileapi/v1/products/promotions
+  7. GET /mobileapi/v1/recommendations/products  (and /v1/recommendations/feed)
+  8. GET /mobileapi/categories/{id}              (and alias /category/{id})
+  9. GET /mobileapi/singlecategory/{id}
+ 10. GET /mobileapi/subcategory/{id}
+ 11. GET /mobileapi/v1/user/recent-searches
+ 12. GET /mobileapi/v1/ads/products
+ 13. GET /mobileapi/customer/interest-products
+
+================================================================================
+2. EXACT JSON FIELDS SENT BY BACKEND (CUSTOMER APP)
+================================================================================
+
+A. Product List / Feed / Search / Category / Deal / Ad Items
+-------------------------------------------------------------
+Each product object now includes:
+
+  // Variant Reference (pass as productVariantId when Adding to Cart!)
+  "defaultVariantId": "clx...",
+  "variantId": "clx...",
+
+  // Pricing & Discount (Representative Variant)
+  "price": 80,                 // Final selling price customer pays
+  "finalPrice": 80,            // Same final price (alias where applicable)
+  "current_price": 80,         // Snake-case alias on v1 feeds
+  "originalPrice": 100,        // Strikethrough base MRP (null if no discount)
+  "original_price": 100,       // Snake-case alias
+  "discountPercent": 20,       // Whole integer %, e.g. 20 for "20% OFF"
+  "discountPercentage": 20,
+  "discount_percentage": 20,
+
+  // Expected Delivery Days (Product Variant setting, defaults to 7)
+  "deliveryDays": 5,
+  "delivery_days": 5,
+  "estimatedDeliveryDays": 5,
+
+  // Estimated Delivery Charge (from Backend Shipping Calculator)
+  "estimatedDeliveryCharge": 50,
+  "estimated_delivery_charge": 50
+
+B. Product Details: GET /mobileapi/product/{id}
+------------------------------------------------
+Top-level `data` includes:
+  - `price`, `displayPrice`, `originalPrice`, `discount`, `discountPercent`
+  - `deliveryDays`, `delivery_days`, `estimatedDeliveryDays`
+  - `estimatedDeliveryCharge`, `estimated_delivery_charge`
+
+AND every object inside `data.variants[]` includes its own variant-specific:
+  - `id`
+  - `price` (base MRP), `discount` (discount amount subtracted from price), `stock`
+  - `deliveryDays`, `delivery_days`, `estimated_delivery_days`
+  - `estimatedDeliveryCharge`, `estimated_delivery_charge`
+
+================================================================================
+3. REQUIRED FLUTTER CHANGES (CUSTOMER APP)
+================================================================================
+
+1. REMOVE HARDCODED "FREE Delivery Tomorrow" FALLBACKS
+   - Never display a hardcoded `"FREE Delivery Tomorrow"` badge/label on product
+     cards or product details.
+   - Read delivery days from:
+       `item['deliveryDays'] ?? item['delivery_days'] ?? item['estimatedDeliveryDays']`
+     Default to `7` days ONLY if all are null.
+     Display format (Product Details):
+       `"Expected Delivery: $days ${days == 1 ? 'day' : 'days'}"`
+     (Optional on cards: hide or show dynamic days/charge; NEVER hardcode Tomorrow.)
+
+2. FIX ESTIMATED DELIVERY CHARGE DISPLAY (`== null` vs `== 0`)
+   - Read charge from:
+       `item['estimatedDeliveryCharge'] ?? item['estimated_delivery_charge']`
+   - Parse carefully as `num?` (nullable!).
+   - Display rule:
+     * If `charge == null`: Show loading/unavailable fallback or omit.
+     * If `charge <= 0`: Wait — ONLY show `"Free"` / `"Free Delivery"` if
+       backend explicitly returned `0` (`charge == 0`), NOT when `charge == null`.
+     * If `charge > 0`: Display `"NLe ${charge.toStringAsFixed(2)}"` (or formatted NLe).
+   - NOTE ON FLUTTER FALLBACK SCREENSHOT:
+     Do NOT treat `charge == null` or missing key silently as `"FREE Delivery on
+     eligible orders."` without checking key parsing. Read BOTH camelCase
+     (`estimatedDeliveryCharge`) and snake_case (`estimated_delivery_charge`).
+
+3. UPDATE CHARGE & DELIVERY DAYS WHEN USER SWITCHES VARIANT
+   - In Product Details, when the user taps/selects a variant `selectedVariant`:
+     * Price = `selectedVariant.price - (selectedVariant.discount ?? 0)`
+     * Original Price (strikethrough) = `selectedVariant.price` (when `discount > 0`)
+     * Discount % = `((discount / price) * 100).round()`
+     * Expected Delivery Days =
+         `selectedVariant.deliveryDays ?? selectedVariant.delivery_days ?? product.deliveryDays ?? 7`
+     * Estimated Delivery Charge =
+         `selectedVariant.estimatedDeliveryCharge ?? selectedVariant.estimated_delivery_charge ?? product.estimatedDeliveryCharge`
+   - Final checkout shipping is still computed dynamically by:
+       `GET /mobileapi/customer/checkout/summary`
+     based on the customer's selected delivery address + AI region matching +
+     cart weight & dimensions.
+
+4. PASS `defaultVariantId` WHEN ADDING TO CART FROM LIST CARDS
+   - When adding a product directly from a browse/search/deals/promotions card,
+     always pass:
+       `productVariantId: item['defaultVariantId'] ?? item['variantId']`
+     so the cart receives the exact discounted/in-stock variant displayed on the
+     card.
+
+5. CURRENCY DISPLAY CONSISTENCY (`NLe`)
+   - All product prices, discounts, delivery charges, hotel rooms, services,
+     wallet balances, and receipts must display `NLe` (never `$` or `₹` or `USD`).
+
+================================================================================
+4. PRODUCT SELLER MOBILE APP NOTES (CREATE / EDIT PRODUCT)
+================================================================================
+1. Discount Input ("Selling Price", not subtraction):
+   - Sellers enter `price` (Regular Price / MRP in NLe) and `sellingPrice`
+     (target price customer pays in NLe, or `0`/omitted if no discount).
+   - Backend computes and stores `discount = price - sellingPrice`.
+   - On GET `/mobileapi/product-seller/product/{id}`, pre-fill the input using
+     `variant.sellingPrice` (or `variant.discountedPrice`).
+
+2. Expected Delivery Days Input:
+   - Per variant, include `deliveryDays` (or `delivery_days`), integer >= 1
+     (defaults to `7` days on backend if omitted).
+   - Include `deliveryDays` in both Create (`POST /mobileapi/product-seller/product`)
+     and Edit (`PUT /mobileapi/product-seller/product/{id}`), as well as CSV/Excel
+     column `delivery_days` in bulk import.
+
+3. Preserve Variant IDs on Product Edit:
+   - On `PUT /mobileapi/product-seller/product/{id}`, always include existing
+     `variant.id` inside every edited variant object in `variants[]`.
+   - Backend updates variants in-place without breaking active cart items or
+     past order references.
+
+================================================================================
+5. QUICK QA CHECKLIST FOR MOBILE DEV AFTER BACKEND DEPLOY
+================================================================================
+[ ] Hit GET /mobileapi/browse and confirm `estimatedDeliveryCharge` and
+    `deliveryDays` appear on each product item.
+[ ] Hit GET /mobileapi/product/{id} and verify both top-level and every
+    `variants[]` entry return `estimatedDeliveryCharge`, `estimated_delivery_charge`,
+    `deliveryDays`, `delivery_days`, and `estimated_delivery_days`.
+[ ] Check a product with `estimatedDeliveryCharge > 0` in the Flutter UI — verify
+    `"FREE Delivery Tomorrow"` / `"FREE Delivery on eligible orders."` no longer
+    appears and actual `"NLe <charge>"` + `"Expected Delivery: <X> days"` show.
+[ ] Switch between variants on Product Details and verify Price, Discount %,
+    Expected Delivery Days, and Estimated Delivery Charge update cleanly.
+[ ] Verify all currency badges/labels in Flutter show `NLe` (no `$` or `₹`).
+================================================================================

@@ -2,6 +2,7 @@ import type { Prisma } from "@prisma/client"
 import { originalOrderItemLineTotalInclGst, roundMoney } from "@/lib/exchange-pricing"
 import {
   allocateOrderItemCouponShare,
+  isPrepaidGatewayMethod,
   recordOrderHeaderShippingFallbackTx,
   recordOrderItemDeliveredSplitTx,
 } from "@/lib/platform-split-ledger"
@@ -72,7 +73,7 @@ export async function applySellerCreditForOrderLineDelivered(
   )
   if (creditAmount <= EPS) return
 
-  const isPrepaid = item.order?.paymentMethod === "AFRIMONEY" || item.order?.paymentMethod === "FLOAT"
+  const isPrepaid = isPrepaidGatewayMethod(item.order?.paymentMethod)
   const isService = Boolean(item.serviceId)
 
   // If prepaid (AfriMoney) or platform rider delivery (where platform collects customer shipping/COD),

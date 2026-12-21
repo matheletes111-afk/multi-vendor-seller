@@ -37,12 +37,12 @@ export async function GET(request: NextRequest) {
     if (!activeAddress) {
       activeAddress = {
         id: "guest_default",
-        label: "Deliver to Silicon Oasis",
-        street: "Silicon Oasis",
-        city: "Dubai",
-        state: "Dubai",
-        country: "UAE",
-        postalCode: "00000",
+        label: "Deliver to Freetown",
+        street: "Freetown",
+        city: "Freetown",
+        state: "Western Area",
+        country: "Sierra Leone",
+        postalCode: "00232",
         is_default: true,
         is_guest_fallback: true,
       }
@@ -81,7 +81,7 @@ export async function GET(request: NextRequest) {
       { id: "cat_products", name: "Shopping", icon_url: toPublicMediaUrl("/icons/product.png", origin) || "/icons/product.png", category_type: "PRODUCT", deep_link: "/mobileapi/v1/categories/products" },
       { id: "cat_food", name: "Food & Dining", icon_url: toPublicMediaUrl("/icons/food.png", origin) || "/icons/food.png", category_type: "FOOD", deep_link: "/mobileapi/v1/categories/food" },
       { id: "cat_services", name: "Services", icon_url: toPublicMediaUrl("/icons/service.png", origin) || "/icons/service.png", category_type: "SERVICE", deep_link: "/mobileapi/v1/categories/services" },
-      { id: "cat_hotels", name: "Dubai Stays", icon_url: toPublicMediaUrl("/icons/hotel.png", origin) || "/icons/hotel.png", category_type: "HOTEL", deep_link: "/mobileapi/v1/categories/hotels" },
+      { id: "cat_hotels", name: "Hotels & Stays", icon_url: toPublicMediaUrl("/icons/hotel.png", origin) || "/icons/hotel.png", category_type: "HOTEL", deep_link: "/mobileapi/v1/categories/hotels" },
     ]
 
     // Construct the BFF layout structure using /mobileapi/v1 endpoints

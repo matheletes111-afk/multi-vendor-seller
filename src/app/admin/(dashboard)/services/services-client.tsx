@@ -538,9 +538,27 @@ export function ServicesClient() {
                         </Badge>
                       </TableCell>
                       <TableCell className="text-xs">
-                        {service.serviceType === "FIXED_PRICE" && service.basePrice != null ? (
-                          <span className="font-bold text-green-600">{formatCurrency(Math.max(0, service.basePrice - service.discount))}</span>
-                        ) : (
+                        {service.serviceType === "FIXED_PRICE" && service.basePrice != null ? (() => {
+                          const base = service.basePrice
+                          const disc = service.discount || 0
+                          const finalPrice = Math.max(0, base - disc)
+                          const pct = base > 0 && disc > 0 ? Math.round((disc / base) * 100) : 0
+                          return (
+                            <div className="flex flex-col gap-0.5">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-bold text-green-600">{formatCurrency(finalPrice)}</span>
+                                {pct > 0 && (
+                                  <span className="text-[10px] text-muted-foreground line-through">{formatCurrency(base)}</span>
+                                )}
+                              </div>
+                              {pct > 0 && (
+                                <Badge variant="outline" className="w-fit rounded-full bg-rose-500/10 text-rose-600 border-rose-500/20 text-[9px] font-bold px-2 py-0">
+                                  -{pct}% ({formatCurrency(disc)} off)
+                                </Badge>
+                              )}
+                            </div>
+                          )
+                        })() : (
                           <span className="font-semibold text-muted-foreground">{service.packages.length} package(s)</span>
                         )}
                       </TableCell>
@@ -551,8 +569,13 @@ export function ServicesClient() {
                       </TableCell>
                       <TableCell className="text-right pr-8">
                         <div className="flex justify-end items-center gap-2">
-                          <Button size="icon" variant="outline" className="h-9 w-9 rounded-full border-muted hover:bg-blue-50 hover:text-blue-600 transition-all shadow-sm" onClick={() => setViewService(service)}>
+                          <Button size="icon" variant="outline" className="h-9 w-9 rounded-full border-muted hover:bg-blue-50 hover:text-blue-600 transition-all shadow-sm" onClick={() => setViewService(service)} title="View details">
                             <Eye className="h-4 w-4" />
+                          </Button>
+                          <Button size="icon" variant="outline" className="h-9 w-9 rounded-full border-muted hover:bg-amber-50 hover:text-amber-600 transition-all shadow-sm" asChild title="Edit service">
+                            <Link href={`/admin/services/${service.id}`}>
+                              <Pencil className="h-4 w-4" />
+                            </Link>
                           </Button>
                           <DeleteDialog
                             name={service.name}
@@ -615,12 +638,28 @@ export function ServicesClient() {
                     <span className="text-sm mt-0.5 flex items-center gap-1"><Clock className="h-3 w-3" /> {viewService.duration} mins</span>
                   </div>
                 )}
-                {viewService.serviceType === "FIXED_PRICE" && viewService.basePrice != null && (
-                  <div>
-                    <span className="block text-muted-foreground font-medium uppercase tracking-widest text-[9px]">Price</span>
-                    <span className="text-sm mt-0.5 block text-green-600 font-bold">{formatCurrency(viewService.basePrice - viewService.discount)}</span>
-                  </div>
-                )}
+                {viewService.serviceType === "FIXED_PRICE" && viewService.basePrice != null && (() => {
+                  const base = viewService.basePrice
+                  const disc = viewService.discount || 0
+                  const finalPrice = Math.max(0, base - disc)
+                  const pct = base > 0 && disc > 0 ? Math.round((disc / base) * 100) : 0
+                  return (
+                    <div>
+                      <span className="block text-muted-foreground font-medium uppercase tracking-widest text-[9px]">Price &amp; Discount</span>
+                      <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                        <span className="text-sm text-green-600 font-bold">{formatCurrency(finalPrice)}</span>
+                        {pct > 0 && (
+                          <span className="text-xs text-muted-foreground line-through">{formatCurrency(base)}</span>
+                        )}
+                      </div>
+                      {pct > 0 && (
+                        <span className="text-[10px] font-bold text-rose-600 block mt-0.5">
+                          -{formatCurrency(disc)} ({pct}% OFF)
+                        </span>
+                      )}
+                    </div>
+                  )
+                })()}
               </div>
 
               {/* Description */}
@@ -658,7 +697,10 @@ export function ServicesClient() {
                 </div>
               )}
 
-              <DialogFooter>
+              <DialogFooter className="gap-2">
+                <Button variant="outline" className="rounded-full px-6 font-semibold" asChild>
+                  <Link href={`/admin/services/${viewService.id}`}>Edit Service</Link>
+                </Button>
                 <Button className="rounded-full px-6 font-semibold" onClick={() => setViewService(null)}>Close</Button>
               </DialogFooter>
             </div>

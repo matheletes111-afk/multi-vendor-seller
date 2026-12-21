@@ -26,6 +26,8 @@ export async function GET(request: NextRequest) {
           where: { isActive: true, isDeleted: false },
           select: {
             category: true,
+            price: true,
+            discount: true,
             reviews: { select: { rating: true } },
           },
           take: 20,
@@ -55,8 +57,13 @@ export async function GET(request: NextRequest) {
       const simulatedDistanceKm = parseFloat((1.2 + (index * 0.8)).toFixed(1))
       const deliveryTimeRange = `${20 + index * 5}-${30 + index * 5} mins`
 
-      const offerTags = ["Free Delivery", "20% OFF", "Top Rated", "Express Delivery"]
-      const offerTag = offerTags[index % offerTags.length]
+      const maxFoodDiscountPct = r.foods.reduce((max, f) => {
+        if ((f.discount ?? 0) > 0 && (f.price ?? 0) > 0) {
+          return Math.max(max, Math.round(((f.discount ?? 0) / f.price) * 100))
+        }
+        return max
+      }, 0)
+      const offerTag = maxFoodDiscountPct > 0 ? `UP TO ${maxFoodDiscountPct}% OFF` : "OPEN NOW"
 
       const city = formatLocationPart(r.businessInfo?.city) || "Local"
       const street = formatLocationPart(r.businessInfo?.street)
@@ -96,59 +103,6 @@ export async function GET(request: NextRequest) {
     })
 
     const randomizedRestaurants = fairMarketplaceInterleave(formattedRestaurants, (r) => r.id).slice(0, limit)
-
-    // Fallback preview restaurants if DB has no approved restaurant sellers yet
-    if (randomizedRestaurants.length === 0) {
-      const fallbacks = [
-        {
-          restaurant_id: "rest_nearby_1",
-          name: "The Gourmet Burger Kitchen",
-          cuisine_type: "Burgers, Fast Food, Drinks",
-          image_url: "https://images.unsplash.com/photo-1555396273-367ea4eb4db5?auto=format&fit=crop&w=600&q=80",
-          logo: null,
-          city: "Dubai",
-          location_text: "Dubai Marina",
-          rating: 0.0,
-          averageRating: 0.0,
-          review_count: 0,
-          reviewCount: 0,
-          totalReviews: 0,
-          reviewsCount: 0,
-          delivery_time_range: "20-30 mins",
-          distance_km: 1.5,
-          offer_tag: "Free Delivery",
-        },
-        {
-          restaurant_id: "rest_nearby_2",
-          name: "Bella Italia Pizzeria",
-          cuisine_type: "Pizza, Italian, Pasta",
-          image_url: "https://images.unsplash.com/photo-1513104890138-7c749659a591?auto=format&fit=crop&w=600&q=80",
-          logo: null,
-          city: "Dubai",
-          location_text: "Downtown Dubai",
-          rating: 0.0,
-          averageRating: 0.0,
-          review_count: 0,
-          reviewCount: 0,
-          totalReviews: 0,
-          reviewsCount: 0,
-          delivery_time_range: "25-35 mins",
-          distance_km: 2.3,
-          offer_tag: "20% OFF",
-        },
-      ]
-      return NextResponse.json(
-        {
-          success: true,
-          data: shuffleArray(fallbacks),
-        },
-        {
-          headers: {
-            "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
-          },
-        }
-      )
-    }
 
     return NextResponse.json(
       {

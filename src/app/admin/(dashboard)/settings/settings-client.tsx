@@ -69,6 +69,9 @@ export function AdminSettingsClient() {
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [showCurrentPassword, setShowCurrentPassword] = useState(false)
+  const [currentPasswordInput, setCurrentPasswordInput] = useState("")
+  const [newPasswordInput, setNewPasswordInput] = useState("")
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState("")
   const [baseCommission, setBaseCommission] = useState<string>("10.0")
   const [productBaseCommission, setProductBaseCommission] = useState<string>("10.0")
   const [restaurantBaseCommission, setRestaurantBaseCommission] = useState<string>("10.0")
@@ -427,15 +430,28 @@ export function AdminSettingsClient() {
     fd.set("phone", phoneValidation.cleanedPhone)
     fd.set("phoneCountryCode", phoneValidation.cleanedCountryCode)
 
+    const currentPassword = ((fd.get("currentPassword") as string | null) ?? "").trim()
     const password = ((fd.get("password") as string | null) ?? "").trim()
     const confirmPassword = ((fd.get("confirmPassword") as string | null) ?? "").trim()
-    if (password || confirmPassword) {
+    if (currentPassword || password || confirmPassword) {
+      if (!password) {
+        setError("Please enter a new password.")
+        window.scrollTo({ top: 0, behavior: "smooth" })
+        return
+      }
+      if (!currentPassword) {
+        setError("Current password is required to change password.")
+        window.scrollTo({ top: 0, behavior: "smooth" })
+        return
+      }
       if (password !== confirmPassword) {
         setError("New password and confirm password do not match.")
+        window.scrollTo({ top: 0, behavior: "smooth" })
         return
       }
       if (password.length < 6) {
         setError("Password must be at least 6 characters long.")
+        window.scrollTo({ top: 0, behavior: "smooth" })
         return
       }
     }
@@ -451,8 +467,14 @@ export function AdminSettingsClient() {
       if (!updateResponse.ok) {
         throw new Error(data.error || "Failed to update profile")
       }
-      setSuccess("Profile settings updated successfully.")
-      alert("Profile settings updated successfully!")
+      setCurrentPasswordInput("")
+      setNewPasswordInput("")
+      setConfirmPasswordInput("")
+      setShowCurrentPassword(false)
+      setShowPassword(false)
+      setShowConfirmPassword(false)
+      setSuccess(password ? "Profile settings & password updated successfully." : "Profile settings updated successfully.")
+      alert(password ? "Profile settings & password updated successfully!" : "Profile settings updated successfully!")
       if (data.image) {
         setUser((prev) => (prev ? { ...prev, image: data.image } : prev))
       }
@@ -463,6 +485,7 @@ export function AdminSettingsClient() {
       }
     } catch (err: any) {
       setError(err.message || "Failed to save profile")
+      window.scrollTo({ top: 0, behavior: "smooth" })
     } finally {
       if (!isReloading) {
         setSaving(false)
@@ -605,6 +628,112 @@ export function AdminSettingsClient() {
                     <Smartphone className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground/50" />
                     <Input id="phone" name="phone" type="tel" defaultValue={user.phone || ""} placeholder="Telephonic signature" className="pl-12 border-muted bg-muted/20 rounded-2xl h-12" required />
                   </div>
+                </div>
+              </div>
+
+              <div className="pt-8 border-t border-muted/30 space-y-6">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <div className="p-2.5 bg-primary/10 rounded-xl">
+                      <Lock className="h-4 w-4 text-primary" />
+                    </div>
+                    <div>
+                      <h4 className="text-sm font-semibold">Change Password (Optional)</h4>
+                      <p className="text-xs text-muted-foreground">Leave blank to keep your current login password unchanged.</p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid gap-6 md:grid-cols-3">
+                  <div className="space-y-3">
+                    <Label htmlFor="currentPassword" className="text-[10px] font-medium uppercase tracking-widest text-muted-foreground ml-1">Current Password</Label>
+                    <div className="relative">
+                      <Lock className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground/50" />
+                      <Input
+                        id="currentPassword"
+                        name="currentPassword"
+                        type={showCurrentPassword ? "text" : "password"}
+                        value={currentPasswordInput}
+                        onChange={(e) => setCurrentPasswordInput(e.target.value)}
+                        autoComplete="new-password"
+                        placeholder="Enter current password"
+                        className="pl-12 pr-11 border-muted bg-muted/20 rounded-2xl h-12 focus-visible:ring-primary font-medium shadow-inner text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowCurrentPassword((prev) => !prev)}
+                        className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                        aria-label={showCurrentPassword ? "Hide current password" : "Show current password"}
+                      >
+                        {showCurrentPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    <Label htmlFor="password" className="text-[10px] font-medium uppercase tracking-widest text-muted-foreground ml-1">New Password</Label>
+                    <div className="relative">
+                      <Lock className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground/50" />
+                      <Input
+                        id="password"
+                        name="password"
+                        type={showPassword ? "text" : "password"}
+                        value={newPasswordInput}
+                        onChange={(e) => setNewPasswordInput(e.target.value)}
+                        autoComplete="new-password"
+                        placeholder="Min 6 characters"
+                        className="pl-12 pr-11 border-muted bg-muted/20 rounded-2xl h-12 focus-visible:ring-primary font-medium shadow-inner text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                        aria-label={showPassword ? "Hide new password" : "Show new password"}
+                      >
+                        {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    <Label htmlFor="confirmPassword" className="text-[10px] font-medium uppercase tracking-widest text-muted-foreground ml-1">Confirm New Password</Label>
+                    <div className="relative">
+                      <Lock className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground/50" />
+                      <Input
+                        id="confirmPassword"
+                        name="confirmPassword"
+                        type={showConfirmPassword ? "text" : "password"}
+                        value={confirmPasswordInput}
+                        onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                        autoComplete="new-password"
+                        placeholder="Re-enter new password"
+                        className="pl-12 pr-11 border-muted bg-muted/20 rounded-2xl h-12 focus-visible:ring-primary font-medium shadow-inner text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPassword((prev) => !prev)}
+                        className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                        aria-label={showConfirmPassword ? "Hide confirm password" : "Show confirm password"}
+                      >
+                        {showConfirmPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-2">
+                  <p className="text-[11px] text-muted-foreground">
+                    Required to verify your current password before updating. Minimum 6 characters.
+                  </p>
+                  <Button
+                    type="submit"
+                    disabled={saving}
+                    variant="outline"
+                    className="rounded-2xl h-11 px-6 font-semibold text-xs border-primary/30 text-primary hover:bg-primary/5 gap-2 shrink-0"
+                  >
+                    <ShieldCheck className="h-4 w-4" />
+                    <span>{saving ? "Saving..." : "Update Profile & Password"}</span>
+                  </Button>
                 </div>
               </div>
             </CardContent>

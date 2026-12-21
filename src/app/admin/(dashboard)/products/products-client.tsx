@@ -32,7 +32,7 @@ type Product = {
   category: { id: string; name: string }
   subcategory: { id: string; name: string } | null
   seller: { id: string; store: { name: string } | null; user: { name: string | null; email: string } }
-  variants: { id: string; name: string; sku: string | null; price: number; discount: number; stock: number; hasGst: boolean; returnType: string; returnDays: number | null; replacementAllowed: boolean }[]
+  variants: { id: string; name: string; sku: string | null; price: number; discount: number; stock: number; deliveryDays?: number; hasGst: boolean; returnType: string; returnDays: number | null; replacementAllowed: boolean }[]
   _count: { orderItems: number; reviews: number }
 }
 
@@ -488,6 +488,8 @@ export function ProductsClient() {
                 </TableHead>
                 <TableHead>Preview</TableHead>
                 <TableHead>Product details</TableHead>
+                <TableHead>Price &amp; Discount</TableHead>
+                <TableHead>Expected Delivery</TableHead>
                 <TableHead>Category / Subcategory</TableHead>
                 <TableHead>Seller / Store</TableHead>
                 <TableHead>Status</TableHead>
@@ -498,7 +500,7 @@ export function ProductsClient() {
             <TableBody>
               {data?.products?.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={8} className="text-center py-32">
+                  <TableCell colSpan={10} className="text-center py-32">
                     <div className="flex flex-col items-center gap-2 opacity-20">
                       <Package className="h-16 w-16" />
                       <p className="font-black uppercase tracking-[0.3em] text-sm">No products found</p>
@@ -534,6 +536,59 @@ export function ProductsClient() {
                         </div>
                       </TableCell>
                       <TableCell>
+                        {(() => {
+                          if (!product.variants || product.variants.length === 0) {
+                            return <span className="text-xs text-muted-foreground">—</span>
+                          }
+                          const v0 = product.variants[0]
+                          const bestDiscounted = product.variants.reduce((best, cur) => {
+                            const curPct = cur.price > 0 && cur.discount > 0 ? Math.round((cur.discount / cur.price) * 100) : 0
+                            const bestPct = best.price > 0 && best.discount > 0 ? Math.round((best.discount / best.price) * 100) : 0
+                            return curPct > bestPct ? cur : best
+                          }, v0)
+                          const displayVar = bestDiscounted
+                          const finalPrice = Math.max(0, displayVar.price - (displayVar.discount || 0))
+                          const pct = displayVar.price > 0 && (displayVar.discount || 0) > 0
+                            ? Math.round((displayVar.discount / displayVar.price) * 100)
+                            : 0
+                          return (
+                            <div className="flex flex-col gap-0.5">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-xs font-black text-emerald-700">{formatCurrency(finalPrice)}</span>
+                                {pct > 0 && (
+                                  <span className="text-[10px] text-muted-foreground line-through">{formatCurrency(displayVar.price)}</span>
+                                )}
+                              </div>
+                              {pct > 0 ? (
+                                <Badge variant="outline" className="w-fit rounded-full bg-rose-500/10 text-rose-600 border-rose-500/20 text-[9px] font-bold px-2 py-0">
+                                  -{pct}% ({formatCurrency(displayVar.discount)} off)
+                                </Badge>
+                              ) : (
+                                <span className="text-[10px] text-muted-foreground">No discount</span>
+                              )}
+                            </div>
+                          )
+                        })()}
+                      </TableCell>
+                      <TableCell>
+                        {(() => {
+                          if (!product.variants || product.variants.length === 0) {
+                            return <span className="text-xs text-muted-foreground">—</span>
+                          }
+                          const days = product.variants.map((v) => v.deliveryDays ?? 7)
+                          const minDays = Math.min(...days)
+                          const maxDays = Math.max(...days)
+                          const label = minDays === maxDays
+                            ? `${minDays} ${minDays === 1 ? "day" : "days"}`
+                            : `${minDays}–${maxDays} days`
+                          return (
+                            <Badge variant="outline" className="rounded-full bg-emerald-500/10 text-emerald-700 border-emerald-500/20 text-[10px] font-bold px-2.5 py-0.5">
+                              {label}
+                            </Badge>
+                          )
+                        })()}
+                      </TableCell>
+                      <TableCell>
                         <div className="flex flex-col text-xs font-semibold">
                           <span>{product.category.name}</span>
                           {product.subcategory && (
@@ -557,8 +612,13 @@ export function ProductsClient() {
                       </TableCell>
                       <TableCell className="text-right pr-8">
                         <div className="flex justify-end items-center gap-2">
-                          <Button size="icon" variant="outline" className="h-9 w-9 rounded-full border-muted hover:bg-blue-50 hover:text-blue-600 transition-all shadow-sm" onClick={() => setViewProduct(product)}>
+                          <Button size="icon" variant="outline" className="h-9 w-9 rounded-full border-muted hover:bg-blue-50 hover:text-blue-600 transition-all shadow-sm" onClick={() => setViewProduct(product)} title="View details">
                             <Eye className="h-4 w-4" />
+                          </Button>
+                          <Button size="icon" variant="outline" className="h-9 w-9 rounded-full border-muted hover:bg-amber-50 hover:text-amber-600 transition-all shadow-sm" asChild title="Edit product">
+                            <Link href={`/admin/products/${product.id}`}>
+                              <Pencil className="h-4 w-4" />
+                            </Link>
                           </Button>
                           <DeleteDialog
                             name={product.name}
@@ -645,29 +705,42 @@ export function ProductsClient() {
                         <TableHead className="text-[10px] uppercase font-bold py-3">Price</TableHead>
                         <TableHead className="text-[10px] uppercase font-bold py-3">Discount</TableHead>
                         <TableHead className="text-[10px] uppercase font-bold py-3">Final Price</TableHead>
+                        <TableHead className="text-[10px] uppercase font-bold py-3">Delivery</TableHead>
                         <TableHead className="text-[10px] uppercase font-bold py-3">Returns</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {viewProduct.variants.map((v) => (
-                        <TableRow key={v.id} className="text-xs border-b border-muted/10">
-                          <TableCell className="font-bold py-3.5 pl-4">{v.name}</TableCell>
-                          <TableCell className="font-mono text-muted-foreground font-semibold">{v.sku || "—"}</TableCell>
-                          <TableCell className="font-bold">{v.stock}</TableCell>
-                          <TableCell className="font-semibold text-muted-foreground line-through">{formatCurrency(v.price)}</TableCell>
-                          <TableCell className="font-bold text-red-500">-{formatCurrency(v.discount)}</TableCell>
-                          <TableCell className="font-black text-green-600">{formatCurrency(Math.max(0, v.price - v.discount))}</TableCell>
-                          <TableCell className="font-semibold">
-                            {v.returnType === "RETURNABLE" ? `${v.returnDays} days` : "Non-returnable"}
-                          </TableCell>
-                        </TableRow>
-                      ))}
+                      {viewProduct.variants.map((v) => {
+                        const pct = v.price > 0 && v.discount > 0 ? Math.round((v.discount / v.price) * 100) : 0
+                        const deliveryDays = v.deliveryDays ?? 7
+                        return (
+                          <TableRow key={v.id} className="text-xs border-b border-muted/10">
+                            <TableCell className="font-bold py-3.5 pl-4">{v.name}</TableCell>
+                            <TableCell className="font-mono text-muted-foreground font-semibold">{v.sku || "—"}</TableCell>
+                            <TableCell className="font-bold">{v.stock}</TableCell>
+                            <TableCell className={cn("font-semibold", v.discount > 0 ? "text-muted-foreground line-through" : "text-foreground")}>{formatCurrency(v.price)}</TableCell>
+                            <TableCell className="font-bold text-red-500">
+                              {v.discount > 0 ? `-${formatCurrency(v.discount)} (${pct}%)` : "—"}
+                            </TableCell>
+                            <TableCell className="font-black text-green-600">{formatCurrency(Math.max(0, v.price - v.discount))}</TableCell>
+                            <TableCell className="font-semibold text-emerald-700">
+                              {deliveryDays} {deliveryDays === 1 ? "day" : "days"}
+                            </TableCell>
+                            <TableCell className="font-semibold">
+                              {v.returnType === "RETURNABLE" ? `${v.returnDays} days` : "Non-returnable"}
+                            </TableCell>
+                          </TableRow>
+                        )
+                      })}
                     </TableBody>
                   </Table>
                 </div>
               </div>
 
-              <DialogFooter>
+              <DialogFooter className="gap-2">
+                <Button variant="outline" className="rounded-full px-6 font-semibold" asChild>
+                  <Link href={`/admin/products/${viewProduct.id}`}>Edit Product</Link>
+                </Button>
                 <Button className="rounded-full px-6 font-semibold" onClick={() => setViewProduct(null)}>Close</Button>
               </DialogFooter>
             </div>

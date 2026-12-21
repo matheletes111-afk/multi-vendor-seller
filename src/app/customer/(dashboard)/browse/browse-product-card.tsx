@@ -31,6 +31,8 @@ export type BrowseProduct = {
   stock: number
   isBrandedSeller: boolean
   estimatedDeliveryCharge?: number
+  defaultVariantId?: string | null
+  variants?: { id?: string }[]
   brand?: string | null
 }
 
@@ -157,6 +159,7 @@ export function BrowseProductCard({
         <div className="mt-auto border-t border-slate-100 p-2 sm:p-3 pt-1.5">
           <AddToCartButton
             productId={product.id}
+            productVariantId={product.defaultVariantId ?? product.variants?.[0]?.id ?? undefined}
             name={product.name}
             price={finalPrice}
             image={firstImage}
@@ -195,6 +198,7 @@ export function BrowseProductCard({
               </Button>
               <AddToCartButton
                 productId={product.id}
+                productVariantId={product.defaultVariantId ?? product.variants?.[0]?.id ?? undefined}
                 name={product.name}
                 price={finalPrice}
                 image={firstImage}

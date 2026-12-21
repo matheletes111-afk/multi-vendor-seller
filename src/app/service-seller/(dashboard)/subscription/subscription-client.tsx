@@ -47,7 +47,7 @@ export function ServiceSubscriptionClient() {
   const [appliedCoupons, setAppliedCoupons] = useState<Record<string, AppliedSellerCoupon | null>>({})
   const [activeTab, setActiveTab] = useState<"plans" | "history">("plans")
   const [selectedPlanForPayment, setSelectedPlanForPayment] = useState<Plan | null>(null)
-  const [selectedMethodForPayment, setSelectedMethodForPayment] = useState<"AFRIMONEY" | "FLOAT">("AFRIMONEY")
+  const [selectedMethodForPayment, setSelectedMethodForPayment] = useState<"AFRIMONEY" | "ORANGE_MONEY" | "FLOAT">("AFRIMONEY")
 
   const loadData = useCallback(async () => {
     try {
@@ -74,7 +74,7 @@ export function ServiceSubscriptionClient() {
     loadData()
   }, [loadData])
 
-  const handleOpenPayment = (plan: Plan, method: "AFRIMONEY" | "FLOAT" = "AFRIMONEY") => {
+  const handleOpenPayment = (plan: Plan, method: "AFRIMONEY" | "ORANGE_MONEY" | "FLOAT" = "AFRIMONEY") => {
     if (plan.price <= 0) return
     setSelectedMethodForPayment(method)
     setSelectedPlanForPayment(plan)
@@ -224,13 +224,20 @@ export function ServiceSubscriptionClient() {
                           <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 text-center">
                             {isCurrent ? "Extend / Queue Pack" : subscription ? "Switch / Recharge" : "Select Payment Method"}
                           </div>
-                          <div className="grid grid-cols-2 gap-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                             <Button
-                              className="h-11 rounded-xl font-bold uppercase tracking-wider text-[11px] bg-orange-600 hover:bg-orange-700 text-white shadow-sm flex items-center justify-center gap-1.5"
+                              className="h-11 rounded-xl font-bold uppercase tracking-wider text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center justify-center gap-1.5"
                               onClick={() => handleOpenPayment(plan, "AFRIMONEY")}
                             >
                               <Smartphone className="w-3.5 h-3.5" />
                               AfriMoney
+                            </Button>
+                            <Button
+                              className="h-11 rounded-xl font-bold uppercase tracking-wider text-[11px] bg-orange-500 hover:bg-orange-600 text-white shadow-sm flex items-center justify-center gap-1.5"
+                              onClick={() => handleOpenPayment(plan, "ORANGE_MONEY")}
+                            >
+                              <Smartphone className="w-3.5 h-3.5" />
+                              Orange Money
                             </Button>
                             <Button
                               className="h-11 rounded-xl font-bold uppercase tracking-wider text-[11px] bg-blue-600 hover:bg-blue-700 text-white shadow-sm flex items-center justify-center gap-1.5"

@@ -1,0 +1,534 @@
+================================================================================
+MEEEM MOBILE CUSTOMER - ORANGE MONEY SIERRA LEONE PAYMENT API SPECIFICATION
+================================================================================
+Document Version : 1.0.0
+Last Updated     : 2026-12-21
+Target Platform  : Meeem Mobile Customer App (iOS & Android)
+Base URL         : https://www.meeemsl.com (Production) / Localhost in Development
+Authorization    : Bearer <customer_jwt_token>
+Security Standard: All customer endpoints enforce Customer Role authorization.
+Gateway Covered  : Orange Money WebPay (Hosted OTP Checkout + Verify Polling)
+Wallet Mapping   : Customer Checkouts -> MAIN Wallet | Customer Ads -> GENERAL Wallet
+Coexistence Note : Operates alongside AfriMoney Mobile Money (Push USSD), Float
+                   (in-app / momo / card), and COD. All other pathways stay 100% intact.
+
+================================================================================
+0. OVERVIEW & HOSTED WEBPAY FLOW (HOW ORANGE MONEY DIFFERS FROM AFRIMONEY)
+================================================================================
+Unlike AfriMoney Push USSD (which requires `payerMsisdn` upfront and triggers a
+PIN prompt on the phone), Orange Money Sierra Leone uses a hosted WebPay OTP page:
+
+1. No `payerMsisdn` is required upfront when placing an order or paying an ad.
+   Simply send `paymentMethod: "ORANGE_MONEY"` (or hit `/pay-orangemoney`).
+2. Backend creates a WebPay session and returns:
+   - `omPaymentUrl` : Hosted Orange Money checkout URL (open in in-app browser)
+   - `omOrderId`    : Unique MEEEM-generated WebPay order ID (`OM_ORD_...`,
+                      `OM_FOOD_...`, `OM_HTL_...`, `OM_AD_...`)
+   - `omPayToken`   : 64-char WebPay session token (10-minute validity)
+   - `omCurrency`   : `"OUV"` (Sandbox) or `"SLE"` (Production)
+   - `requiresPaymentVerification`: `true` when `omPaymentUrl` is generated
+3. Open `omPaymentUrl` inside an in-app browser
+   (`ASWebAuthenticationSession` / Chrome Custom Tabs / WebView). Customer enters
+   their Orange Money number & OTP on Orange Money's hosted checkout page.
+4. WebPay redirects to the Return / Cancel URLs below when finished/cancelled:
+   - Return URL : https://www.meeemsl.com/payment/orangemoney/return?t=<ord|food|htl|ad>&id=<entityId>
+   - Cancel URL : https://www.meeemsl.com/payment/orangemoney/cancel?t=<ord|food|htl|ad>&id=<entityId>
+   Intercept URLs matching `/payment/orangemoney/return` or `/payment/orangemoney/cancel`,
+   close the in-app browser, and immediately call the matching `verify-payment?recheck=true`
+   endpoint (or wait on the 3-second poller) before updating the UI.
+
+================================================================================
+TABLE OF CONTENTS
+================================================================================
+1. High-Level Mobile Checkout & Polling Architecture
+2. Product & Service Orders Flow
+   2.1. Place Order (Checkout)
+   2.2. Payment Verification & Polling
+   2.3. Cancel Pending Order (Browser Close / Cancel URL / Timeout)
+   2.4. Order Details & Orders List Audit Fields
+3. Restaurant Food Orders Flow
+   3.1. Place Food Order
+   3.2. Verify Food Order Payment
+   3.3. Cancel Pending Food Order
+   3.4. Food Order Details & List Audit Fields
+4. Hotel Room Bookings Flow
+   4.1. Book Room
+   4.2. Verify Hotel Booking Payment
+   4.3. Cancel Pending Hotel Booking
+   4.4. Hotel Booking Details & List Audit Fields
+5. Customer Ads Management Flow
+   5.1. Pay / Retry Orange Money for Existing Ad
+   5.2. Verify Ad Payment Status
+6. Customer Price Breakdown & Privacy Guarantee
+7. Summary of Customer Endpoints Matrix
+8. Error Handling & HTTP Status Codes Reference
+
+================================================================================
+1. HIGH-LEVEL MOBILE CHECKOUT & POLLING ARCHITECTURE
+================================================================================
+When a customer selects "Orange Money" at checkout:
+1. Mobile App calls the checkout endpoint with `paymentMethod: "ORANGE_MONEY"`.
+2. Backend creates the record in `PENDING` status (`paymentStatus: "PENDING"`,
+   `settlementStatus: "ESCROW_HELD"`), creates the Orange Money WebPay link, and
+   returns `omPaymentUrl`, `omOrderId`, `omPayToken`, `omCurrency`, and
+   `requiresPaymentVerification: true`.
+   * Note on 100% Coupon Orders: If `couponCode` reduces `totalAmount` to `0`,
+     backend confirms the order immediately (`requiresPaymentVerification: false`,
+     `omPaymentUrl: null`) — skip opening the browser and go straight to Success.
+3. Preserve local cart until verification returns `paymentStatus === "COMPLETED"`.
+   Backend clears cart only upon payment confirmation.
+4. Poll the matching `verify-payment` GET endpoint every 3 seconds (up to 5 minutes
+   max; 10-minute WebPay token TTL). When the customer clicks "I Have Paid" /
+   "Re-check" or returns from the browser, pass `?recheck=true` on `verify-payment`.
+5. Wait until `paymentStatus === "COMPLETED" || status === "CONFIRMED"` before
+   showing the Order Success screen.
+6. If the customer cancels in the browser and abandons checkout (and verification
+   has not completed), call the matching `cancel-pending` POST endpoint to
+   release inventory, service slots, room availability, and coupons.
+
+================================================================================
+2. PRODUCT & SERVICE ORDERS FLOW
+================================================================================
+
+--------------------------------------------------------------------------------
+2.1. PLACE ORDER (CHECKOUT)
+--------------------------------------------------------------------------------
+Endpoint: POST /mobileapi/customer/checkout/place-order
+Auth    : Bearer <customer_token>
+Headers : Content-Type: application/json
+
+Request Body:
+{
+  "addressId": "<userAddressId>",
+  "paymentMethod": "ORANGE_MONEY",
+  "couponCode": "<optional>"
+}
+* Note: `payerMsisdn` is NOT required for `ORANGE_MONEY`.
+
+Success Response (200 OK):
+{
+  "success": true,
+  "orderIds": ["order_uuid_1234"],
+  "orders": [
+    {
+      "orderId": "order_uuid_1234",
+      "orderNumber": "ORD-2026-000123",
+      "sellerId": "MULTI",
+      "totalAmount": 250.00,
+      "itemCount": 2,
+      "couponCode": "SAVE10",
+      "couponDiscount": 25.00
+    }
+  ],
+  "paymentMethod": "ORANGE_MONEY",
+  "ussdPromptSent": false,
+  "requiresPaymentVerification": true,
+  "afriTxnId": null,
+  "flotPaymentLink": null,
+  "flotCode": null,
+  "ussdCode": null,
+  "flotPaymentType": "card",
+  "flotOrderId": null,
+  "omPaymentUrl": "https://webpayment-ow-sb.orange-money.com/payment/pay_token/...",
+  "omOrderId": "OM_ORD_...",
+  "omPayToken": "f5720dd90620...",
+  "omCurrency": "OUV",
+  "message": "Orange Money WebPay link generated...",
+  "shippingBreakup": { ... }
+}
+
+--------------------------------------------------------------------------------
+2.2. PAYMENT VERIFICATION & POLLING
+--------------------------------------------------------------------------------
+Endpoint: GET /mobileapi/customer/orders/{id}/verify-payment
+Auth    : Bearer <customer_token>
+Params  : id = Order ID (UUID)
+Query   : ?recheck=true (optional — forces gateway status re-check on manual tap
+          or return URL callback)
+
+Case A - Payment Completed:
+{
+  "success": true,
+  "paymentStatus": "COMPLETED",
+  "status": "CONFIRMED",
+  "paidAt": "2026-12-21T08:15:00.000Z",
+  "afriTxnId": null,
+  "flotOrderId": null,
+  "omOrderId": "OM_ORD_...",
+  "omTxnId": "MP261221.1315.A00012",
+  "paymentMethod": "ORANGE_MONEY"
+}
+
+Case B - Still Pending Verification:
+{
+  "success": false,
+  "paymentStatus": "PENDING",
+  "status": "PENDING",
+  "requiresVerification": true
+}
+
+Case C - Failed / Expired:
+{
+  "success": false,
+  "paymentStatus": "FAILED",
+  "status": "CANCELLED",
+  "requiresVerification": true
+}
+
+--------------------------------------------------------------------------------
+2.3. CANCEL PENDING ORDER (MODAL CLOSE / CANCEL URL / TIMEOUT)
+--------------------------------------------------------------------------------
+Endpoint: POST /mobileapi/customer/orders/{id}/cancel-pending
+Auth    : Bearer <customer_token>
+Params  : id = Order ID (UUID)
+
+Success Response (200 OK):
+{
+  "success": true,
+  "message": "Pending order cancelled and resources released."
+}
+
+Race-Condition Safety Guard:
+Before cancelling, backend runs a live check on Orange Money. If payment already
+succeeded on Orange Money, this endpoint does NOT cancel and instead returns:
+{
+  "success": false,
+  "message": "Order payment is already completed.",
+  "status": "CONFIRMED",
+  "paymentStatus": "COMPLETED"
+}
+-> Treat `paymentStatus === "COMPLETED"` as paid and navigate to Order Success!
+
+--------------------------------------------------------------------------------
+2.4. ORDER DETAILS & ORDERS LIST AUDIT FIELDS
+--------------------------------------------------------------------------------
+- Single Order Detail : GET /mobileapi/customer/orders/{id}
+- Product Detail      : GET /mobileapi/customer/orders/products/details/{id}
+- Service Detail      : GET /mobileapi/customer/orders/services/details/{id}
+- Orders List         : GET /mobileapi/customer/orders
+- Product Orders List : GET /mobileapi/customer/orders/products/list
+- Service Orders List : GET /mobileapi/customer/orders/services/list
+
+All responses include:
+{
+  "paymentMethod": "ORANGE_MONEY",
+  "paymentStatus": "COMPLETED",
+  "afriTxnId": null,
+  "flotOrderId": null,
+  "omOrderId": "OM_ORD_...",
+  "omTxnId": "MP261221.1315.A00012",
+  "omPaymentUrl": "https://webpayment-.../payment/pay_token/...",
+  "paidAt": "2026-12-21T08:15:00.000Z"
+}
+Display label recommendation: "Orange Money (Prepaid)" and reference
+`omTxnId || omOrderId`.
+
+================================================================================
+3. RESTAURANT FOOD ORDERS FLOW
+================================================================================
+
+--------------------------------------------------------------------------------
+3.1. PLACE FOOD ORDER
+--------------------------------------------------------------------------------
+Endpoint: POST /mobileapi/customer/foods/orders
+Auth    : Bearer <customer_token>
+Headers : Content-Type: application/json
+
+Request Body:
+{
+  "restaurantSellerId": "<restaurantSellerId>",
+  "items": [
+    { "foodItemId": "<foodItemId>", "quantity": 2 }
+  ],
+  "deliveryFullName": "John Doe",
+  "deliveryPhone": "+232771101211",
+  "deliveryAddressLine1": "15 Siaka Stevens St",
+  "deliveryAddressLine2": "",
+  "deliveryCity": "Freetown",
+  "deliveryState": "Western Area Urban",
+  "deliveryPostalCode": "00232",
+  "deliveryCountry": "Sierra Leone",
+  "couponCode": "<optional>",
+  "paymentMethod": "ORANGE_MONEY"
+}
+
+Success Response (201 Created):
+{
+  "success": true,
+  "message": "Order placed successfully",
+  "data": {
+    "id": "food_order_uuid_5678",
+    "orderNumber": "FOOD-2026-000045",
+    "status": "PENDING",
+    "paymentStatus": "PENDING",
+    "paymentMethod": "ORANGE_MONEY",
+    "totalAmount": 120.00,
+    "omOrderId": "OM_FOOD_...",
+    "omPaymentUrl": "https://webpayment-.../payment/pay_token/..."
+  },
+  "paymentMethod": "ORANGE_MONEY",
+  "ussdPromptSent": false,
+  "requiresPaymentVerification": true,
+  "afriTxnId": null,
+  "flotPaymentLink": null,
+  "flotCode": null,
+  "ussdCode": null,
+  "flotPaymentType": "card",
+  "flotOrderId": null,
+  "omPaymentUrl": "https://webpayment-.../payment/pay_token/...",
+  "omOrderId": "OM_FOOD_...",
+  "omPayToken": "f5720dd90620...",
+  "omCurrency": "OUV",
+  "messageDetail": "...",
+  "promptMessage": "..."
+}
+
+--------------------------------------------------------------------------------
+3.2. VERIFY FOOD ORDER PAYMENT
+--------------------------------------------------------------------------------
+Endpoint: GET /mobileapi/customer/foods/orders/{id}/verify-payment
+Auth    : Bearer <customer_token>
+Params  : id = FoodOrder ID (UUID)
+Query   : ?recheck=true (optional)
+
+Completed Response:
+{
+  "success": true,
+  "paymentStatus": "COMPLETED",
+  "status": "CONFIRMED",
+  "paidAt": "2026-12-21T08:20:00.000Z",
+  "omOrderId": "OM_FOOD_...",
+  "omTxnId": "MP261221.1320.A00018",
+  "paymentMethod": "ORANGE_MONEY"
+}
+
+--------------------------------------------------------------------------------
+3.3. CANCEL PENDING FOOD ORDER
+--------------------------------------------------------------------------------
+Endpoint: POST /mobileapi/customer/foods/orders/{id}/cancel-pending
+Auth    : Bearer <customer_token>
+Params  : id = FoodOrder ID (UUID)
+
+Success Response:
+{
+  "success": true,
+  "message": "Pending food order cancelled and resources released."
+}
+* Note: Includes live Orange Money race-condition check; returns `paymentStatus: "COMPLETED"`
+  with `success: false` if payment already completed.
+
+--------------------------------------------------------------------------------
+3.4. FOOD ORDER DETAILS & LIST AUDIT FIELDS
+--------------------------------------------------------------------------------
+- Detail : GET /mobileapi/customer/foods/orders/{id}
+- List   : GET /mobileapi/customer/foods/orders
+Both return `paymentMethod`, `paymentStatus`, `omOrderId`, `omTxnId`,
+`omPaymentUrl`, and `paidAt` per order.
+
+================================================================================
+4. HOTEL ROOM BOOKINGS FLOW
+================================================================================
+
+--------------------------------------------------------------------------------
+4.1. BOOK ROOM
+--------------------------------------------------------------------------------
+Endpoint: POST /mobileapi/customer/hotels/rooms/{id}/book
+Auth    : Bearer <customer_token>
+Params  : id = Room ID (UUID)
+Headers : Content-Type: application/json
+
+Request Body:
+{
+  "checkIn": "2026-12-25T00:00:00.000Z",
+  "checkOut": "2026-12-27T00:00:00.000Z",
+  "numberOfRooms": 1,
+  "guestName": "John Doe",
+  "guestPhone": "+232771101211",
+  "adults": 2,
+  "children": 0,
+  "couponCode": "<optional>",
+  "paymentMethod": "ORANGE_MONEY"
+}
+
+Success Response (200 OK):
+{
+  "success": true,
+  "message": "Orange Money payment link created",
+  "data": {
+    "id": "hotel_booking_uuid_9012",
+    "status": "PENDING",
+    "paymentMethod": "ORANGE_MONEY",
+    "paymentStatus": "PENDING",
+    "totalPrice": 450.00
+  },
+  "paymentMethod": "ORANGE_MONEY",
+  "ussdPromptSent": false,
+  "requiresPaymentVerification": true,
+  "afriTxnId": null,
+  "flotPaymentLink": null,
+  "flotCode": null,
+  "ussdCode": null,
+  "flotPaymentType": "card",
+  "flotOrderId": null,
+  "omPaymentUrl": "https://webpayment-.../payment/pay_token/...",
+  "omOrderId": "OM_HTL_...",
+  "omPayToken": "f5720dd90620...",
+  "omCurrency": "OUV",
+  "promptMessage": "Orange Money WebPay checkout link created. Complete payment to confirm your room booking."
+}
+
+--------------------------------------------------------------------------------
+4.2. VERIFY HOTEL BOOKING PAYMENT
+--------------------------------------------------------------------------------
+Endpoint: GET /mobileapi/customer/hotel-bookings/{id}/verify-payment
+Auth    : Bearer <customer_token>
+Params  : id = HotelBooking ID (UUID)
+Query   : ?recheck=true (optional)
+
+Completed Response:
+{
+  "success": true,
+  "paymentStatus": "COMPLETED",
+  "status": "CONFIRMED",
+  "paidAt": "2026-12-21T08:25:00.000Z",
+  "omOrderId": "OM_HTL_...",
+  "omTxnId": "MP261221.1325.A00022",
+  "paymentMethod": "ORANGE_MONEY"
+}
+
+--------------------------------------------------------------------------------
+4.3. CANCEL PENDING HOTEL BOOKING
+--------------------------------------------------------------------------------
+Endpoint: POST /mobileapi/customer/hotel-bookings/{id}/cancel-pending
+Auth    : Bearer <customer_token>
+Params  : id = HotelBooking ID (UUID)
+
+Success Response:
+{
+  "success": true,
+  "message": "Pending booking cancelled and room released."
+}
+* Note: Restores `RoomAvailability.bookedCount` and deletes `CouponUsage`, unless
+  live Orange Money check confirms payment already completed.
+
+--------------------------------------------------------------------------------
+4.4. HOTEL BOOKING DETAILS & LIST AUDIT FIELDS
+--------------------------------------------------------------------------------
+- Detail : GET /mobileapi/customer/hotel-bookings/{id}
+- List   : GET /mobileapi/customer/hotel-bookings
+Both return `paymentMethod`, `paymentStatus`, `omOrderId`, `omTxnId`,
+`omPaymentUrl`, and `paidAt`.
+
+================================================================================
+5. CUSTOMER ADS MANAGEMENT FLOW
+================================================================================
+
+--------------------------------------------------------------------------------
+5.1. PAY / RETRY ORANGE MONEY FOR EXISTING AD
+--------------------------------------------------------------------------------
+Endpoint: POST /mobileapi/customer/ads/{id}/pay-orangemoney
+Auth    : Bearer <customer_token>
+Params  : id = SellerAd ID (UUID)
+
+Request Body (Optional JSON):
+{
+  "forceNewToken": false // Set `true` to regenerate if 10-min WebPay token expired
+}
+
+Success Response (200 OK):
+{
+  "success": true,
+  "paid": false,
+  "adId": "ad_uuid_3344",
+  "omOrderId": "OM_AD_...",
+  "omPayToken": "f5720dd90620...",
+  "omPaymentUrl": "https://webpayment-.../payment/pay_token/...",
+  "currency": "OUV",
+  "reused": false,
+  "payableAmount": 50.00,
+  "paymentStatus": "PENDING",
+  "message": "...",
+  "data": {
+    "adId": "ad_uuid_3344",
+    "omOrderId": "OM_AD_...",
+    "omPayToken": "f5720dd90620...",
+    "omPaymentUrl": "https://webpayment-.../payment/pay_token/...",
+    "currency": "OUV",
+    "reused": false,
+    "payableAmount": 50.00,
+    "paymentStatus": "PENDING"
+  }
+}
+
+* Creating an Ad via POST /api/mobile/seller/admanagement/create:
+  If Customer App calls `/api/mobile/seller/admanagement/create` with
+  `paymentMethod: "ORANGE_MONEY"`, response returns `omPaymentUrl`, `omOrderId`,
+  `omPayToken`, and `paymentUrl` directly upon creation.
+
+--------------------------------------------------------------------------------
+5.2. VERIFY AD PAYMENT STATUS
+--------------------------------------------------------------------------------
+- Dedicated endpoint : GET /mobileapi/customer/ads/{id}/pay-orangemoney?recheck=true
+- Universal endpoint : GET /mobileapi/customer/ads/{id}/verify-payment?recheck=true
+Auth: Bearer <customer_token>
+
+Completed Response:
+{
+  "success": true,
+  "paid": true,
+  "title": "Summer Promo Banner",
+  "paymentStatus": "COMPLETED",
+  "paymentMethod": "ORANGE_MONEY",
+  "payableAmount": 50.00,
+  "totalBudget": 50.00,
+  "paidAt": "2026-12-21T08:30:00.000Z",
+  "omOrderId": "OM_AD_...",
+  "omPayToken": "f5720dd90620...",
+  "omPaymentUrl": "https://webpayment-.../payment/pay_token/...",
+  "omTxnId": "MP261221.1330.A00031",
+  "status": "PENDING_APPROVAL",
+  "data": { ... }
+}
+Check `paid === true || paymentStatus === "COMPLETED"`.
+
+================================================================================
+6. CUSTOMER PRICE BREAKDOWN & PRIVACY GUARANTEE
+================================================================================
+All customer endpoints strictly expose user-facing billing fields only
+(`subtotal`, `couponCode`, `couponDiscount`, `shipping`, `totalAmount`, `omOrderId`,
+`omTxnId`, `omPaymentUrl`, `paymentStatus`, `paidAt`). Platform commission rates
+and seller net payout figures are strictly omitted from all customer payloads.
+
+================================================================================
+7. SUMMARY OF CUSTOMER ENDPOINTS MATRIX
+================================================================================
+Action                    Method  Endpoint
+------------------------  ------  ----------------------------------------------------------
+Place Product/Svc Order   POST    /mobileapi/customer/checkout/place-order
+Verify Order Payment      GET     /mobileapi/customer/orders/{id}/verify-payment
+Cancel Pending Order      POST    /mobileapi/customer/orders/{id}/cancel-pending
+Order List / Details      GET     /mobileapi/customer/orders & /orders/{id}
+Place Food Order          POST    /mobileapi/customer/foods/orders
+Verify Food Payment       GET     /mobileapi/customer/foods/orders/{id}/verify-payment
+Cancel Pending Food       POST    /mobileapi/customer/foods/orders/{id}/cancel-pending
+Food List / Details       GET     /mobileapi/customer/foods/orders & /orders/{id}
+Book Hotel Room           POST    /mobileapi/customer/hotels/rooms/{id}/book
+Verify Hotel Payment      GET     /mobileapi/customer/hotel-bookings/{id}/verify-payment
+Cancel Pending Booking    POST    /mobileapi/customer/hotel-bookings/{id}/cancel-pending
+Booking List / Details    GET     /mobileapi/customer/hotel-bookings & /hotel-bookings/{id}
+Pay Existing Customer Ad  POST    /mobileapi/customer/ads/{id}/pay-orangemoney
+Verify Customer Ad (OM)   GET     /mobileapi/customer/ads/{id}/pay-orangemoney?recheck=true
+Verify Customer Ad (All)  GET     /mobileapi/customer/ads/{id}/verify-payment?recheck=true
+
+================================================================================
+8. ERROR HANDLING & HTTP STATUS CODES REFERENCE
+================================================================================
+- 400 Bad Request          : Invalid inputs, expired/invalid coupon, or WebPay
+                             initiation rejected by Orange Money.
+- 401 Unauthorized         : Missing or expired Bearer JWT token.
+- 403 Forbidden            : Authenticated user does not own the order/ad.
+- 404 Not Found            : Order, booking, food order, room, or ad not found.
+- 502 Bad Gateway          : Orange Money OAuth/WebPay API unreachable or failed
+                             during checkout initiation (pending order rolled back).
+- 500 Internal Server Error: Unexpected server exception.
+================================================================================

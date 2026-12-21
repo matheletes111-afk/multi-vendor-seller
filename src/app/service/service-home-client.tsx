@@ -1028,6 +1028,11 @@ function ServiceHomeContent() {
                               Featured
                             </Badge>
                           )}
+                          {service.basePrice != null && service.basePrice > 0 && (service.discount ?? 0) > 0 && (
+                            <Badge className="bg-red-600 text-[10px] font-extrabold text-white">
+                              -{Math.round(((service.discount ?? 0) / service.basePrice) * 100)}% OFF
+                            </Badge>
+                          )}
                         </div>
 
                         {/* Top Right Wishlist */}
@@ -1036,7 +1041,7 @@ function ServiceHomeContent() {
                             serviceId={service.id}
                             name={service.name}
                             image={coverImg}
-                            price={service.basePrice}
+                            price={service.basePrice != null ? Math.max(0, service.basePrice - (service.discount ?? 0)) : service.basePrice}
                           />
                         </div>
 
@@ -1075,27 +1080,40 @@ function ServiceHomeContent() {
                         )}
 
                         {/* Price & Action */}
-                        <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3">
-                          <div>
-                            <span className="text-[10px] font-semibold text-slate-400 block uppercase tracking-wider">Starting at</span>
-                            <div className="flex items-baseline gap-1">
-                              <span className="text-lg font-extrabold text-slate-900">
-                                {service.basePrice ? formatCurrency(service.basePrice) : "Custom Quote"}
-                              </span>
-                              {service.discount && service.discount > 0 ? (
-                                <span className="text-xs font-semibold text-emerald-600">
-                                  (Save {formatCurrency(service.discount)})
-                                </span>
-                              ) : null}
-                            </div>
-                          </div>
+                        {(() => {
+                          const hasBase = service.basePrice != null && service.basePrice > 0
+                          const discountAmt = service.discount ?? 0
+                          const hasDiscount = hasBase && discountAmt > 0 && service.basePrice! > discountAmt
+                          const finalPrice = service.basePrice != null ? Math.max(0, service.basePrice - discountAmt) : null
+                          return (
+                            <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 gap-2">
+                              <div>
+                                <span className="text-[10px] font-semibold text-slate-400 block uppercase tracking-wider">Starting at</span>
+                                <div className="flex flex-wrap items-baseline gap-1.5">
+                                  <span className="text-lg font-extrabold text-slate-900">
+                                    {finalPrice != null && service.basePrice ? formatCurrency(finalPrice) : "Custom Quote"}
+                                  </span>
+                                  {hasDiscount && (
+                                    <span className="text-xs text-slate-400 line-through">
+                                      {formatCurrency(service.basePrice!)}
+                                    </span>
+                                  )}
+                                  {hasDiscount && (
+                                    <span className="text-[11px] font-semibold text-emerald-600">
+                                      (Save {formatCurrency(discountAmt)})
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
 
-                          <Link href={`/service/${service.id}`}>
-                            <Button size="sm" className="rounded-xl bg-slate-900 font-bold text-white shadow-sm hover:bg-amber-500 hover:text-slate-950 transition-colors">
-                              Book Now
-                            </Button>
-                          </Link>
-                        </div>
+                              <Link href={`/service/${service.id}`}>
+                                <Button size="sm" className="rounded-xl bg-slate-900 font-bold text-white shadow-sm hover:bg-amber-500 hover:text-slate-950 transition-colors">
+                                  Book Now
+                                </Button>
+                              </Link>
+                            </div>
+                          )
+                        })()}
                       </CardContent>
                     </Card>
                   )

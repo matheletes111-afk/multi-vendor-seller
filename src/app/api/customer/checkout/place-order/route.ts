@@ -12,6 +12,7 @@ import { resolveCheckoutRegionForAddress } from "@/lib/ai-region-matcher"
 import { AFRIMONEY_POLLING_CONFIG, buildAfriMoneyExternalRef, getAfriMoneyConfig, initiateAfriMoneyPushUssd } from "@/lib/afrimoney"
 import { reconcileOrderPayment } from "@/lib/afrimoney-reconcile"
 import { createFlotPaymentLink, normalizeFlotPaymentType } from "@/lib/flot"
+import { buildOrangeMoneyOrderId, buildOrangeMoneyUrls, createOrangeMoneyWebPayment, getOrangeMoneyConfig } from "@/lib/orangemoney"
 import { resolveCheckoutOrderCoords } from "@/lib/order-location"
 import { logPaymentEvent } from "@/lib/payment-logger"
 
@@ -114,9 +115,11 @@ export async function POST(request: NextRequest) {
   const requestedPaymentMethod =
     payload.paymentMethod === "AFRIMONEY"
       ? "AFRIMONEY"
-      : payload.paymentMethod === "FLOAT"
-        ? "FLOAT"
-        : "COD"
+      : payload.paymentMethod === "ORANGE_MONEY"
+        ? "ORANGE_MONEY"
+        : payload.paymentMethod === "FLOAT"
+          ? "FLOAT"
+          : "COD"
   const flotPaymentType = normalizeFlotPaymentType(payload.flotPaymentType ?? payload.paymentType, "card")
   const payerMsisdn = typeof payload.payerMsisdn === "string" ? payload.payerMsisdn.trim() : ""
 
@@ -434,7 +437,12 @@ export async function POST(request: NextRequest) {
             gstAmount: row.item.totalGst,
             subtotalInclGst: itemData.lineTotalInclGst,
             itemStatus: "PENDING",
-            settlementStatus: (requestedPaymentMethod === "AFRIMONEY" || requestedPaymentMethod === "FLOAT") ? "ESCROW_HELD" : "PENDING",
+            settlementStatus:
+              requestedPaymentMethod === "AFRIMONEY" ||
+              requestedPaymentMethod === "FLOAT" ||
+              requestedPaymentMethod === "ORANGE_MONEY"
+                ? "ESCROW_HELD"
+                : "PENDING",
             shippingAmount: itemData.itemShippingAmount,
             commissionAmount: itemData.commAmt,
             commissionRateSnapshot: itemData.rate,
@@ -482,6 +490,10 @@ export async function POST(request: NextRequest) {
   let flotPaymentLink: string | null = null
   let flotCode: string | null = null
   let flotOrderId: string | null = null
+  let omPaymentUrl: string | null = null
+  let omOrderId: string | null = null
+  let omPayToken: string | null = null
+  let omCurrency: string | undefined = undefined
 
   await logPaymentEvent({
     paymentSection: "ORDER",
@@ -508,7 +520,12 @@ export async function POST(request: NextRequest) {
     request,
   })
 
-  if ((requestedPaymentMethod === "AFRIMONEY" || requestedPaymentMethod === "FLOAT") && totalAmount <= 0) {
+  if (
+    (requestedPaymentMethod === "AFRIMONEY" ||
+      requestedPaymentMethod === "FLOAT" ||
+      requestedPaymentMethod === "ORANGE_MONEY") &&
+    totalAmount <= 0
+  ) {
     await reconcileOrderPayment(order.id, {
       outcome: "COMPLETED",
       method: requestedPaymentMethod,
@@ -755,6 +772,118 @@ export async function POST(request: NextRequest) {
         { status: 502 }
       )
     }
+  } else if (requestedPaymentMethod === "ORANGE_MONEY") {
+    const mainConfig = getOrangeMoneyConfig("MAIN")
+    const externalOrderId = buildOrangeMoneyOrderId("ORD", order.id)
+    const urls = buildOrangeMoneyUrls({ type: "ord", entityId: order.id })
+    const webPayRes = await createOrangeMoneyWebPayment(
+      {
+        orderId: externalOrderId,
+        amount: totalAmount,
+        returnUrl: urls.returnUrl,
+        cancelUrl: urls.cancelUrl,
+        notifUrl: urls.notifUrl,
+        reference: `MEEEM ${order.orderNumber}`,
+        lang: "en",
+      },
+      mainConfig
+    )
+
+    if (!webPayRes.success || !webPayRes.payToken || !webPayRes.paymentUrl) {
+      await logPaymentEvent({
+        paymentSection: "ORDER",
+        entityId: order.id,
+        entityRef: order.orderNumber,
+        orderId: order.id,
+        userId: session.user.id,
+        gateway: "ORANGE_MONEY",
+        accountBucket: "MAIN",
+        eventType: "GATEWAY_REJECTED",
+        status: "FAILED",
+        previousStatus: "INITIATED",
+        source: "Web Checkout",
+        channel: "WEB",
+        amount: totalAmount,
+        currency: mainConfig.currency,
+        omOrderId: externalOrderId,
+        httpStatus: webPayRes.httpStatus,
+        gatewayStatusCode: webPayRes.errorCode || String(webPayRes.httpStatus),
+        durationMs: webPayRes.durationMs,
+        errorReason: webPayRes.errorMessage || "Orange Money WebPay initiation failed",
+        responsePayload: webPayRes.raw,
+        request,
+      })
+      for (const row of normalizedItems) {
+        if (row.item.productVariantId) {
+          await prisma.productVariant
+            .update({
+              where: { id: row.item.productVariantId },
+              data: { stock: { increment: row.item.quantity } },
+            })
+            .catch(() => null)
+        }
+        if (row.item.serviceSlotId) {
+          await prisma.serviceSlot
+            .update({
+              where: { id: row.item.serviceSlotId },
+              data: { isBooked: false },
+            })
+            .catch(() => null)
+        }
+      }
+      await prisma.couponUsage.deleteMany({ where: { orderId: order.id } }).catch(() => null)
+      await prisma.order.delete({ where: { id: order.id } }).catch(() => null)
+      return NextResponse.json(
+        { error: webPayRes.errorMessage || "Orange Money payment initiation failed. Please try again." },
+        { status: 502 }
+      )
+    }
+
+    omPaymentUrl = webPayRes.paymentUrl
+    omOrderId = webPayRes.orderId
+    omPayToken = webPayRes.payToken
+    omCurrency = webPayRes.currency
+    pushMessage = "Orange Money WebPay checkout link created. Please complete payment to confirm your order."
+
+    await prisma.order.update({
+      where: { id: order.id },
+      data: {
+        paymentMethod: "ORANGE_MONEY",
+        omOrderId: webPayRes.orderId,
+        omPayToken: webPayRes.payToken,
+        omNotifToken: webPayRes.notifToken,
+        omPaymentUrl: webPayRes.paymentUrl,
+        omMerchantWallet: mainConfig.channelMsisdn || null,
+        omAmountSent: webPayRes.amountSent,
+        accountBucket: "MAIN",
+      },
+    })
+
+    await logPaymentEvent({
+      paymentSection: "ORDER",
+      entityId: order.id,
+      entityRef: order.orderNumber,
+      orderId: order.id,
+      userId: session.user.id,
+      gateway: "ORANGE_MONEY",
+      accountBucket: "MAIN",
+      merchantWallet: mainConfig.channelMsisdn || null,
+      eventType: "HOLD_PENDING",
+      status: "PENDING",
+      previousStatus: "INITIATED",
+      source: "Web Checkout",
+      channel: "WEB",
+      amount: totalAmount,
+      currency: webPayRes.currency,
+      omOrderId: webPayRes.orderId,
+      omPayToken: webPayRes.payToken,
+      httpStatus: webPayRes.httpStatus,
+      gatewayStatusCode: String(webPayRes.httpStatus),
+      durationMs: webPayRes.durationMs,
+      message: "Orange Money WebPay link created and awaiting customer payment",
+      responsePayload: { ...webPayRes.raw, notif_token: undefined },
+      request,
+    })
   }
 
   // ── Payment & Cleanup ───────────────────────────────────────────────────────
@@ -764,7 +893,7 @@ export async function POST(request: NextRequest) {
       amount: totalAmount,
       status: "PENDING",
       method: requestedPaymentMethod,
-      gatewayReferenceId: flotOrderId || afriTxnId || null,
+      gatewayReferenceId: flotOrderId || afriTxnId || omOrderId || null,
     },
   })
 
@@ -819,7 +948,7 @@ export async function POST(request: NextRequest) {
     ...response,
     paymentMethod: requestedPaymentMethod,
     ussdPromptSent,
-    requiresPaymentVerification: ussdPromptSent,
+    requiresPaymentVerification: ussdPromptSent || Boolean(omPaymentUrl),
     ...(ussdPromptSent
       ? {
           pollingTimeoutSeconds: AFRIMONEY_POLLING_CONFIG.timeoutSeconds,
@@ -832,6 +961,10 @@ export async function POST(request: NextRequest) {
     ussdCode: flotCode,
     flotPaymentType,
     flotOrderId,
+    omPaymentUrl,
+    omOrderId,
+    omPayToken,
+    omCurrency,
     message: pushMessage,
     shippingBreakup,
   })
