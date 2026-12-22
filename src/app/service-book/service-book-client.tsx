@@ -580,7 +580,7 @@ export function ServiceBookClient({
               )}
             </section>
 
-            <section className="min-w-0">
+            <section className="hidden min-w-0">
               <h2 className="flex items-center gap-2 text-base font-semibold text-slate-800 sm:text-lg">
                 <Banknote className="h-4 w-4 shrink-0 sm:h-5 sm:w-5" />
                 Payment
@@ -660,7 +660,7 @@ export function ServiceBookClient({
                   <span>Total</span>
                   <span>{displayPrice != null ? formatCurrency(Math.max(0, displayPrice - (appliedCoupon?.discountAmount || 0))) : "—"}</span>
                 </div>
-                <p className="text-[10px] text-slate-500 sm:text-xs">COD: pay on delivery.</p>
+                <p className="hidden text-[10px] text-slate-500 sm:text-xs">COD: pay on delivery.</p>
                 <Button
                   className="mt-4 w-full min-h-11 sm:min-h-12"
                   size="lg"

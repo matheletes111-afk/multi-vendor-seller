@@ -242,13 +242,13 @@ export function MonthlyBarChart({ data }: MonthlyBarChartProps) {
               </div>
               <div>
                 <CardTitle className="text-lg sm:text-xl font-bold tracking-tight text-foreground flex items-center gap-2">
-                  Monthly Performance & Activity Analytics
+                  Monthly Sales &amp; Activity Report
                   <Badge variant="outline" className="text-[11px] font-semibold rounded-full px-2 py-0.5 border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-400">
-                    Graphical Bars
+                    Monthly Chart
                   </Badge>
                 </CardTitle>
                 <CardDescription className="text-xs text-muted-foreground mt-0.5">
-                  Monthly revenue breakdown and individual counts for Product, Service, Restaurant, Hotel sellers & Riders fleet.
+                  Compare month-by-month customer sales, order counts, and new sellers or riders who joined.
                 </CardDescription>
               </div>
             </div>
@@ -268,7 +268,7 @@ export function MonthlyBarChart({ data }: MonthlyBarChartProps) {
                 }`}
               >
                 <NleIcon className="h-3.5 text-emerald-500 text-[10px]" />
-                <span>Monthly Revenue</span>
+                <span>Monthly Sales</span>
               </button>
               <button
                 type="button"
@@ -280,7 +280,7 @@ export function MonthlyBarChart({ data }: MonthlyBarChartProps) {
                 }`}
               >
                 <Layers className="h-3.5 w-3.5 text-indigo-500" />
-                <span>Individual Counts</span>
+                <span>Order &amp; Item Counts</span>
               </button>
             </div>
 
@@ -308,16 +308,16 @@ export function MonthlyBarChart({ data }: MonthlyBarChartProps) {
         <div className="flex items-center justify-between gap-3 pt-3 flex-wrap border-t border-border/40 mt-1">
           <div className="flex items-center gap-1.5 flex-wrap">
             <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider mr-1 flex items-center gap-1">
-              <Filter className="h-3 w-3" /> Focus Category:
+              <Filter className="h-3 w-3" /> Show:
             </span>
 
             {[
-              { key: "ALL", label: "All Ecosystem", icon: Users },
-              { key: "PRODUCT", label: "Product Sellers & Goods", icon: Package },
-              { key: "SERVICE", label: "Service Sellers & Bookings", icon: Wrench },
-              { key: "RESTAURANT", label: "Restaurant Sellers & Foods", icon: UtensilsCrossed },
-              { key: "HOTEL", label: "Hotel Sellers & Stays", icon: Building2 },
-              { key: "RIDER", label: "Riders & Deliveries", icon: Bike },
+              { key: "ALL", label: "All Categories", icon: Users },
+              { key: "PRODUCT", label: "Products & Goods", icon: Package },
+              { key: "SERVICE", label: "Services", icon: Wrench },
+              { key: "RESTAURANT", label: "Restaurants & Food", icon: UtensilsCrossed },
+              { key: "HOTEL", label: "Hotels & Stays", icon: Building2 },
+              { key: "RIDER", label: "Delivery Riders", icon: Bike },
             ].map((cat) => {
               const isSelected = category === cat.key
               const Icon = cat.icon
@@ -487,46 +487,62 @@ export function MonthlyBarChart({ data }: MonthlyBarChartProps) {
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 pt-2 border-t border-border/60">
           <div className="p-4 rounded-2xl bg-muted/40 border border-border/50 space-y-1">
             <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block">
-              Period Total
+              Total in Selected Period
             </span>
             <div className="text-xl sm:text-2xl font-black text-foreground">
               {metricType === "revenue" ? formatCurrency(periodTotal) : periodTotal.toLocaleString()}
             </div>
             <p className="text-[10px] text-muted-foreground">
-              {metricType === "revenue" ? "Selected Category Revenue" : "Selected Category Counts"}
+              {metricType === "revenue"
+                ? "Total sales & fees in this date range"
+                : "Total orders & items in this date range"}
             </p>
           </div>
 
           <div className="p-4 rounded-2xl bg-muted/40 border border-border/50 space-y-1">
             <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block">
-              Monthly Average
+              Average Per Month
             </span>
             <div className="text-xl sm:text-2xl font-black text-indigo-600 dark:text-indigo-400">
               {metricType === "revenue"
                 ? formatCurrency(chartItems.length > 0 ? periodTotal / chartItems.length : 0)
                 : Math.round(chartItems.length > 0 ? periodTotal / chartItems.length : 0).toLocaleString()}
             </div>
-            <p className="text-[10px] text-muted-foreground">Average per month ({timeframe})</p>
+            <p className="text-[10px] text-muted-foreground">
+              Average across {chartItems.length} {chartItems.length === 1 ? "month" : "months"}
+            </p>
           </div>
 
           <div className="p-4 rounded-2xl bg-muted/40 border border-border/50 space-y-1">
             <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block">
-              Peak Month Volume
+              Highest Month
             </span>
             <div className="text-xl sm:text-2xl font-black text-purple-600 dark:text-purple-400">
               {peakMonth ? (metricType === "revenue" ? formatCurrency(peakMonth.primaryValue) : peakMonth.primaryValue.toLocaleString()) : "—"}
             </div>
-            <p className="text-[10px] text-muted-foreground">{peakMonth ? peakMonth.label : "Highest month"}</p>
+            <p className="text-[10px] text-muted-foreground">
+              {peakMonth ? `Best month: ${peakMonth.label}` : "No sales recorded yet"}
+            </p>
           </div>
 
           <div className="p-4 rounded-2xl bg-muted/40 border border-border/50 space-y-1">
             <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider block">
-              Fleet & Onboarding
+              New Sellers &amp; Riders
             </span>
-            <div className="text-xl sm:text-2xl font-black text-teal-600 dark:text-teal-400">
-              +{filteredData.reduce((acc, d) => acc + d.newRiders + d.totalNewSellers, 0)}
-            </div>
-            <p className="text-[10px] text-muted-foreground">New sellers & riders in period</p>
+            {(() => {
+              const newSellers = filteredData.reduce((acc, d) => acc + d.totalNewSellers, 0)
+              const newRiders = filteredData.reduce((acc, d) => acc + d.newRiders, 0)
+              return (
+                <>
+                  <div className="text-xl sm:text-2xl font-black text-teal-600 dark:text-teal-400">
+                    +{(newSellers + newRiders).toLocaleString()}
+                  </div>
+                  <p className="text-[10px] text-muted-foreground">
+                    {newSellers} sellers + {newRiders} riders joined in period
+                  </p>
+                </>
+              )
+            })()}
           </div>
         </div>
 
@@ -534,11 +550,13 @@ export function MonthlyBarChart({ data }: MonthlyBarChartProps) {
         <div className="flex items-center justify-center gap-6 pt-1 flex-wrap text-xs text-muted-foreground">
           <div className="flex items-center gap-2">
             <div className={`h-3 w-3 rounded-md ${categoryTheme.barGradient}`} />
-            <span className="capitalize">{category.toLowerCase()} {metricType}</span>
+            <span className="capitalize">
+              {category === "ALL" ? "All categories" : category.toLowerCase()} {metricType === "revenue" ? "sales" : "counts"}
+            </span>
           </div>
           <div className="flex items-center gap-2">
             <div className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span>Database live synchronized</span>
+            <span>Updated live from database</span>
           </div>
         </div>
       </CardContent>

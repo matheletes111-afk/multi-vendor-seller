@@ -13,6 +13,29 @@ export async function GET() {
     const now = new Date()
     const startMonth = new Date(now.getFullYear(), now.getMonth() - 11, 1)
 
+    // Exclude cancelled, refunded, failed, and abandoned online payment attempts from sales & GMV
+    const validOrderWhere = {
+      status: { notIn: ["CANCELLED" as const, "REFUNDED" as const] },
+      paymentStatus: { notIn: ["FAILED" as const, "REFUNDED" as const] },
+      NOT: {
+        AND: [
+          { paymentMethod: { in: ["AFRIMONEY", "FLOAT", "ORANGE_MONEY"] } },
+          { paymentStatus: "PENDING" as const },
+        ],
+      },
+    }
+
+    const validHotelBookingWhere = {
+      status: { notIn: ["CANCELLED", "REFUNDED"] },
+      paymentStatus: { notIn: ["FAILED" as const, "REFUNDED" as const] },
+      NOT: {
+        AND: [
+          { paymentMethod: { in: ["AFRIMONEY", "FLOAT", "ORANGE_MONEY"] } },
+          { paymentStatus: "PENDING" as const },
+        ],
+      },
+    }
+
     const [
       totalProductSellers,
       totalServiceSellers,
@@ -77,13 +100,13 @@ export async function GET() {
       prisma.rider.count(),
       prisma.rider.count({ where: { isApproved: true, isSuspended: false } }),
       prisma.rider.count({ where: { isApproved: false } }),
-      prisma.order.count(),
-      prisma.foodOrder.count(),
-      prisma.hotelBooking.count(),
+      prisma.order.count({ where: validOrderWhere }),
+      prisma.foodOrder.count({ where: validOrderWhere }),
+      prisma.hotelBooking.count({ where: validHotelBookingWhere }),
       prisma.sellerAd.aggregate({ _sum: { spentAmount: true } }),
-      prisma.order.aggregate({ _sum: { totalAmount: true } }),
-      prisma.foodOrder.aggregate({ _sum: { totalAmount: true } }),
-      prisma.hotelBooking.aggregate({ _sum: { totalPrice: true } }),
+      prisma.order.aggregate({ where: validOrderWhere, _sum: { totalAmount: true } }),
+      prisma.foodOrder.aggregate({ where: validOrderWhere, _sum: { totalAmount: true } }),
+      prisma.hotelBooking.aggregate({ where: validHotelBookingWhere, _sum: { totalPrice: true } }),
       prisma.subscription.findMany({ select: { id: true, paidPrice: true, createdAt: true, plan: { select: { price: true } } } }),
       prisma.hotelSubscription.findMany({ select: { id: true, paidPrice: true, createdAt: true, plan: { select: { price: true } } } }),
       prisma.restaurantSubscription.findMany({ select: { id: true, paidPrice: true, createdAt: true, plan: { select: { price: true } } } }),
@@ -94,9 +117,9 @@ export async function GET() {
         },
         select: { id: true, paidPrice: true, createdAt: true, paidAt: true },
       }),
-      prisma.order.findMany({ where: { createdAt: { gte: startMonth } }, select: { totalAmount: true, createdAt: true } }),
-      prisma.foodOrder.findMany({ where: { createdAt: { gte: startMonth } }, select: { totalAmount: true, createdAt: true } }),
-      prisma.hotelBooking.findMany({ where: { createdAt: { gte: startMonth } }, select: { totalPrice: true, createdAt: true } }),
+      prisma.order.findMany({ where: { createdAt: { gte: startMonth }, ...validOrderWhere }, select: { totalAmount: true, createdAt: true } }),
+      prisma.foodOrder.findMany({ where: { createdAt: { gte: startMonth }, ...validOrderWhere }, select: { totalAmount: true, createdAt: true } }),
+      prisma.hotelBooking.findMany({ where: { createdAt: { gte: startMonth }, ...validHotelBookingWhere }, select: { totalPrice: true, createdAt: true } }),
       prisma.sellerAd.findMany({ where: { createdAt: { gte: startMonth } }, select: { spentAmount: true, createdAt: true } }),
       prisma.seller.findMany({ where: { createdAt: { gte: startMonth } }, select: { type: true, createdAt: true } }),
       prisma.hotelSeller.findMany({ where: { createdAt: { gte: startMonth } }, select: { createdAt: true } }),

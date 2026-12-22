@@ -134,7 +134,7 @@ function CheckoutContent() {
   const [submittingOrder, setSubmittingOrder] = useState(false)
   const [errorMessage, setErrorMessage] = useState("")
 
-  const [paymentMethod, setPaymentMethod] = useState<"COD" | "AFRIMONEY" | "ORANGE_MONEY" | "FLOAT">("COD")
+  const [paymentMethod, setPaymentMethod] = useState<"COD" | "AFRIMONEY" | "ORANGE_MONEY" | "FLOAT">("AFRIMONEY")
   const selectedFoodAddress = addresses.find((a) => a.id === selectedAddressId)
   const validFoodAddressPhone = sanitizeAfriMoneyCandidate(selectedFoodAddress?.phone)
   const validFoodFormPhone = sanitizeAfriMoneyCandidate(phone)
@@ -349,7 +349,7 @@ function CheckoutContent() {
         }
         setWaitingForAfriMoney(false)
         setSubmittingOrder(false)
-        setErrorMessage("AfriMoney payment was declined or failed. Please check your balance or try Cash on Delivery.")
+        setErrorMessage("AfriMoney payment was declined or failed. Please check your balance or try another payment method.")
       }
     } catch (err) {
       console.warn("Food order AfriMoney status check error:", err)
@@ -624,7 +624,7 @@ function CheckoutContent() {
                 }
                 setWaitingForAfriMoney(false)
                 setSubmittingOrder(false)
-                setErrorMessage("AfriMoney payment was declined or failed. Please check your balance or try Cash on Delivery.")
+                setErrorMessage("AfriMoney payment was declined or failed. Please check your balance or try another payment method.")
                 return
               }
             } catch (err) {
@@ -638,7 +638,7 @@ function CheckoutContent() {
               }
               const alreadyCompleted = await handleCancelAfriMoney(orderId)
               if (!alreadyCompleted) {
-                setErrorMessage("AfriMoney payment prompt timed out after 5 minutes. Please try again or choose Cash on Delivery.")
+                setErrorMessage("AfriMoney payment prompt timed out after 5 minutes. Please try again or try another payment method.")
               }
             }
           }, AFRIMONEY_POLL_INTERVAL_MS)
@@ -1270,7 +1270,7 @@ function CheckoutContent() {
                   <button
                     type="button"
                     onClick={() => setPaymentMethod("COD")}
-                    className={`flex items-center gap-2 p-2.5 rounded-xl border text-left transition-all ${
+                    className={`hidden items-center gap-2 p-2.5 rounded-xl border text-left transition-all ${
                       paymentMethod === "COD"
                         ? "border-amber-500 bg-amber-50/70 ring-2 ring-amber-400/40"
                         : "border-slate-200 bg-white hover:bg-slate-50"
