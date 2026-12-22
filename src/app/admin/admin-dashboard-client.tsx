@@ -536,7 +536,7 @@ export function AdminDashboardClient() {
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-2">
             <NleIcon className="h-4 text-emerald-600 text-xs" />
-            Financial Performance & Marketplace Turnover
+            Earnings &amp; Total Customer Sales
           </h2>
         </div>
 
@@ -548,9 +548,9 @@ export function AdminDashboardClient() {
                 <div>
                   <CardTitle className="text-base font-bold flex items-center gap-2 text-foreground">
                     <NleIcon className="h-5 text-emerald-500 text-xs" />
-                    Platform Direct Revenue
+                    Platform Earnings
                   </CardTitle>
-                  <CardDescription className="text-xs font-medium">Subscriptions & direct ad revenues</CardDescription>
+                  <CardDescription className="text-xs font-medium">Seller plan fees + ad income</CardDescription>
                 </div>
                 <div className="p-2.5 bg-emerald-500/10 text-emerald-600 rounded-2xl group-hover:scale-110 transition-transform flex items-center justify-center">
                   <NleIcon className="h-5 text-xs" />
@@ -561,7 +561,7 @@ export function AdminDashboardClient() {
               <div className="text-3xl sm:text-4xl font-black text-emerald-600 dark:text-emerald-400">
                 {formatCurrency(totalRevenue)}
               </div>
-              <p className="text-[11px] text-muted-foreground mt-1">Platform retained net revenue</p>
+              <p className="text-[11px] text-muted-foreground mt-1">Total money earned directly by MEEEM</p>
             </CardContent>
           </Card>
 
@@ -572,9 +572,9 @@ export function AdminDashboardClient() {
                 <div>
                   <CardTitle className="text-base font-bold flex items-center gap-2 text-foreground">
                     <CreditCard className="h-5 w-5 text-blue-500" />
-                    Subscription Revenue
+                    Seller Plan Fees
                   </CardTitle>
-                  <CardDescription className="text-xs font-medium">Income from vendor plan tiers</CardDescription>
+                  <CardDescription className="text-xs font-medium">Money paid for seller plans</CardDescription>
                 </div>
                 <div className="p-2.5 bg-blue-500/10 text-blue-600 rounded-2xl group-hover:scale-110 transition-transform">
                   <CreditCard className="h-5 w-5" />
@@ -585,7 +585,7 @@ export function AdminDashboardClient() {
               <div className="text-3xl sm:text-4xl font-black text-blue-600 dark:text-blue-400">
                 {formatCurrency(subscriptionRevenue)}
               </div>
-              <p className="text-[11px] text-muted-foreground mt-1">Across all registered seller plans</p>
+              <p className="text-[11px] text-muted-foreground mt-1">Total paid across all seller subscriptions</p>
             </CardContent>
           </Card>
 
@@ -596,9 +596,9 @@ export function AdminDashboardClient() {
                 <div>
                   <CardTitle className="text-base font-bold flex items-center gap-2 text-foreground">
                     <NleIcon variant="badge" className="h-5 text-orange-500 text-[10px]" />
-                    Ad Promotion Revenue
+                    Ad Earnings
                   </CardTitle>
-                  <CardDescription className="text-xs font-medium">Income from sponsored placements</CardDescription>
+                  <CardDescription className="text-xs font-medium">Money paid for sponsored ads</CardDescription>
                 </div>
                 <div className="p-2.5 bg-orange-500/10 text-orange-600 rounded-2xl group-hover:scale-110 transition-transform flex items-center justify-center">
                   <NleIcon variant="badge" className="h-5 text-[10px]" />
@@ -609,7 +609,7 @@ export function AdminDashboardClient() {
               <div className="text-3xl sm:text-4xl font-black text-orange-600 dark:text-orange-400">
                 {formatCurrency(adRevenue)}
               </div>
-              <p className="text-[11px] text-muted-foreground mt-1">Paid ad campaigns & impressions</p>
+              <p className="text-[11px] text-muted-foreground mt-1">From paid product &amp; store promotions</p>
             </CardContent>
           </Card>
 
@@ -620,9 +620,9 @@ export function AdminDashboardClient() {
                 <div>
                   <CardTitle className="text-base font-bold flex items-center gap-2 text-foreground">
                     <TrendingUp className="h-5 w-5 text-indigo-500" />
-                    Gross Volume (GMV)
+                    Total Customer Sales
                   </CardTitle>
-                  <CardDescription className="text-xs font-medium">Total marketplace transactions</CardDescription>
+                  <CardDescription className="text-xs font-medium">Valid orders &amp; bookings total</CardDescription>
                 </div>
                 <div className="p-2.5 bg-indigo-500/10 text-indigo-600 rounded-2xl group-hover:scale-110 transition-transform">
                   <TrendingUp className="h-5 w-5" />
@@ -633,7 +633,7 @@ export function AdminDashboardClient() {
               <div className="text-3xl sm:text-4xl font-black text-indigo-600 dark:text-indigo-400">
                 {formatCurrency(grossMerchandiseValue)}
               </div>
-              <p className="text-[11px] text-muted-foreground mt-1">E-comm goods, food & hotel bookings</p>
+              <p className="text-[11px] text-muted-foreground mt-1">Products, food &amp; hotels (excl. cancelled/failed)</p>
             </CardContent>
           </Card>
         </div>

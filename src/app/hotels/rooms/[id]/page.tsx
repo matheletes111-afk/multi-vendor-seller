@@ -74,7 +74,7 @@ export default function RoomBookingPage() {
   const [bookingError, setBookingError] = useState<string | null>(null)
   const [bookingSuccess, setBookingSuccess] = useState<any>(null)
 
-  const [paymentMethod, setPaymentMethod] = useState<"COD" | "AFRIMONEY" | "ORANGE_MONEY" | "FLOAT">("COD")
+  const [paymentMethod, setPaymentMethod] = useState<"COD" | "AFRIMONEY" | "ORANGE_MONEY" | "FLOAT">("AFRIMONEY")
   const {
     phone: afriPhone,
     setPhone: setAfriPhone,
@@ -304,7 +304,7 @@ export default function RoomBookingPage() {
         }
         setWaitingForAfriMoney(false)
         setBookingLoading(false)
-        setBookingError("AfriMoney payment was declined or failed. Please try again or choose Pay on Arrival.")
+        setBookingError("AfriMoney payment was declined or failed. Please try again or choose another payment method.")
       }
     } catch (err) {
       console.warn("Hotel AfriMoney status check error:", err)
@@ -508,7 +508,7 @@ export default function RoomBookingPage() {
               }
               setWaitingForAfriMoney(false)
               setBookingLoading(false)
-              setBookingError("AfriMoney payment was declined or failed. Please try again or choose Pay on Arrival.")
+              setBookingError("AfriMoney payment was declined or failed. Please try again or choose another payment method.")
               return
             }
           } catch (err) {
@@ -522,7 +522,7 @@ export default function RoomBookingPage() {
             }
             const alreadyCompleted = await handleCancelAfriMoney(bookingId, data.data)
             if (!alreadyCompleted) {
-              setBookingError("AfriMoney payment prompt timed out after 5 minutes. Please try again or choose Pay on Arrival.")
+              setBookingError("AfriMoney payment prompt timed out after 5 minutes. Please try again or choose another payment method.")
             }
           }
         }, AFRIMONEY_POLL_INTERVAL_MS)
@@ -1077,7 +1077,7 @@ export default function RoomBookingPage() {
                             <button
                               type="button"
                               onClick={() => setPaymentMethod("COD")}
-                              className={`flex items-center gap-2 p-2.5 rounded-xl border text-left transition-all ${
+                              className={`hidden items-center gap-2 p-2.5 rounded-xl border text-left transition-all ${
                                 paymentMethod === "COD"
                                   ? "border-emerald-500 bg-emerald-50/70 ring-2 ring-emerald-400/40"
                                   : "border-slate-200 bg-white hover:bg-slate-50"
