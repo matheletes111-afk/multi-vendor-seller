@@ -49,6 +49,7 @@ import {
   KeyRound,
   ReceiptText,
   Activity,
+  BookOpen,
 } from "lucide-react"
 import { DashboardFooter } from "@/components/layout/dashboard-footer"
 import { NotificationBell } from "@/components/layout/notification-bell"
@@ -231,13 +232,22 @@ export function AdminLayoutClient({
 
             {/* Super Admin-Only Section for Roles & Staff */}
             {isSuper && (
-              <NavItem
-                href="/admin/roles"
-                label="Roles & Staff"
-                icon={<Shield className="h-4 w-4 text-amber-600 dark:text-amber-400" />}
-                isSuperAdminOnly={true}
-                isSuperAdmin={isSuper}
-              />
+              <>
+                <NavItem
+                  href="/admin/roles"
+                  label="Roles & Staff"
+                  icon={<Shield className="h-4 w-4 text-amber-600 dark:text-amber-400" />}
+                  isSuperAdminOnly={true}
+                  isSuperAdmin={isSuper}
+                />
+                <NavItem
+                  href="/admin/knowledge-base"
+                  label="Knowledge Base"
+                  icon={<BookOpen className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />}
+                  isSuperAdminOnly={true}
+                  isSuperAdmin={isSuper}
+                />
+              </>
             )}
           </div>
         </div>

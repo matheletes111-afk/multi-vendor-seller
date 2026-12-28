@@ -273,6 +273,7 @@ export const SUPER_ADMIN_ONLY_PREFIXES = [
   "/api/admin/backoffice-users",
   "/admin/riders/monitoring",
   "/api/admin/riders/monitoring",
+  "/admin/knowledge-base",
 ]
 
 /**
