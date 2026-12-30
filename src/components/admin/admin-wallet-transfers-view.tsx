@@ -12,16 +12,16 @@ export function AdminWalletTransfersView() {
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-2xl font-black tracking-tight text-slate-900 dark:text-white">
-              Afri Wallet Transfers
+              AfriMoney Wallet Transfers
             </h1>
             <Badge className="bg-emerald-600 text-white text-[10px] font-bold">
-              LIVE · 4-Wallet C2C &amp; CashIn
+              Live · 4 Wallets
             </Badge>
           </div>
-          <p className="text-xs text-muted-foreground mt-1">
-            Dedicated AfriMoney dashboard for all 4 live wallet balances, daily/weekly/monthly C2C transfers (Cron &amp; Admin Manual), small-amount C2C tests, and Seller/Rider CashIn payout logs.
+          <p className="text-xs sm:text-sm text-muted-foreground mt-1">
+            Check your 4 AfriMoney wallet balances, move commission &amp; delivery money from Main, and view all payments and payouts.
           </p>
         </div>
 

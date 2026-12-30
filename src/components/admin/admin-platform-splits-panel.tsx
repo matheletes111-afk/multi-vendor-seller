@@ -20,6 +20,7 @@ import {
 } from "@/ui/dialog"
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/popover"
 import { PaymentLogsTimeline } from "@/components/admin/payments/payment-logs-timeline"
+import { AdminAccordionSection } from "@/components/admin/orders/admin-accordion-section"
 import { formatCurrency, formatDate } from "@/lib/utils"
 import {
   ArrowDownLeft,
@@ -28,6 +29,7 @@ import {
   Banknote,
   CalendarDays,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Database,
   Download,
@@ -196,26 +198,30 @@ type WalletBalanceInfo = {
 
 const BUCKET_META: Record<
   BucketSummary["bucket"],
-  { title: string; subtitle: string; colorClass: string }
+  { shortName: string; title: string; subtitle: string; colorClass: string }
 > = {
   MAIN: {
-    title: "MAIN · Checkouts & Sellers",
-    subtitle: "Receives customer payments & pays sellers",
+    shortName: "Main Wallet",
+    title: "Main · Customer Payments",
+    subtitle: "Receives customer payments and pays sellers after delivery.",
     colorClass: "border-l-blue-500 from-blue-500/10",
   },
   PRIVATE: {
-    title: "PRIVATE · Platform Commission",
-    subtitle: "Platform % commission minus coupons absorbed",
+    shortName: "Commission Wallet",
+    title: "Commission · Platform Earnings",
+    subtitle: "Holds the platform's commission from delivered orders.",
     colorClass: "border-l-indigo-500 from-indigo-500/10",
   },
   GENERAL: {
-    title: "GENERAL · Subscriptions & Ads",
-    subtitle: "100% direct revenue from seller plans & ads",
+    shortName: "Ads & Plans Wallet",
+    title: "Ads & Plans · Direct Revenue",
+    subtitle: "Collects seller ad payments and subscription plans.",
     colorClass: "border-l-amber-500 from-amber-500/10",
   },
   DELIVERY: {
-    title: "DELIVERY · Rider Pool",
-    subtitle: "Delivery fees reserved for rider payouts",
+    shortName: "Rider Delivery Wallet",
+    title: "Delivery · Rider Pool",
+    subtitle: "Holds customer delivery fees used to pay riders.",
     colorClass: "border-l-emerald-500 from-emerald-500/10",
   },
 }
@@ -322,6 +328,7 @@ export function AdminPlatformSplitsPanel({
   // C2C & CashIn PaymentLog Inspector Modals
   const [inspectBatch, setInspectBatch] = useState<SweepBatch | null>(null)
   const [inspectCashIn, setInspectCashIn] = useState<CashInLogItem | null>(null)
+  const [expandedWalletCards, setExpandedWalletCards] = useState<Record<string, boolean>>({})
 
   const activeGateway = lockedGateway || gatewayFilter
   const isOrangeView = activeGateway === "ORANGE_MONEY"
@@ -834,7 +841,15 @@ export function AdminPlatformSplitsPanel({
         </div>
       )}
 
-      {/* 4-Bucket Summary Cards (Top of Page) */}
+      {/* Simple 1-Line Guide */}
+      <div className="rounded-2xl border border-blue-200/70 bg-blue-50/60 dark:bg-blue-950/20 px-4 py-3 text-xs text-slate-700 dark:text-slate-200 flex items-start gap-2.5">
+        <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+        <span>
+          <strong>How wallets work:</strong> Customer payments first arrive in the <strong>Main Wallet</strong>. Once an order is delivered, the platform&apos;s commission moves to the <strong>Commission Wallet</strong> and the rider&apos;s fee moves to the <strong>Rider Delivery Wallet</strong>.
+        </span>
+      </div>
+
+      {/* 4 Simple Wallet Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         {buckets.map((b) => {
           const meta = BUCKET_META[b.bucket]
@@ -851,221 +866,245 @@ export function AdminPlatformSplitsPanel({
               : null
           const isAfriView =
             activeGateway === "ALL" || activeGateway === "AFRIMONEY" || isOrangeView
+          const isCardExpanded = Boolean(expandedWalletCards[b.bucket])
+
           return (
             <Card
               key={b.bucket}
-              className={`rounded-2xl border-none shadow-sm bg-gradient-to-br ${meta.colorClass} via-background to-background border-l-4 p-4`}
+              className={`rounded-2xl border shadow-sm bg-gradient-to-br ${meta.colorClass} via-background to-background border-l-4 p-4`}
             >
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs font-black tracking-tight text-slate-900">{meta.title}</p>
-                  <Badge variant="outline" className="font-mono text-[10px]">
+              <div className="space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-black tracking-tight text-slate-900 dark:text-slate-100">
+                      {meta.title}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
+                      {meta.subtitle}
+                    </p>
+                  </div>
+                  <Badge variant="outline" className="font-mono text-[10px] shrink-0">
                     {b.walletMsisdn}
                   </Badge>
                 </div>
-                <p className="text-[11px] text-muted-foreground">{meta.subtitle}</p>
 
                 {/* Primary Hero Balance */}
                 {isAfriView ? (
                   <div>
                     <div className="flex items-center gap-1">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                        {isOrangeView ? "Orange Ledger Balance" : "Real AfriMoney Balance"}
+                        {isOrangeView ? "Wallet Balance" : "Live Wallet Balance"}
                       </span>
                       <InfoHint
-                        title={`${isOrangeView ? "Ledger Balance" : "Real Balance"} (${b.walletMsisdn})`}
+                        title={`${meta.shortName} (${b.walletMsisdn})`}
                         text={
                           isOrangeView
-                            ? `Calculated Orange Money WebPay + Cellcube P2P balance for ${b.bucket} (${b.walletMsisdn}). Orange SL Cellcube v2.0 has no live merchant balance API.`
-                            : `Actual money currently sitting inside AfriMoney account ${b.walletMsisdn} (live RBEREQ). Note: Paid orders waiting for delivery and diagnostic test funds also sit inside MAIN until delivered or moved.`
+                            ? `Calculated balance from Orange Money payments and transfers for ${meta.shortName}.`
+                            : `Current real balance inside AfriMoney account ${b.walletMsisdn}. Paid orders waiting for delivery stay in Main until delivered.`
                         }
                       />
                     </div>
                     {live ? (
                       live.ok && live.balance != null ? (
-                        <p className="text-2xl font-black text-slate-900 tabular-nums">
+                        <p className="text-2xl font-black text-slate-900 dark:text-white tabular-nums mt-0.5">
                           {formatCurrency(live.balance)}
                         </p>
                       ) : live.configured ? (
-                        <p className="text-sm font-bold text-rose-600 mt-1">
+                        <p className="text-xs font-bold text-rose-600 mt-1">
                           {live.message || "Balance unavailable"}
                         </p>
                       ) : (
-                        <div className="mt-1">
-                          <span className="inline-block text-xs font-bold text-amber-800 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-md">
-                            PIN Not Set in Amplify (AFRIMONEY_{b.bucket}_PIN)
-                          </span>
-                        </div>
+                        <span className="inline-block mt-1 text-[11px] font-bold text-amber-800 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-md">
+                          Wallet PIN not configured
+                        </span>
                       )
                     ) : (
-                      <p className="text-lg font-bold text-slate-400 tabular-nums">
+                      <p className="text-lg font-bold text-slate-400 tabular-nums mt-0.5">
                         {checkingBalances ? "Checking..." : "—"}
                       </p>
                     )}
-                    {recon && (
-                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px]">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setStmtBucketFilter(b.bucket)
-                            setStmtPage(1)
-                          }}
-                          className="text-slate-600 hover:text-indigo-700 font-semibold underline decoration-dotted"
-                          title="Filter statement below to this wallet"
-                        >
-                          Tracked Net: {formatCurrency(recon.netCalculatedBalance)}
-                        </button>
-                        {liveMatchesRecon ? (
-                          <span className="inline-flex items-center gap-0.5 font-bold text-emerald-700 bg-emerald-100 border border-emerald-200 px-1.5 py-0.5 rounded">
-                            ✓ Matches Live
+
+                    {/* Single clear status line */}
+                    {b.bucket === "MAIN" && (sweepAnalytics?.escrowSummary?.pendingDeliveryAmount || 0) > 0 && (
+                      <p className="text-[11px] text-sky-700 font-semibold mt-1.5">
+                        {formatCurrency(sweepAnalytics?.escrowSummary?.pendingDeliveryAmount || 0)} waiting for order delivery
+                      </p>
+                    )}
+                    {(b.bucket === "PRIVATE" || b.bucket === "DELIVERY") && (
+                      <p className="text-[11px] font-semibold mt-1.5 text-muted-foreground">
+                        {b.readyForSweep > 0 ? (
+                          <span className="text-amber-700">
+                            {formatCurrency(b.readyForSweep)} ready to move from Main
                           </span>
-                        ) : reconDiff !== null ? (
-                          <span className="inline-flex items-center font-bold text-amber-800 bg-amber-100 border border-amber-200 px-1.5 py-0.5 rounded">
-                            Diff {reconDiff > 0 ? "+" : ""}{formatCurrency(reconDiff)}
-                          </span>
-                        ) : null}
-                      </div>
+                        ) : (
+                          "Nothing pending to transfer from Main"
+                        )}
+                      </p>
+                    )}
+                    {b.bucket === "GENERAL" && (
+                      <p className="text-[11px] font-semibold text-muted-foreground mt-1.5">
+                        Ads &amp; plans collected: {formatCurrency(b.directRevenue)}
+                      </p>
                     )}
                   </div>
                 ) : (
                   <div>
                     <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                      Platform Ledger Balance
+                      Wallet Balance
                     </span>
-                    <p className="text-2xl font-black text-slate-900 tabular-nums">
+                    <p className="text-2xl font-black text-slate-900 dark:text-white tabular-nums mt-0.5">
                       {formatCurrency(b.netLiveTotal)}
                     </p>
                   </div>
                 )}
 
-                {/* Clear Business Accounting Breakdown */}
-                <div className="grid grid-cols-2 gap-1 text-[11px] pt-2 border-t border-muted/50">
-                  {isAfriView && recon && (
-                    <>
-                      <span className="text-muted-foreground">Total Money IN (+):</span>
-                      <span className="font-bold text-emerald-700 text-right tabular-nums">
-                        +{formatCurrency(recon.inflowTotal)}
-                      </span>
-                      <span className="text-muted-foreground">Total Money OUT (−):</span>
-                      <span className="font-bold text-rose-600 text-right tabular-nums">
-                        −{formatCurrency(recon.outflowTotal)}
-                      </span>
-                    </>
-                  )}
-                  {b.bucket === "MAIN" && (
-                    <>
-                      <span className="text-muted-foreground flex items-center gap-1">
-                        Pending Delivery:
-                        <InfoHint
-                          title="Paid Orders Waiting Delivery"
-                          text={
-                            isOrangeView
-                              ? "Customer Orange Money WebPay payments already received in MAIN for orders not yet marked Delivered. Once delivered, these automatically split into Seller Payable, Commission (PRIVATE), and Rider Pool (DELIVERY)."
-                              : "Customer AfriMoney payments already received in MAIN for orders not yet marked Delivered. Once delivered, these automatically split into Seller Payable, Commission (PRIVATE), and Rider Pool (DELIVERY)."
-                          }
-                        />
-                      </span>
-                      <span className="font-bold text-sky-700 text-right tabular-nums">
-                        {formatCurrency(sweepAnalytics?.escrowSummary?.pendingDeliveryAmount || 0)}
-                      </span>
-                      <span className="text-muted-foreground">Owed to Sellers:</span>
-                      <span className="font-bold text-right tabular-nums">{formatCurrency(b.allocated)}</span>
-                      <span className="text-muted-foreground">Paid to Sellers:</span>
-                      <span className="font-bold text-emerald-600 text-right tabular-nums">
-                        {formatCurrency(b.disbursed)}
-                      </span>
-                    </>
-                  )}
-                  {(b.bucket === "PRIVATE" || b.bucket === "DELIVERY") && (
-                    <>
-                      <span className="text-muted-foreground flex items-center gap-1">
-                        Pending from MAIN:
-                        <InfoHint
-                          title="Pending Transfer from MAIN"
-                          text={`Delivered ${b.bucket === "PRIVATE" ? "platform commissions" : "rider delivery fees"} ready to transfer from MAIN (${walletBalances?.MAIN?.msisdn || (isOrangeView ? "OM MAIN" : "123000258")}) to ${b.walletMsisdn}.`}
-                        />
-                      </span>
-                      <span className="font-bold text-amber-600 text-right tabular-nums">
-                        {formatCurrency(b.readyForSweep)}
-                      </span>
-                      <span className="text-muted-foreground">Received via C2C:</span>
-                      <span className="font-bold text-indigo-600 text-right tabular-nums">
-                        {formatCurrency(b.swept)}
-                      </span>
-                      {b.bucket === "DELIVERY" && (
+                {/* Quick Transfer Button when funds are ready */}
+                {(b.bucket === "PRIVATE" || b.bucket === "DELIVERY") && b.readyForSweep > 0 && (
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setSweepModalError(null)
+                      setSweepModal({ open: true, toBucket: b.bucket as "PRIVATE" | "DELIVERY" })
+                    }}
+                    className="w-full h-8 text-xs font-bold rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white"
+                  >
+                    Move {formatCurrency(b.readyForSweep)} to {b.bucket === "PRIVATE" ? "Commission" : "Rider Pool"}
+                  </Button>
+                )}
+
+                {/* Optional Collapsible Breakdown (Hidden by default so card stays clean) */}
+                <div className="pt-2 border-t border-muted/40">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedWalletCards((prev) => ({ ...prev, [b.bucket]: !prev[b.bucket] }))
+                    }
+                    className="w-full flex items-center justify-between text-[11px] font-semibold text-muted-foreground hover:text-foreground transition-colors"
+                  >
+                    <span>{isCardExpanded ? "Hide breakdown" : "Show breakdown"}</span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform ${isCardExpanded ? "rotate-180" : ""}`}
+                    />
+                  </button>
+
+                  {isCardExpanded && (
+                    <div className="grid grid-cols-2 gap-1 text-[11px] pt-2 mt-2 border-t border-muted/30">
+                      {isAfriView && recon && (
                         <>
-                          <span className="text-muted-foreground">Paid to Riders:</span>
+                          <span className="text-muted-foreground">Money In (+):</span>
+                          <span className="font-bold text-emerald-700 text-right tabular-nums">
+                            +{formatCurrency(recon.inflowTotal)}
+                          </span>
+                          <span className="text-muted-foreground">Money Out (−):</span>
+                          <span className="font-bold text-rose-600 text-right tabular-nums">
+                            −{formatCurrency(recon.outflowTotal)}
+                          </span>
+                          <span className="text-muted-foreground">Tracked Net:</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStmtBucketFilter(b.bucket)
+                              setStmtPage(1)
+                            }}
+                            className="font-bold text-indigo-700 text-right tabular-nums underline decoration-dotted"
+                          >
+                            {formatCurrency(recon.netCalculatedBalance)}
+                          </button>
+                          {reconDiff !== null && (
+                            <>
+                              <span className="text-muted-foreground">Match Check:</span>
+                              <span className={`font-bold text-right ${liveMatchesRecon ? "text-emerald-700" : "text-amber-700"}`}>
+                                {liveMatchesRecon ? "✓ Exact Match" : `${reconDiff > 0 ? "+" : ""}${formatCurrency(reconDiff)}`}
+                              </span>
+                            </>
+                          )}
+                        </>
+                      )}
+                      {b.bucket === "MAIN" && (
+                        <>
+                          <span className="text-muted-foreground">Waiting Delivery:</span>
+                          <span className="font-bold text-sky-700 text-right tabular-nums">
+                            {formatCurrency(sweepAnalytics?.escrowSummary?.pendingDeliveryAmount || 0)}
+                          </span>
+                          <span className="text-muted-foreground">Owed to Sellers:</span>
+                          <span className="font-bold text-right tabular-nums">{formatCurrency(b.allocated)}</span>
+                          <span className="text-muted-foreground">Paid to Sellers:</span>
                           <span className="font-bold text-emerald-600 text-right tabular-nums">
                             {formatCurrency(b.disbursed)}
                           </span>
                         </>
                       )}
-                    </>
-                  )}
-                  {b.bucket === "GENERAL" && (
-                    <>
-                      <span className="text-muted-foreground">Tracked Ads &amp; Plans:</span>
-                      <span className="font-bold text-amber-700 text-right tabular-nums">
-                        {formatCurrency(b.directRevenue)}
-                      </span>
-                    </>
-                  )}
-                  {b.codTestOnly !== 0 && (
-                    <>
-                      <span className="text-muted-foreground">COD (Test Only):</span>
-                      <span className="font-semibold text-slate-500 text-right tabular-nums">
-                        {formatCurrency(b.codTestOnly)}
-                      </span>
-                    </>
+                      {(b.bucket === "PRIVATE" || b.bucket === "DELIVERY") && (
+                        <>
+                          <span className="text-muted-foreground">Pending from Main:</span>
+                          <span className="font-bold text-amber-600 text-right tabular-nums">
+                            {formatCurrency(b.readyForSweep)}
+                          </span>
+                          <span className="text-muted-foreground">Already Moved:</span>
+                          <span className="font-bold text-indigo-600 text-right tabular-nums">
+                            {formatCurrency(b.swept)}
+                          </span>
+                          {b.bucket === "DELIVERY" && (
+                            <>
+                              <span className="text-muted-foreground">Paid to Riders:</span>
+                              <span className="font-bold text-emerald-600 text-right tabular-nums">
+                                {formatCurrency(b.disbursed)}
+                              </span>
+                            </>
+                          )}
+                        </>
+                      )}
+                      {b.bucket === "GENERAL" && (
+                        <>
+                          <span className="text-muted-foreground">Ads &amp; Plans:</span>
+                          <span className="font-bold text-amber-700 text-right tabular-nums">
+                            {formatCurrency(b.directRevenue)}
+                          </span>
+                        </>
+                      )}
+                      {b.codTestOnly !== 0 && (
+                        <>
+                          <span className="text-muted-foreground">COD (Test Only):</span>
+                          <span className="font-semibold text-slate-500 text-right tabular-nums">
+                            {formatCurrency(b.codTestOnly)}
+                          </span>
+                        </>
+                      )}
+                    </div>
                   )}
                 </div>
-
-                {(b.bucket === "PRIVATE" || b.bucket === "DELIVERY") && b.readyForSweep > 0 && (
-                  <div className="flex items-center gap-1 mt-1">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        setSweepModalError(null)
-                        setSweepModal({ open: true, toBucket: b.bucket as "PRIVATE" | "DELIVERY" })
-                      }}
-                      className="w-full h-7 text-[11px] font-bold rounded-lg"
-                    >
-                      Transfer {formatCurrency(b.readyForSweep)} → {b.bucket === "PRIVATE" ? "Commission" : "Rider Pool"}
-                    </Button>
-                    <InfoHint
-                      title={b.bucket === "PRIVATE" ? "Transfer Commission" : "Transfer Rider Pool"}
-                      text={`Moves pending delivered ${b.bucket === "PRIVATE" ? "platform commissions" : "rider delivery fees"} from MAIN to ${b.bucket}. Daily Cron will skip these once transferred.`}
-                    />
-                  </div>
-                )}
               </div>
             </Card>
           )
         })}
       </div>
 
-      {/* Controls Bar */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-muted/30 p-4 rounded-2xl border">
+      {/* Simple Action Bar */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-muted/30 p-3.5 sm:p-4 rounded-2xl border">
         <div className="flex flex-wrap items-center gap-2">
           {lockedGateway ? (
             <div className="flex items-center gap-2">
               <Badge className="bg-slate-900 text-white text-xs font-bold px-2.5 py-1">
                 {lockedGateway === "AFRIMONEY"
-                  ? "AfriMoney Gateway"
+                  ? "AfriMoney"
                   : lockedGateway === "ORANGE_MONEY"
-                  ? "Orange Money Gateway"
+                  ? "Orange Money"
                   : lockedGateway === "FLOAT"
-                  ? "Float Gateway"
-                  : "COD (Test Only)"}
+                  ? "Float"
+                  : "COD"}
               </Badge>
               <span className="text-xs text-muted-foreground">
-                Isolated ledger &amp; transfers for {lockedGateway}
+                Showing wallets and transfers for{" "}
+                {lockedGateway === "AFRIMONEY"
+                  ? "AfriMoney"
+                  : lockedGateway === "ORANGE_MONEY"
+                  ? "Orange Money"
+                  : lockedGateway}
               </span>
             </div>
           ) : (
             <>
-              <span className="text-xs font-bold text-muted-foreground mr-1">Gateway:</span>
+              <span className="text-xs font-bold text-muted-foreground mr-1">Payment Method:</span>
               {["ALL", "AFRIMONEY", "ORANGE_MONEY", "FLOAT", "COD"].map((gw) => (
                 <Button
                   key={gw}
@@ -1078,7 +1117,7 @@ export function AdminPlatformSplitsPanel({
                     setSweepPage(1)
                   }}
                 >
-                  {gw === "COD" ? "COD (Test Only)" : gw === "ORANGE_MONEY" ? "ORANGE MONEY" : gw}
+                  {gw === "COD" ? "COD (Test)" : gw === "ORANGE_MONEY" ? "Orange Money" : gw === "AFRIMONEY" ? "AfriMoney" : gw}
                 </Button>
               ))}
             </>
@@ -1087,160 +1126,122 @@ export function AdminPlatformSplitsPanel({
 
         <div className="flex flex-wrap items-center gap-2">
           {(activeGateway === "ALL" || activeGateway === "AFRIMONEY" || activeGateway === "ORANGE_MONEY") && (
-            <div className="inline-flex items-center gap-1">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => loadSplits(true, true)}
-                disabled={checkingBalances}
-                className="h-8 rounded-xl text-xs font-semibold gap-1.5"
-              >
-                {checkingBalances ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Wallet className="w-3.5 h-3.5 text-amber-600" />
-                )}
-                Check Wallet Balances
-              </Button>
-              <InfoHint
-                title="Check Wallet Balances"
-                text="Refreshes wallet balances for all 4 logical buckets (MAIN, PRIVATE, GENERAL, DELIVERY)."
-              />
-            </div>
-          )}
-          <div className="inline-flex items-center gap-1">
             <Button
               size="sm"
               variant="outline"
-              onClick={handleBackfill}
-              disabled={backfilling}
+              onClick={() => loadSplits(true, true)}
+              disabled={checkingBalances}
               className="h-8 rounded-xl text-xs font-semibold gap-1.5"
             >
-              {backfilling ? (
+              {checkingBalances ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
-                <Database className="w-3.5 h-3.5 text-sky-600" />
+                <Wallet className="w-3.5 h-3.5 text-amber-600" />
               )}
-              Sync Past Orders
+              Refresh Balances
             </Button>
-            <InfoHint
-              title="Sync Past Orders"
-              text="Imports any older delivered orders, bookings, ads, or subscriptions missing from this ledger. Safe to run anytime — never duplicates entries."
-            />
-          </div>
+          )}
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={handleBackfill}
+            disabled={backfilling}
+            className="h-8 rounded-xl text-xs font-semibold gap-1.5"
+          >
+            {backfilling ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Database className="w-3.5 h-3.5 text-sky-600" />
+            )}
+            Sync Past Orders
+          </Button>
           {(activeGateway === "ALL" || activeGateway === "AFRIMONEY" || activeGateway === "ORANGE_MONEY") && (
             <>
-              <div className="inline-flex items-center gap-1">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={handleOpenTestC2C}
-                  className="h-8 rounded-xl text-xs font-bold border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 gap-1.5"
-                >
-                  <FlaskConical className="w-3.5 h-3.5 text-amber-600" />
-                  Test Transfer (Small Amount)
-                </Button>
-                <InfoHint
-                  title="Test Transfer (Small Amount)"
-                  text={
-                    isOrangeView
-                      ? "Sends a tiny Orange Money Cellcube P2P test transfer (e.g. 0.50 or 1.00 SLE) from MAIN to check connectivity. Does not affect order accounting."
-                      : "Sends a tiny live AfriMoney C2C test transfer (e.g. 0.50 or 1.00 SLE) from MAIN to another wallet to check connectivity. Does not affect order accounting."
-                  }
-                />
-              </div>
-              <div className="inline-flex items-center gap-1">
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    setSweepModalError(null)
-                    setSweepModal({ open: true, toBucket: "ALL" })
-                  }}
-                  className="h-8 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white gap-1.5"
-                >
-                  <ArrowRightLeft className="w-3.5 h-3.5" />
-                  Transfer Commission &amp; Rider Funds
-                </Button>
-                <InfoHint
-                  title="Transfer Commission & Rider Funds"
-                  text={
-                    isOrangeView
-                      ? "Moves all pending delivered order Commissions (to PRIVATE) and Rider Delivery Fees (to DELIVERY) out of MAIN via Orange Money Cellcube P2P. Once transferred, Daily Cron skips them automatically."
-                      : "Moves all pending delivered order Commissions (to PRIVATE) and Rider Delivery Fees (to DELIVERY) out of MAIN via AfriMoney C2C. Once transferred, Daily Cron skips them automatically — never repeats!"
-                  }
-                />
-              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={handleOpenTestC2C}
+                className="h-8 rounded-xl text-xs font-bold border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 gap-1.5"
+              >
+                <FlaskConical className="w-3.5 h-3.5 text-amber-600" />
+                Test Transfer
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => {
+                  setSweepModalError(null)
+                  setSweepModal({ open: true, toBucket: "ALL" })
+                }}
+                className="h-8 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white gap-1.5"
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+                Move Commission &amp; Rider Funds
+              </Button>
             </>
           )}
         </div>
       </div>
 
-      {/* Unified Wallet Passbook / Activity Statement */}
+      {/* 1. All Wallet Transactions (Simple Passbook & Filters) */}
       {(activeGateway === "ALL" || activeGateway === "AFRIMONEY" || activeGateway === "ORANGE_MONEY") && walletStatement && (
-        <Card className="rounded-2xl border shadow-sm overflow-hidden">
-          <CardHeader className="py-4 px-5 bg-muted/20 border-b space-y-3">
+        <AdminAccordionSection
+          title={isOrangeView ? "All Orange Money Transactions" : "All AfriMoney Transactions"}
+          subtitle="Customer payments, ads, subscriptions, wallet transfers &amp; payouts in one simple list"
+          icon={<Wallet className="w-4 h-4 text-emerald-600" />}
+          badge={
+            <Badge variant="outline" className="text-[10px] font-bold">
+              {walletStatement.pagination.total} total
+            </Badge>
+          }
+          defaultOpen={true}
+          className="rounded-2xl border shadow-sm bg-background"
+          contentClassName="p-0"
+        >
+          <div className="p-4 sm:p-5 bg-muted/10 border-b space-y-3">
+            {/* Wallet Filter Pills */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <CardTitle className="text-sm font-bold flex items-center gap-2">
-                  <Wallet className="w-4 h-4 text-emerald-600" /> {isOrangeView ? "All Orange Money Wallet Payments & Transfers (Statement)" : "All AfriMoney Wallet Payments & Transfers (Statement)"}
-                  <InfoHint
-                    title={isOrangeView ? "Complete Orange Money Wallet Addition" : "Complete AfriMoney Wallet Addition"}
-                    text={
-                      isOrangeView
-                        ? "Lists every Orange Money WebPay inflow (Customer Orders, Food, Hotels, Seller/Customer Ads, Subscriptions) plus internal Cellcube P2P Transfers and Seller/Rider Payouts so each wallet's (+IN − OUT) stays reconciled."
-                        : "Lists every real AfriMoney inflow (Customer Orders, Food, Hotels, Seller/Customer Ads, Subscriptions, Direct/Test Receipts) plus internal C2C Transfers and Seller/Rider CashIn Payouts so each wallet's (+IN − OUT) matches its Live AfriMoney Balance."
-                    }
-                  />
-                </CardTitle>
-                <CardDescription className="text-xs">
-                  {isOrangeView
-                    ? "Customer checkouts, seller ads & subscriptions, Cellcube P2P transfers, and Orange payouts in one passbook."
-                    : "Customer checkouts, seller ads & subscriptions, C2C transfers, and CashIn payouts in one passbook matching each live wallet balance."}
-                </CardDescription>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(["ALL", "MAIN", "PRIVATE", "GENERAL", "DELIVERY"] as const).map((wb) => {
+                  const rec = wb === "ALL" ? null : reconMap[wb]
+                  const label =
+                    wb === "ALL"
+                      ? "All Wallets"
+                      : BUCKET_META[wb].shortName
+                  return (
+                    <Button
+                      key={wb}
+                      size="sm"
+                      variant={stmtBucketFilter === wb ? "default" : "outline"}
+                      className="h-7 rounded-lg text-[11px] font-bold gap-1.5"
+                      onClick={() => {
+                        setStmtBucketFilter(wb)
+                        setStmtPage(1)
+                      }}
+                    >
+                      <span>{label}</span>
+                      {rec && (
+                        <span className="opacity-80 font-mono">
+                          · {formatCurrency(rec.netCalculatedBalance)}
+                        </span>
+                      )}
+                    </Button>
+                  )
+                })}
               </div>
+
               <Button
                 size="sm"
                 variant="outline"
                 onClick={handleExportStatementCsv}
                 disabled={walletStatement.entries.length === 0}
-                className="h-8 rounded-xl text-xs font-semibold gap-1.5"
+                className="h-8 rounded-xl text-xs font-semibold gap-1.5 self-start sm:self-auto"
               >
                 <Download className="w-3.5 h-3.5" />
-                Export Statement CSV
+                Export CSV
               </Button>
             </div>
 
-            {/* Wallet Filter Pills */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(["ALL", "MAIN", "PRIVATE", "GENERAL", "DELIVERY"] as const).map((wb) => {
-                const rec = wb === "ALL" ? null : reconMap[wb]
-                return (
-                  <Button
-                    key={wb}
-                    size="sm"
-                    variant={stmtBucketFilter === wb ? "default" : "outline"}
-                    className="h-7 rounded-lg text-[11px] font-bold gap-1.5"
-                    onClick={() => {
-                      setStmtBucketFilter(wb)
-                      setStmtPage(1)
-                    }}
-                  >
-                    <span>
-                      {wb === "ALL"
-                        ? "All 4 Wallets"
-                        : `${wb} (${rec?.walletMsisdn || walletBalances?.[wb]?.msisdn || (isOrangeView ? "Not set" : wb === "MAIN" ? "123000258" : wb === "PRIVATE" ? "123000259" : wb === "GENERAL" ? "123000260" : "123000261")})`}
-                    </span>
-                    {rec && (
-                      <span className="opacity-80 font-mono">
-                        · {formatCurrency(rec.netCalculatedBalance)}
-                      </span>
-                    )}
-                  </Button>
-                )
-              })}
-            </div>
-
-            {/* Period, Category, Direction & Search Filters */}
+            {/* Simple Time, Type, Direction & Search Filters */}
             <div className="flex flex-wrap items-center gap-2">
               {(["ALL", "TODAY", "WEEK", "MONTH", "CUSTOM"] as const).map((p) => (
                 <Button
@@ -1254,7 +1255,7 @@ export function AdminPlatformSplitsPanel({
                     setSweepPage(1)
                   }}
                 >
-                  {p === "ALL" ? "All Time" : p === "TODAY" ? "Today" : p === "WEEK" ? "This Week" : p === "MONTH" ? "This Month" : "Custom Range"}
+                  {p === "ALL" ? "All Time" : p === "TODAY" ? "Today" : p === "WEEK" ? "This Week" : p === "MONTH" ? "This Month" : "Custom Dates"}
                 </Button>
               ))}
               {periodFilter === "CUSTOM" && (
@@ -1291,21 +1292,13 @@ export function AdminPlatformSplitsPanel({
                 }}
                 className="rounded-lg border bg-background px-2.5 py-1 text-xs font-semibold h-7"
               >
-                <option value="ALL">
-                  {isOrangeView ? "All Types (Checkout, Ad, Sub, P2P, Payout)" : "All Types (Checkout, Ad, Sub, C2C, CashIn)"}
-                </option>
-                <option value="CHECKOUT">Customer Checkouts (Order / Food / Hotel)</option>
-                <option value="AD">Seller &amp; Customer Ads</option>
+                <option value="ALL">All Types</option>
+                <option value="CHECKOUT">Customer Orders (Product / Food / Hotel)</option>
+                <option value="AD">Ads Payments</option>
                 <option value="SUBSCRIPTION">Seller Subscriptions</option>
-                <option value="C2C">
-                  {isOrangeView ? "P2P Transfers (x-flag=0 · Cron / Manual / Test)" : "C2C Transfers (Cron / Manual / Test)"}
-                </option>
-                <option value="CASHIN">
-                  {isOrangeView ? "Orange Payouts (x-flag=1 / Manual · Sellers & Riders)" : "CashIn Payouts (Sellers & Riders)"}
-                </option>
-                <option value="DIRECT_RECEIPT">
-                  {isOrangeView ? "Direct / Test WebPay Receipts" : "Direct / Test Push USSD Receipts"}
-                </option>
+                <option value="C2C">Wallet-to-Wallet Transfers</option>
+                <option value="CASHIN">Seller &amp; Rider Payouts</option>
+                <option value="DIRECT_RECEIPT">Direct / Test Payments</option>
               </select>
 
               <select
@@ -1316,12 +1309,12 @@ export function AdminPlatformSplitsPanel({
                 }}
                 className="rounded-lg border bg-background px-2.5 py-1 text-xs font-semibold h-7"
               >
-                <option value="ALL">All Directions (IN &amp; OUT)</option>
-                <option value="IN">Money IN (+)</option>
-                <option value="OUT">Money OUT (−)</option>
+                <option value="ALL">Money In &amp; Out</option>
+                <option value="IN">Money In (+)</option>
+                <option value="OUT">Money Out (−)</option>
               </select>
 
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1 flex-1 min-w-[200px] sm:flex-initial">
                 <Input
                   value={stmtSearch}
                   onChange={(e) => setStmtSearch(e.target.value)}
@@ -1331,8 +1324,8 @@ export function AdminPlatformSplitsPanel({
                       setStmtPage(1)
                     }
                   }}
-                  placeholder={isOrangeView ? "Search Order ID, OM Txn, P2P Ref, Phone" : "Search Ref, MP..., PP..., Phone"}
-                  className="h-7 w-48 text-xs"
+                  placeholder="Search order ID, reference or phone"
+                  className="h-7 w-full sm:w-52 text-xs"
                 />
                 <Button
                   size="sm"
@@ -1342,6 +1335,7 @@ export function AdminPlatformSplitsPanel({
                     setStmtPage(1)
                   }}
                   className="h-7 px-2.5 text-xs"
+                  aria-label="Search transactions"
                 >
                   <Search className="w-3.5 h-3.5" />
                 </Button>
@@ -1362,7 +1356,7 @@ export function AdminPlatformSplitsPanel({
               </div>
             </div>
 
-            {/* Live Addition & Balance Matching Strip */}
+            {/* Clean 4-Tile Summary */}
             {(() => {
               const selectedAllTimeNet =
                 stmtBucketFilter === "ALL"
@@ -1392,28 +1386,26 @@ export function AdminPlatformSplitsPanel({
                   : null
 
               return (
-                <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5 pt-2">
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1">
                   <div className="rounded-xl border bg-emerald-50/60 px-3 py-2">
                     <p className="text-[10px] font-bold uppercase text-emerald-700">
-                      Filtered Money IN (+)
+                      Money In (+)
                     </p>
                     <p className="text-sm font-black text-emerald-800 tabular-nums">
                       +{formatCurrency(walletStatement.filteredSummary.inflowTotal)}
                     </p>
                   </div>
                   <div className="rounded-xl border bg-rose-50/60 px-3 py-2">
-                    <p className="text-[10px] font-bold uppercase text-rose-700">Filtered Money OUT (−)</p>
+                    <p className="text-[10px] font-bold uppercase text-rose-700">
+                      Money Out (−)
+                    </p>
                     <p className="text-sm font-black text-rose-800 tabular-nums">
                       −{formatCurrency(walletStatement.filteredSummary.outflowTotal)}
                     </p>
                   </div>
                   <div className="rounded-xl border bg-indigo-50/60 px-3 py-2">
                     <p className="text-[10px] font-bold uppercase text-indigo-700">
-                      {stmtBucketFilter === "ALL"
-                        ? isOrangeView
-                          ? "Internal P2P Moves"
-                          : "Internal C2C Moves"
-                        : "Filtered Net (+IN − OUT)"}
+                      {stmtBucketFilter === "ALL" ? "Moved Between Wallets" : "Net Change"}
                     </p>
                     <p className="text-sm font-black text-indigo-800 tabular-nums">
                       {stmtBucketFilter === "ALL"
@@ -1421,21 +1413,13 @@ export function AdminPlatformSplitsPanel({
                         : formatCurrency(walletStatement.filteredSummary.netTotal)}
                     </p>
                   </div>
-                  <div className="rounded-xl border bg-slate-50 px-3 py-2">
-                    <p className="text-[10px] font-bold uppercase text-slate-600">
-                      {stmtBucketFilter === "ALL" ? "All-Wallet Addition Net" : `${stmtBucketFilter} Addition Net`}
-                    </p>
-                    <p className="text-sm font-black text-slate-900 tabular-nums">
-                      {formatCurrency(selectedAllTimeNet)}
-                    </p>
-                  </div>
-                  <div className="rounded-xl border bg-white px-3 py-2">
-                    <p className="text-[10px] font-bold uppercase text-slate-600">
-                      {isOrangeView ? "Orange Ledger Balance" : "Live AfriMoney Balance"}
+                  <div className="rounded-xl border bg-white dark:bg-slate-900 px-3 py-2">
+                    <p className="text-[10px] font-bold uppercase text-slate-600 dark:text-slate-300">
+                      {isOrangeView ? "Wallet Total" : "Live Wallet Total"}
                     </p>
                     <div className="flex items-center justify-between gap-1">
-                      <p className="text-sm font-black text-slate-900 tabular-nums">
-                        {selectedLiveBalance !== null ? formatCurrency(selectedLiveBalance) : "—"}
+                      <p className="text-sm font-black text-slate-900 dark:text-white tabular-nums">
+                        {selectedLiveBalance !== null ? formatCurrency(selectedLiveBalance) : formatCurrency(selectedAllTimeNet)}
                       </p>
                       {diff !== null && (
                         <Badge
@@ -1447,7 +1431,7 @@ export function AdminPlatformSplitsPanel({
                           }`}
                         >
                           {Math.abs(diff) <= 0.01
-                            ? "✓ Exact Match"
+                            ? "✓ Match"
                             : `Diff ${diff > 0 ? "+" : ""}${formatCurrency(diff)}`}
                         </Badge>
                       )}
@@ -1456,136 +1440,191 @@ export function AdminPlatformSplitsPanel({
                 </div>
               )
             })()}
-          </CardHeader>
+          </div>
 
-          <CardContent className="p-0 overflow-x-auto">
-            {walletStatement.entries.length === 0 ? (
-              <div className="p-8 text-center text-xs text-muted-foreground">
-                No completed {isOrangeView ? "Orange Money" : "AfriMoney"} transactions match the selected wallet/type/period filters.
-              </div>
-            ) : (
-              <table className="w-full text-left text-xs">
-                <thead className="bg-muted/30 text-[11px] text-muted-foreground uppercase">
-                  <tr>
-                    <th className="py-2.5 px-4">Date &amp; Time</th>
-                    <th className="py-2.5 px-4">Wallet / Route</th>
-                    <th className="py-2.5 px-4">Type</th>
-                    <th className="py-2.5 px-4">Payer / Beneficiary</th>
-                    <th className="py-2.5 px-4">{isOrangeView ? "Ref & Orange ID" : "Ref & AfriMoney ID"}</th>
-                    <th className="py-2.5 px-4">Status</th>
-                    <th className="py-2.5 px-4 text-right">Amount (+/−)</th>
-                    <th className="py-2.5 px-4 text-right">Log</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {walletStatement.entries.map((row) => (
-                    <tr key={row.id} className="hover:bg-muted/10">
-                      <td className="py-2.5 px-4 text-[11px] text-muted-foreground whitespace-nowrap">
-                        {formatDate(row.timestamp)}
-                      </td>
-                      <td className="py-2.5 px-4">
-                        {row.direction === "INTERNAL" || row.targetBucket ? (
-                          <div>
-                            <span className="font-bold text-[11px] text-slate-900">
-                              {row.direction === "IN" && row.targetBucket
-                                ? `${row.targetBucket} → ${row.bucket}`
-                                : `${row.bucket} → ${row.targetBucket}`}
-                            </span>
-                            <div className="font-mono text-[10px] text-muted-foreground">
-                              {row.direction === "IN" && row.targetWalletMsisdn
-                                ? `${row.targetWalletMsisdn} → ${row.walletMsisdn}`
-                                : `${row.walletMsisdn} → ${row.targetWalletMsisdn || ""}`}
-                            </div>
-                          </div>
-                        ) : (
-                          <div>
-                            <Badge variant="outline" className="text-[10px] font-bold">
-                              {row.bucket}
-                            </Badge>
-                            <div className="font-mono text-[10px] text-muted-foreground mt-0.5">
-                              {row.walletMsisdn}
-                            </div>
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-4">
-                        <Badge
-                          variant="outline"
-                          className={`text-[10px] font-bold ${
-                            row.category === "CASHIN_PAYOUT"
-                              ? "border-rose-300 bg-rose-50 text-rose-800"
-                              : row.category === "C2C_SWEEP" || row.category === "C2C_TEST"
-                              ? "border-indigo-300 bg-indigo-50 text-indigo-800"
-                              : row.category === "AD_PAYMENT" || row.category === "SUBSCRIPTION"
-                              ? "border-amber-300 bg-amber-50 text-amber-800"
-                              : "border-emerald-300 bg-emerald-50 text-emerald-800"
-                          }`}
-                        >
-                          {row.categoryLabel}
-                        </Badge>
-                        {row.triggerLabel && (
-                          <div className="text-[10px] text-muted-foreground mt-0.5">
-                            {row.triggerLabel}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-4">
-                        <div className="font-semibold text-[11px] text-slate-900">
+          {walletStatement.entries.length === 0 ? (
+            <div className="p-8 text-center text-xs text-muted-foreground">
+              No transactions match your selected filters.
+            </div>
+          ) : (
+            <>
+              {/* Mobile Card View */}
+              <div className="divide-y md:hidden">
+                {walletStatement.entries.map((row) => (
+                  <div key={`m-${row.id}`} className="p-4 space-y-2 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-bold text-slate-900 dark:text-slate-100 truncate">
                           {row.partyLabel}
-                        </div>
-                        <div className="text-[10px] text-muted-foreground truncate max-w-[200px]" title={row.subLabel || ""}>
-                          {row.phone ? `${row.phone} • ` : ""}
-                          {row.subLabel || "—"}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-4">
-                        <div className="font-mono font-bold text-[11px] text-slate-900">
-                          {row.ref}
-                        </div>
-                        <div className="font-mono text-[10px] text-muted-foreground">
-                          {row.afriTxnId || row.afriFtxnId || "—"}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-4">
-                        <Badge variant="outline" className="text-[10px]">
-                          {row.orderOrPayoutStatus || "COMPLETED"}
-                        </Badge>
-                      </td>
-                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">
+                          {row.categoryLabel} • {formatDate(row.timestamp)}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0">
                         {row.direction === "IN" ? (
-                          <span className="inline-flex items-center gap-1 font-black text-emerald-700 tabular-nums">
-                            <ArrowDownLeft className="w-3.5 h-3.5" />
+                          <span className="font-black text-emerald-700 tabular-nums">
                             +{formatCurrency(row.amount)}
                           </span>
                         ) : row.direction === "OUT" ? (
-                          <span className="inline-flex items-center gap-1 font-black text-rose-600 tabular-nums">
-                            <ArrowUpRight className="w-3.5 h-3.5" />
+                          <span className="font-black text-rose-600 tabular-nums">
                             −{formatCurrency(row.amount)}
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 font-black text-indigo-700 tabular-nums">
-                            <ArrowRightLeft className="w-3.5 h-3.5" />
+                          <span className="font-black text-indigo-700 tabular-nums">
                             {formatCurrency(row.amount)}
                           </span>
                         )}
-                      </td>
-                      <td className="py-2.5 px-4 text-right">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setInspectStatementRow(row)}
-                          className="h-6 px-2 text-[10px] gap-1"
-                        >
-                          <FileText className="w-3 h-3" />
-                          Log
-                        </Button>
-                      </td>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                      <span>
+                        {row.direction === "INTERNAL" || row.targetBucket
+                          ? row.direction === "IN" && row.targetBucket
+                            ? `${row.targetBucket} → ${row.bucket}`
+                            : `${row.bucket} → ${row.targetBucket}`
+                          : row.bucket}{" "}
+                        • <span className="font-mono">{row.ref}</span>
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setInspectStatementRow(row)}
+                        className="h-6 px-2 text-[10px] gap-1"
+                      >
+                        <FileText className="w-3 h-3" />
+                        Log
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Desktop Table View */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-muted/30 text-[11px] text-muted-foreground uppercase">
+                    <tr>
+                      <th className="py-2.5 px-4">Date</th>
+                      <th className="py-2.5 px-4">Wallet</th>
+                      <th className="py-2.5 px-4">Type</th>
+                      <th className="py-2.5 px-4">Person / Details</th>
+                      <th className="py-2.5 px-4">Reference</th>
+                      <th className="py-2.5 px-4">Status</th>
+                      <th className="py-2.5 px-4 text-right">Amount</th>
+                      <th className="py-2.5 px-4 text-right">Log</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </CardContent>
+                  </thead>
+                  <tbody className="divide-y">
+                    {walletStatement.entries.map((row) => (
+                      <tr key={row.id} className="hover:bg-muted/10">
+                        <td className="py-2.5 px-4 text-[11px] text-muted-foreground whitespace-nowrap">
+                          {formatDate(row.timestamp)}
+                        </td>
+                        <td className="py-2.5 px-4">
+                          {row.direction === "INTERNAL" || row.targetBucket ? (
+                            <div>
+                              <span className="font-bold text-[11px] text-slate-900 dark:text-slate-100">
+                                {row.direction === "IN" && row.targetBucket
+                                  ? `${row.targetBucket} → ${row.bucket}`
+                                  : `${row.bucket} → ${row.targetBucket}`}
+                              </span>
+                              <div className="font-mono text-[10px] text-muted-foreground">
+                                {row.direction === "IN" && row.targetWalletMsisdn
+                                  ? `${row.targetWalletMsisdn} → ${row.walletMsisdn}`
+                                  : `${row.walletMsisdn} → ${row.targetWalletMsisdn || ""}`}
+                              </div>
+                            </div>
+                          ) : (
+                            <div>
+                              <Badge variant="outline" className="text-[10px] font-bold">
+                                {row.bucket}
+                              </Badge>
+                              <div className="font-mono text-[10px] text-muted-foreground mt-0.5">
+                                {row.walletMsisdn}
+                              </div>
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-4">
+                          <Badge
+                            variant="outline"
+                            className={`text-[10px] font-bold ${
+                              row.category === "CASHIN_PAYOUT"
+                                ? "border-rose-300 bg-rose-50 text-rose-800"
+                                : row.category === "C2C_SWEEP" || row.category === "C2C_TEST"
+                                ? "border-indigo-300 bg-indigo-50 text-indigo-800"
+                                : row.category === "AD_PAYMENT" || row.category === "SUBSCRIPTION"
+                                ? "border-amber-300 bg-amber-50 text-amber-800"
+                                : "border-emerald-300 bg-emerald-50 text-emerald-800"
+                            }`}
+                          >
+                            {row.categoryLabel}
+                          </Badge>
+                          {row.triggerLabel && (
+                            <div className="text-[10px] text-muted-foreground mt-0.5">
+                              {row.triggerLabel}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-4">
+                          <div className="font-semibold text-[11px] text-slate-900 dark:text-slate-100">
+                            {row.partyLabel}
+                          </div>
+                          <div className="text-[10px] text-muted-foreground truncate max-w-[200px]" title={row.subLabel || ""}>
+                            {row.phone ? `${row.phone} • ` : ""}
+                            {row.subLabel || "—"}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-4">
+                          <div className="font-mono font-bold text-[11px] text-slate-900 dark:text-slate-100">
+                            {row.ref}
+                          </div>
+                          <div className="font-mono text-[10px] text-muted-foreground">
+                            {row.afriTxnId || row.afriFtxnId || "—"}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-4">
+                          <Badge variant="outline" className="text-[10px]">
+                            {row.orderOrPayoutStatus || "COMPLETED"}
+                          </Badge>
+                        </td>
+                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                          {row.direction === "IN" ? (
+                            <span className="inline-flex items-center gap-1 font-black text-emerald-700 tabular-nums">
+                              <ArrowDownLeft className="w-3.5 h-3.5" />
+                              +{formatCurrency(row.amount)}
+                            </span>
+                          ) : row.direction === "OUT" ? (
+                            <span className="inline-flex items-center gap-1 font-black text-rose-600 tabular-nums">
+                              <ArrowUpRight className="w-3.5 h-3.5" />
+                              −{formatCurrency(row.amount)}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 font-black text-indigo-700 tabular-nums">
+                              <ArrowRightLeft className="w-3.5 h-3.5" />
+                              {formatCurrency(row.amount)}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-4 text-right">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setInspectStatementRow(row)}
+                            className="h-6 px-2 text-[10px] gap-1"
+                          >
+                            <FileText className="w-3 h-3" />
+                            Log
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
 
           {walletStatement.pagination.totalPages > 1 && (
             <div className="flex items-center justify-between px-4 py-3 border-t bg-muted/10 text-xs">
@@ -1612,156 +1651,67 @@ export function AdminPlatformSplitsPanel({
               </div>
             </div>
           )}
-        </Card>
+        </AdminAccordionSection>
       )}
 
-      {/* C2C / P2P Wallet Transfer Analytics (Day / Week / Month + Cron vs Admin Manual) */}
+      {/* 2. Wallet-to-Wallet Transfer Logs (Accordion) */}
       {(activeGateway === "ALL" || activeGateway === "AFRIMONEY" || activeGateway === "ORANGE_MONEY") && sweepAnalytics && (
         <div className="space-y-4">
-          {/* Period KPI Summary */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {(
-              [
-                {
-                  key: "today",
-                  title: "Today (Daily C2C)",
-                  subtitle: "UTC / Sierra Leone GMT+0",
-                  stats: sweepAnalytics.periodSummary.today,
-                },
-                {
-                  key: "week",
-                  title: "This Week (Mon–Now)",
-                  subtitle: "Current calendar week",
-                  stats: sweepAnalytics.periodSummary.week,
-                },
-                {
-                  key: "month",
-                  title: "This Month",
-                  subtitle: "Current calendar month",
-                  stats: sweepAnalytics.periodSummary.month,
-                },
-              ] as const
-            ).map((card) => (
-              <Card key={card.key} className="rounded-2xl border shadow-sm p-4 space-y-2">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-xs font-black text-slate-900">{card.title}</p>
-                    <p className="text-[11px] text-muted-foreground">{card.subtitle}</p>
-                  </div>
-                  <CalendarDays className="w-4 h-4 text-indigo-600" />
+          <AdminAccordionSection
+            title="Wallet-to-Wallet Transfer Logs"
+            subtitle="History of money moved from Main to Commission, Rider Pool &amp; Ads wallets"
+            icon={<ArrowRightLeft className="w-4 h-4 text-indigo-600" />}
+            badge={
+              <Badge variant="outline" className="text-[10px] font-bold">
+                {sweepAnalytics.sweepPagination.total} transfers
+              </Badge>
+            }
+            defaultOpen={false}
+            className="rounded-2xl border shadow-sm bg-background"
+            contentClassName="p-0"
+          >
+            <div className="p-4 bg-muted/10 border-b space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {(["ALL", "TODAY", "WEEK", "MONTH", "CUSTOM"] as const).map((p) => (
+                    <Button
+                      key={p}
+                      size="sm"
+                      variant={periodFilter === p ? "default" : "outline"}
+                      className="h-7 rounded-lg text-[11px] font-bold"
+                      onClick={() => {
+                        setPeriodFilter(p)
+                        setSweepPage(1)
+                      }}
+                    >
+                      {p === "ALL" ? "All Time" : p === "TODAY" ? "Today" : p === "WEEK" ? "This Week" : p === "MONTH" ? "This Month" : "Custom Dates"}
+                    </Button>
+                  ))}
+                  {periodFilter === "CUSTOM" && (
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        type="date"
+                        value={dateFrom}
+                        onChange={(e) => {
+                          setDateFrom(e.target.value)
+                          setSweepPage(1)
+                        }}
+                        className="h-7 w-36 text-xs"
+                      />
+                      <span className="text-xs text-muted-foreground">to</span>
+                      <Input
+                        type="date"
+                        value={dateTo}
+                        onChange={(e) => {
+                          setDateTo(e.target.value)
+                          setSweepPage(1)
+                        }}
+                        className="h-7 w-36 text-xs"
+                      />
+                    </div>
+                  )}
                 </div>
-                <p className="text-2xl font-black text-slate-900 tabular-nums">
-                  {formatCurrency(card.stats.completedAmount)}
-                </p>
-                <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[11px] pt-2 border-t">
-                  <span className="text-muted-foreground">Daily Cron:</span>
-                  <span className="font-bold text-right text-sky-700">
-                    {card.stats.cronCount}x • {formatCurrency(card.stats.cronAmount)}
-                  </span>
-                  <span className="text-muted-foreground">Admin Manual:</span>
-                  <span className="font-bold text-right text-indigo-700">
-                    {card.stats.adminManualCount}x • {formatCurrency(card.stats.adminManualAmount)}
-                  </span>
-                  <span className="text-muted-foreground">C2C Tests:</span>
-                  <span className="font-bold text-right text-amber-700">
-                    {card.stats.testCount}x • {formatCurrency(card.stats.testAmount)}
-                  </span>
-                  <span className="text-muted-foreground">To PRIVATE / DELIV:</span>
-                  <span className="font-semibold text-right tabular-nums">
-                    {formatCurrency(card.stats.privateAmount)} / {formatCurrency(card.stats.deliveryAmount)}
-                  </span>
-                </div>
-              </Card>
-            ))}
-          </div>
 
-          {/* Daily / Weekly / Monthly Grouped Rollup */}
-          <Card className="rounded-2xl border shadow-sm overflow-hidden">
-            <CardHeader className="py-3 px-5 bg-muted/20 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <CardTitle className="text-sm font-bold flex items-center gap-2">
-                  <Clock className="w-4 h-4 text-indigo-600" /> C2C Transfer Summary ({groupBy === "DAY" ? "Day Basis" : groupBy === "WEEK" ? "Week Basis" : "Month Basis"})
-                </CardTitle>
-                <CardDescription className="text-xs">
-                  Aggregated MAIN → PRIVATE / DELIVERY / GENERAL C2C wallet movement split by Automated Cron vs Admin Manual vs Test.
-                </CardDescription>
-              </div>
-              <div className="flex items-center gap-1.5">
-                {(["DAY", "WEEK", "MONTH"] as const).map((g) => (
-                  <Button
-                    key={g}
-                    size="sm"
-                    variant={groupBy === g ? "default" : "outline"}
-                    className="h-7 rounded-lg text-[11px] font-bold px-2.5"
-                    onClick={() => setGroupBy(g)}
-                  >
-                    {g === "DAY" ? "By Day" : g === "WEEK" ? "By Week" : "By Month"}
-                  </Button>
-                ))}
-              </div>
-            </CardHeader>
-            <CardContent className="p-0 overflow-x-auto">
-              {sweepAnalytics.rollups.length === 0 ? (
-                <div className="p-6 text-center text-xs text-muted-foreground">
-                  No {isOrangeView ? "Orange Money P2P" : "AfriMoney C2C"} wallet transfers recorded yet.
-                </div>
-              ) : (
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-muted/30 text-[11px] text-muted-foreground uppercase">
-                    <tr>
-                      <th className="py-2.5 px-4">Period</th>
-                      <th className="py-2.5 px-4">Transfers</th>
-                      <th className="py-2.5 px-4">Cron (Auto)</th>
-                      <th className="py-2.5 px-4">Admin Manual</th>
-                      <th className="py-2.5 px-4">C2C Test</th>
-                      <th className="py-2.5 px-4 text-right">→ PRIVATE</th>
-                      <th className="py-2.5 px-4 text-right">→ DELIVERY</th>
-                      <th className="py-2.5 px-4 text-right">Total Completed</th>
-                      <th className="py-2.5 px-4 text-right">Pending / Failed</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y">
-                    {sweepAnalytics.rollups.map((r) => (
-                      <tr key={r.key} className="hover:bg-muted/10">
-                        <td className="py-2.5 px-4 font-mono font-bold text-[11px]">{r.label}</td>
-                        <td className="py-2.5 px-4">{r.completedCount} / {r.totalCount}</td>
-                        <td className="py-2.5 px-4 text-sky-700 font-semibold">
-                          {r.cronCount}x ({formatCurrency(r.cronAmount)})
-                        </td>
-                        <td className="py-2.5 px-4 text-indigo-700 font-semibold">
-                          {r.adminManualCount}x ({formatCurrency(r.adminManualAmount)})
-                        </td>
-                        <td className="py-2.5 px-4 text-amber-700 font-semibold">
-                          {r.testCount}x ({formatCurrency(r.testAmount)})
-                        </td>
-                        <td className="py-2.5 px-4 text-right tabular-nums">{formatCurrency(r.privateAmount)}</td>
-                        <td className="py-2.5 px-4 text-right tabular-nums">{formatCurrency(r.deliveryAmount)}</td>
-                        <td className="py-2.5 px-4 text-right font-black text-emerald-700 tabular-nums">
-                          {formatCurrency(r.completedAmount)}
-                        </td>
-                        <td className="py-2.5 px-4 text-right text-[11px] text-muted-foreground">
-                          {r.pendingCount}P / {r.failedCount}F
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </CardContent>
-          </Card>
-
-          {/* Detailed C2C Wallet Transfers & Audit Logs */}
-          <Card className="rounded-2xl border shadow-sm overflow-hidden">
-            <CardHeader className="py-3.5 px-5 bg-muted/20 border-b space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <CardTitle className="text-sm font-bold flex items-center gap-2">
-                    <ArrowRightLeft className="w-4 h-4 text-indigo-600" /> {isOrangeView ? "Orange Money P2P Wallet Transfer Logs" : "AfriMoney C2C Wallet Transfer Logs"}
-                  </CardTitle>
-                  <CardDescription className="text-xs">
-                    Detailed audit log of every Cron sweep, Admin Manual sweep, and Small-Amount C2C Test with gateway payloads.
-                  </CardDescription>
-                </div>
                 <Button
                   size="sm"
                   variant="outline"
@@ -1775,44 +1725,6 @@ export function AdminPlatformSplitsPanel({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {(["ALL", "TODAY", "WEEK", "MONTH", "CUSTOM"] as const).map((p) => (
-                  <Button
-                    key={p}
-                    size="sm"
-                    variant={periodFilter === p ? "default" : "outline"}
-                    className="h-7 rounded-lg text-[11px] font-bold"
-                    onClick={() => {
-                      setPeriodFilter(p)
-                      setSweepPage(1)
-                    }}
-                  >
-                    {p === "ALL" ? "All Time" : p === "TODAY" ? "Today" : p === "WEEK" ? "This Week" : p === "MONTH" ? "This Month" : "Custom Range"}
-                  </Button>
-                ))}
-                {periodFilter === "CUSTOM" && (
-                  <div className="flex items-center gap-1.5">
-                    <Input
-                      type="date"
-                      value={dateFrom}
-                      onChange={(e) => {
-                        setDateFrom(e.target.value)
-                        setSweepPage(1)
-                      }}
-                      className="h-7 w-36 text-xs"
-                    />
-                    <span className="text-xs text-muted-foreground">to</span>
-                    <Input
-                      type="date"
-                      value={dateTo}
-                      onChange={(e) => {
-                        setDateTo(e.target.value)
-                        setSweepPage(1)
-                      }}
-                      className="h-7 w-36 text-xs"
-                    />
-                  </div>
-                )}
-
                 <select
                   value={sweepTriggerFilter}
                   onChange={(e) => {
@@ -1822,9 +1734,9 @@ export function AdminPlatformSplitsPanel({
                   className="rounded-lg border bg-background px-2.5 py-1 text-xs font-semibold h-7"
                 >
                   <option value="ALL">All Triggers</option>
-                  <option value="CRON">Daily Cron Only</option>
-                  <option value="ADMIN_MANUAL">Admin Manual Only</option>
-                  <option value="TEST">C2C Tests Only</option>
+                  <option value="CRON">Automatic Daily Transfer</option>
+                  <option value="ADMIN_MANUAL">Manual Admin Transfer</option>
+                  <option value="TEST">Test Transfers Only</option>
                 </select>
                 <select
                   value={sweepBucketFilter}
@@ -1834,16 +1746,10 @@ export function AdminPlatformSplitsPanel({
                   }}
                   className="rounded-lg border bg-background px-2.5 py-1 text-xs font-semibold h-7"
                 >
-                  <option value="ALL">All Destinations</option>
-                  <option value="PRIVATE">
-                    PRIVATE ({walletBalances?.PRIVATE?.msisdn || (isOrangeView ? "Configured PRIVATE" : "123000259")})
-                  </option>
-                  <option value="DELIVERY">
-                    DELIVERY ({walletBalances?.DELIVERY?.msisdn || (isOrangeView ? "Configured DELIVERY" : "123000261")})
-                  </option>
-                  <option value="GENERAL">
-                    GENERAL ({walletBalances?.GENERAL?.msisdn || (isOrangeView ? "Configured GENERAL" : "123000260")})
-                  </option>
+                  <option value="ALL">All Destination Wallets</option>
+                  <option value="PRIVATE">Commission Wallet</option>
+                  <option value="DELIVERY">Rider Delivery Wallet</option>
+                  <option value="GENERAL">Ads &amp; Plans Wallet</option>
                 </select>
                 <select
                   value={sweepStatusFilter}
@@ -1854,29 +1760,29 @@ export function AdminPlatformSplitsPanel({
                   className="rounded-lg border bg-background px-2.5 py-1 text-xs font-semibold h-7"
                 >
                   <option value="ALL">All Statuses</option>
-                  <option value="COMPLETED">COMPLETED</option>
-                  <option value="PENDING">PENDING</option>
-                  <option value="FAILED">FAILED</option>
+                  <option value="COMPLETED">Completed</option>
+                  <option value="PENDING">Pending</option>
+                  <option value="FAILED">Failed</option>
                 </select>
               </div>
-            </CardHeader>
+            </div>
 
-            <CardContent className="p-0 overflow-x-auto">
+            <div className="overflow-x-auto">
               {sweepAnalytics.sweeps.length === 0 ? (
                 <div className="p-8 text-center text-xs text-muted-foreground">
-                  No C2C wallet transfers match the selected period/trigger filters.
+                  No wallet-to-wallet transfers match your filters.
                 </div>
               ) : (
                 <table className="w-full text-left text-xs">
                   <thead className="bg-muted/30 text-[11px] text-muted-foreground uppercase">
                     <tr>
-                      <th className="py-2.5 px-4">Sweep Ref</th>
-                      <th className="py-2.5 px-4">Trigger &amp; Actor</th>
-                      <th className="py-2.5 px-4">Route</th>
+                      <th className="py-2.5 px-4">Transfer Ref</th>
+                      <th className="py-2.5 px-4">How Triggered</th>
+                      <th className="py-2.5 px-4">From → To</th>
                       <th className="py-2.5 px-4 text-right">Amount</th>
-                      <th className="py-2.5 px-4">Entries</th>
-                      <th className="py-2.5 px-4">Mode / Status</th>
-                      <th className="py-2.5 px-4">External Ref (PP...)</th>
+                      <th className="py-2.5 px-4">Orders</th>
+                      <th className="py-2.5 px-4">Status</th>
+                      <th className="py-2.5 px-4">Receipt Ref</th>
                       <th className="py-2.5 px-4 text-right">Date &amp; Actions</th>
                     </tr>
                   </thead>
@@ -1896,9 +1802,9 @@ export function AdminPlatformSplitsPanel({
                             }`}
                           >
                             {s.triggerType === "CRON"
-                              ? "Daily Cron"
+                              ? "Auto Daily"
                               : s.triggerType === "TEST"
-                              ? "C2C Test"
+                              ? "Test Transfer"
                               : "Admin Manual"}
                           </Badge>
                           <div className="text-[10px] text-muted-foreground mt-0.5 truncate max-w-[160px]" title={s.initiatedByEmail || s.initiatedByLabel || ""}>
@@ -1928,7 +1834,7 @@ export function AdminPlatformSplitsPanel({
                           </Badge>
                         </td>
                         <td className="py-2.5 px-4 font-mono text-[11px]">{s.externalTransferId || "—"}</td>
-                        <td className="py-2.5 px-4 text-right text-muted-foreground space-x-1">
+                        <td className="py-2.5 px-4 text-right text-muted-foreground space-x-1 whitespace-nowrap">
                           <span className="mr-1">{formatDate(s.createdAt)}</span>
                           <Button
                             size="sm"
@@ -1967,7 +1873,7 @@ export function AdminPlatformSplitsPanel({
                   </tbody>
                 </table>
               )}
-            </CardContent>
+            </div>
 
             {sweepAnalytics.sweepPagination.totalPages > 1 && (
               <div className="flex items-center justify-between px-4 py-3 border-t bg-muted/10 text-xs">
@@ -1994,62 +1900,54 @@ export function AdminPlatformSplitsPanel({
                 </div>
               </div>
             )}
-          </Card>
+          </AdminAccordionSection>
 
-          {/* AfriMoney CashIn Payout Logs (Seller & Rider Disbursements) */}
-          <Card className="rounded-2xl border shadow-sm overflow-hidden">
-            <CardHeader className="py-3.5 px-5 bg-muted/20 border-b space-y-2">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <CardTitle className="text-sm font-bold flex items-center gap-2">
-                    <Banknote className="w-4 h-4 text-emerald-600" /> {isOrangeView ? "Orange Money Payout Logs (Sellers & Riders)" : "AfriMoney CashIn Payout Logs (Sellers & Riders)"}
-                    <InfoHint
-                      title={isOrangeView ? "Seller & Rider Orange Payouts" : "Seller & Rider CashIn Payouts"}
-                      text={
-                        isOrangeView
-                          ? "Shows every Orange Money payout sent to Sellers (MAIN) and Riders (DELIVERY) for the selected period filter above."
-                          : "Shows every AfriMoney CashIn transfer sent to Sellers (from MAIN 123000258) and Riders (from DELIVERY 123000261) for the selected period filter above."
-                      }
-                    />
-                  </CardTitle>
-                  <CardDescription className="text-xs">
-                    Tracks all Seller payouts (MAIN) &amp; Rider payouts (DELIVERY) with gateway request/response logs.
-                  </CardDescription>
-                </div>
-                {sweepAnalytics.cashInSummary && (
-                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                    <Badge variant="outline" className="font-semibold">
-                      Today: {sweepAnalytics.cashInSummary.today.count}x • {formatCurrency(sweepAnalytics.cashInSummary.today.amount)}
-                    </Badge>
-                    <Badge variant="outline" className="font-semibold">
-                      Week: {sweepAnalytics.cashInSummary.week.count}x • {formatCurrency(sweepAnalytics.cashInSummary.week.amount)}
-                    </Badge>
-                    <Badge variant="outline" className="font-semibold">
-                      Month: {sweepAnalytics.cashInSummary.month.count}x • {formatCurrency(sweepAnalytics.cashInSummary.month.amount)}
-                    </Badge>
-                  </div>
-                )}
+          {/* 3. Seller & Rider Payout Logs (Accordion) */}
+          <AdminAccordionSection
+            title="Seller &amp; Rider Payout Logs"
+            subtitle="Money paid out to sellers from Main Wallet and riders from Delivery Wallet"
+            icon={<Banknote className="w-4 h-4 text-emerald-600" />}
+            badge={
+              sweepAnalytics.cashInSummary ? (
+                <Badge variant="outline" className="text-[10px] font-bold">
+                  {sweepAnalytics.cashInSummary.allTime.count} payouts
+                </Badge>
+              ) : null
+            }
+            defaultOpen={false}
+            className="rounded-2xl border shadow-sm bg-background"
+            contentClassName="p-0"
+          >
+            {sweepAnalytics.cashInSummary && (
+              <div className="flex flex-wrap items-center gap-2 p-4 bg-muted/10 border-b text-[11px]">
+                <Badge variant="outline" className="font-semibold">
+                  Today: {sweepAnalytics.cashInSummary.today.count}x • {formatCurrency(sweepAnalytics.cashInSummary.today.amount)}
+                </Badge>
+                <Badge variant="outline" className="font-semibold">
+                  This Week: {sweepAnalytics.cashInSummary.week.count}x • {formatCurrency(sweepAnalytics.cashInSummary.week.amount)}
+                </Badge>
+                <Badge variant="outline" className="font-semibold">
+                  This Month: {sweepAnalytics.cashInSummary.month.count}x • {formatCurrency(sweepAnalytics.cashInSummary.month.amount)}
+                </Badge>
               </div>
-            </CardHeader>
+            )}
 
-            <CardContent className="p-0 overflow-x-auto">
+            <div className="overflow-x-auto">
               {!sweepAnalytics.cashInLogs || sweepAnalytics.cashInLogs.length === 0 ? (
                 <div className="p-8 text-center text-xs text-muted-foreground">
-                  {isOrangeView
-                    ? "No Orange Money seller/rider payouts found for the selected time range."
-                    : "No AfriMoney CashIn seller/rider payouts found for the selected time range."}
+                  No seller or rider payouts found for the selected time range.
                 </div>
               ) : (
                 <table className="w-full text-left text-xs">
                   <thead className="bg-muted/30 text-[11px] text-muted-foreground uppercase">
                     <tr>
-                      <th className="py-2.5 px-4">Type &amp; Beneficiary</th>
-                      <th className="py-2.5 px-4">Source Wallet</th>
+                      <th className="py-2.5 px-4">Paid To</th>
+                      <th className="py-2.5 px-4">Paid From Wallet</th>
                       <th className="py-2.5 px-4 text-right">Amount</th>
-                      <th className="py-2.5 px-4">{isOrangeView ? "Orange Ref" : "AfriMoney Ref"}</th>
+                      <th className="py-2.5 px-4">Reference</th>
                       <th className="py-2.5 px-4">Status</th>
-                      <th className="py-2.5 px-4">Admin</th>
-                      <th className="py-2.5 px-4 text-right">Date &amp; Audit Log</th>
+                      <th className="py-2.5 px-4">Approved By</th>
+                      <th className="py-2.5 px-4 text-right">Date &amp; Log</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y">
@@ -2097,7 +1995,7 @@ export function AdminPlatformSplitsPanel({
                         <td className="py-2.5 px-4 text-[11px] text-muted-foreground">
                           {c.disbursedByLabel || "Admin"}
                         </td>
-                        <td className="py-2.5 px-4 text-right text-muted-foreground space-x-2">
+                        <td className="py-2.5 px-4 text-right text-muted-foreground space-x-2 whitespace-nowrap">
                           <span>{formatDate(c.disbursedAt || c.requestedAt)}</span>
                           <Button
                             size="sm"
@@ -2114,7 +2012,7 @@ export function AdminPlatformSplitsPanel({
                   </tbody>
                 </table>
               )}
-            </CardContent>
+            </div>
 
             {sweepAnalytics.cashInPagination && sweepAnalytics.cashInPagination.totalPages > 1 && (
               <div className="flex items-center justify-between px-4 py-3 border-t bg-muted/10 text-xs">
@@ -2141,21 +2039,158 @@ export function AdminPlatformSplitsPanel({
                 </div>
               </div>
             )}
-          </Card>
+          </AdminAccordionSection>
+
+          {/* 4. Period Transfer Totals (Today / Week / Month + Rollup Table in Accordion) */}
+          <AdminAccordionSection
+            title="Transfer Summary by Day, Week &amp; Month"
+            subtitle={`Today: ${formatCurrency(sweepAnalytics.periodSummary.today.completedAmount)} • This Month: ${formatCurrency(sweepAnalytics.periodSummary.month.completedAmount)}`}
+            icon={<CalendarDays className="w-4 h-4 text-indigo-600" />}
+            defaultOpen={false}
+            className="rounded-2xl border shadow-sm bg-background"
+            contentClassName="space-y-4 pt-3"
+          >
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {(
+                [
+                  {
+                    key: "today",
+                    title: "Today",
+                    subtitle: "Today's completed transfers",
+                    stats: sweepAnalytics.periodSummary.today,
+                  },
+                  {
+                    key: "week",
+                    title: "This Week",
+                    subtitle: "Monday to now",
+                    stats: sweepAnalytics.periodSummary.week,
+                  },
+                  {
+                    key: "month",
+                    title: "This Month",
+                    subtitle: "Current calendar month",
+                    stats: sweepAnalytics.periodSummary.month,
+                  },
+                ] as const
+              ).map((card) => (
+                <Card key={card.key} className="rounded-2xl border shadow-2xs p-4 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <p className="text-xs font-black text-slate-900 dark:text-slate-100">{card.title}</p>
+                      <p className="text-[11px] text-muted-foreground">{card.subtitle}</p>
+                    </div>
+                    <CalendarDays className="w-4 h-4 text-indigo-600" />
+                  </div>
+                  <p className="text-2xl font-black text-slate-900 dark:text-white tabular-nums">
+                    {formatCurrency(card.stats.completedAmount)}
+                  </p>
+                  <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[11px] pt-2 border-t">
+                    <span className="text-muted-foreground">Auto Daily:</span>
+                    <span className="font-bold text-right text-sky-700">
+                      {card.stats.cronCount}x • {formatCurrency(card.stats.cronAmount)}
+                    </span>
+                    <span className="text-muted-foreground">Admin Manual:</span>
+                    <span className="font-bold text-right text-indigo-700">
+                      {card.stats.adminManualCount}x • {formatCurrency(card.stats.adminManualAmount)}
+                    </span>
+                    <span className="text-muted-foreground">Test Transfers:</span>
+                    <span className="font-bold text-right text-amber-700">
+                      {card.stats.testCount}x • {formatCurrency(card.stats.testAmount)}
+                    </span>
+                    <span className="text-muted-foreground">Commission / Delivery:</span>
+                    <span className="font-semibold text-right tabular-nums">
+                      {formatCurrency(card.stats.privateAmount)} / {formatCurrency(card.stats.deliveryAmount)}
+                    </span>
+                  </div>
+                </Card>
+              ))}
+            </div>
+
+            <div className="rounded-xl border overflow-hidden">
+              <div className="py-3 px-4 bg-muted/20 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <p className="text-xs font-bold flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-indigo-600" /> Breakdown ({groupBy === "DAY" ? "By Day" : groupBy === "WEEK" ? "By Week" : "By Month"})
+                </p>
+                <div className="flex items-center gap-1.5">
+                  {(["DAY", "WEEK", "MONTH"] as const).map((g) => (
+                    <Button
+                      key={g}
+                      size="sm"
+                      variant={groupBy === g ? "default" : "outline"}
+                      className="h-7 rounded-lg text-[11px] font-bold px-2.5"
+                      onClick={() => setGroupBy(g)}
+                    >
+                      {g === "DAY" ? "By Day" : g === "WEEK" ? "By Week" : "By Month"}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                {sweepAnalytics.rollups.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-muted-foreground">
+                    No transfers recorded yet.
+                  </div>
+                ) : (
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-muted/30 text-[11px] text-muted-foreground uppercase">
+                      <tr>
+                        <th className="py-2.5 px-4">Period</th>
+                        <th className="py-2.5 px-4">Completed</th>
+                        <th className="py-2.5 px-4">Auto Daily</th>
+                        <th className="py-2.5 px-4">Admin Manual</th>
+                        <th className="py-2.5 px-4">Test</th>
+                        <th className="py-2.5 px-4 text-right">To Commission</th>
+                        <th className="py-2.5 px-4 text-right">To Rider Pool</th>
+                        <th className="py-2.5 px-4 text-right">Total Moved</th>
+                        <th className="py-2.5 px-4 text-right">Pending / Failed</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {sweepAnalytics.rollups.map((r) => (
+                        <tr key={r.key} className="hover:bg-muted/10">
+                          <td className="py-2.5 px-4 font-mono font-bold text-[11px]">{r.label}</td>
+                          <td className="py-2.5 px-4">{r.completedCount} / {r.totalCount}</td>
+                          <td className="py-2.5 px-4 text-sky-700 font-semibold">
+                            {r.cronCount}x ({formatCurrency(r.cronAmount)})
+                          </td>
+                          <td className="py-2.5 px-4 text-indigo-700 font-semibold">
+                            {r.adminManualCount}x ({formatCurrency(r.adminManualAmount)})
+                          </td>
+                          <td className="py-2.5 px-4 text-amber-700 font-semibold">
+                            {r.testCount}x ({formatCurrency(r.testAmount)})
+                          </td>
+                          <td className="py-2.5 px-4 text-right tabular-nums">{formatCurrency(r.privateAmount)}</td>
+                          <td className="py-2.5 px-4 text-right tabular-nums">{formatCurrency(r.deliveryAmount)}</td>
+                          <td className="py-2.5 px-4 text-right font-black text-emerald-700 tabular-nums">
+                            {formatCurrency(r.completedAmount)}
+                          </td>
+                          <td className="py-2.5 px-4 text-right text-[11px] text-muted-foreground">
+                            {r.pendingCount}P / {r.failedCount}F
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          </AdminAccordionSection>
         </div>
       )}
 
-      {/* Split Ledger Entries Table */}
-      <Card className="rounded-2xl border shadow-sm overflow-hidden">
-        <CardHeader className="py-3.5 px-5 bg-muted/20 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <CardTitle className="text-sm font-bold flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-emerald-600" /> Unified Platform Split Ledger
-            </CardTitle>
-            <CardDescription className="text-xs">
-              Line-item breakdown across AfriMoney 4-wallets, Float single settlement, and COD test logs.
-            </CardDescription>
-          </div>
+      {/* 5. Detailed Order Split Ledger (Accordion, collapsed by default) */}
+      <AdminAccordionSection
+        title="Order Split Ledger (Detailed)"
+        subtitle="Line-by-line record of how each order was split across wallets"
+        icon={<ShieldCheck className="w-4 h-4 text-emerald-600" />}
+        defaultOpen={false}
+        className="rounded-2xl border shadow-sm bg-background"
+        contentClassName="p-0"
+      >
+        <div className="p-4 bg-muted/10 border-b flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-muted-foreground">
+            Filter individual split entries by wallet or settlement state.
+          </p>
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={bucketFilter}
@@ -2165,11 +2200,11 @@ export function AdminPlatformSplitsPanel({
               }}
               className="rounded-xl border bg-background px-2.5 py-1.5 text-xs font-semibold"
             >
-              <option value="ALL">All Buckets</option>
-              <option value="MAIN">MAIN</option>
-              <option value="PRIVATE">PRIVATE</option>
-              <option value="GENERAL">GENERAL</option>
-              <option value="DELIVERY">DELIVERY</option>
+              <option value="ALL">All Wallets</option>
+              <option value="MAIN">Main Wallet</option>
+              <option value="PRIVATE">Commission Wallet</option>
+              <option value="GENERAL">Ads &amp; Plans Wallet</option>
+              <option value="DELIVERY">Rider Delivery Wallet</option>
             </select>
             <select
               value={stateFilter}
@@ -2180,35 +2215,35 @@ export function AdminPlatformSplitsPanel({
               className="rounded-xl border bg-background px-2.5 py-1.5 text-xs font-semibold"
             >
               <option value="ALL">All States</option>
-              <option value="ALLOCATED">ALLOCATED</option>
-              <option value="READY_FOR_SWEEP">READY_FOR_SWEEP</option>
-              <option value="SWEPT">SWEPT</option>
-              <option value="DISBURSED">DISBURSED</option>
-              <option value="DIRECT_REVENUE">DIRECT_REVENUE</option>
-              <option value="COD_TEST_ONLY">COD_TEST_ONLY</option>
+              <option value="ALLOCATED">Waiting Payout (ALLOCATED)</option>
+              <option value="READY_FOR_SWEEP">Ready to Move (READY_FOR_SWEEP)</option>
+              <option value="SWEPT">Moved (SWEPT)</option>
+              <option value="DISBURSED">Paid Out (DISBURSED)</option>
+              <option value="DIRECT_REVENUE">Direct Revenue</option>
+              <option value="COD_TEST_ONLY">COD (Test Only)</option>
             </select>
-            <Button size="sm" variant="ghost" onClick={() => loadSplits(false)} className="h-8 px-2">
+            <Button size="sm" variant="ghost" onClick={() => loadSplits(false)} className="h-8 px-2" aria-label="Refresh split ledger">
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
             </Button>
           </div>
-        </CardHeader>
+        </div>
 
-        <CardContent className="p-0 overflow-x-auto">
+        <div className="overflow-x-auto">
           {loading ? (
             <div className="p-10 text-center text-xs text-muted-foreground">Loading split ledger...</div>
           ) : entries.length === 0 ? (
             <div className="p-10 text-center text-xs text-muted-foreground">
-              No split ledger rows match the current filter. Click &quot;Sync Past Orders&quot; to import fulfilled historical records.
+              No split rows match your filter. Click &quot;Sync Past Orders&quot; above to import older orders.
             </div>
           ) : (
             <table className="w-full text-left text-xs">
               <thead className="bg-muted/30 text-[11px] text-muted-foreground uppercase">
                 <tr>
-                  <th className="py-2.5 px-4">Bucket / Wallet</th>
+                  <th className="py-2.5 px-4">Wallet</th>
                   <th className="py-2.5 px-4">Gateway</th>
-                  <th className="py-2.5 px-4">Source / Ref</th>
-                  <th className="py-2.5 px-4 text-right">Split Amount</th>
-                  <th className="py-2.5 px-4">State & Channel</th>
+                  <th className="py-2.5 px-4">Order / Source</th>
+                  <th className="py-2.5 px-4 text-right">Amount</th>
+                  <th className="py-2.5 px-4">Status</th>
                   <th className="py-2.5 px-4">Note</th>
                   <th className="py-2.5 px-4 text-right">Date</th>
                 </tr>
@@ -2235,7 +2270,7 @@ export function AdminPlatformSplitsPanel({
                     </td>
                     <td
                       className={`py-2.5 px-4 text-right font-black tabular-nums ${
-                        row.splitAmount < 0 ? "text-rose-600" : "text-slate-900"
+                        row.splitAmount < 0 ? "text-rose-600" : "text-slate-900 dark:text-slate-100"
                       }`}
                     >
                       {formatCurrency(row.splitAmount)}
@@ -2273,7 +2308,7 @@ export function AdminPlatformSplitsPanel({
               </tbody>
             </table>
           )}
-        </CardContent>
+        </div>
 
         {totalPages > 1 && (
           <div className="flex items-center justify-between px-4 py-3 border-t bg-muted/10 text-xs">
@@ -2300,7 +2335,7 @@ export function AdminPlatformSplitsPanel({
             </div>
           </div>
         )}
-      </Card>
+      </AdminAccordionSection>
 
       {/* Sweep Batch Modal */}
       <Dialog

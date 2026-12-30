@@ -47,9 +47,13 @@ function buildCurlCommand(endpoint: ApiEndpointDoc, method: HttpMethod): string 
   }
 
   if (method !== "GET" && endpoint.requestBody) {
-    lines.push(`  -H "Content-Type: application/json"`)
-    const compactBody = endpoint.requestBody.replace(/\n\s*/g, " ")
-    lines.push(`  -d '${compactBody}'`)
+    if (endpoint.requestBody.startsWith("multipart/form-data")) {
+      lines.push(`  -F "file=@example.png"`)
+    } else {
+      lines.push(`  -H "Content-Type: application/json"`)
+      const compactBody = endpoint.requestBody.replace(/\n\s*/g, " ")
+      lines.push(`  -d '${compactBody}'`)
+    }
   }
 
   return lines.join(" \\\n")

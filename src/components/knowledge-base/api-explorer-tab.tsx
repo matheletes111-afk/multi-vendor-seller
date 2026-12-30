@@ -57,8 +57,7 @@ export function ApiExplorerTab({
 
   const visibleGroups = useMemo(() => {
     if (selectedGroupId === "ALL") return filteredGroups
-    const found = filteredGroups.filter((g) => g.id === selectedGroupId)
-    return found.length > 0 ? found : filteredGroups
+    return filteredGroups.filter((g) => g.id === selectedGroupId)
   }, [filteredGroups, selectedGroupId])
 
   return (

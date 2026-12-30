@@ -3,17 +3,19 @@
 import { useState, useEffect } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/ui/card"
+import { Card, CardContent, CardHeader, CardTitle } from "@/ui/card"
 import { Badge } from "@/ui/badge"
 import { Button } from "@/ui/button"
 import { formatCurrency, formatDate } from "@/lib/utils"
 import { PageLoader } from "@/components/ui/page-loader"
 import { 
   ShoppingBag, User, Store, ArrowLeft, 
-  MapPin, Phone, Mail, Clock, Calendar, CheckSquare, Utensils, Banknote, Wallet
+  MapPin, Phone, Mail, Clock, Calendar, CheckSquare, Utensils, Banknote, History
 } from "lucide-react"
 import { AdminDisburseModal } from "@/components/admin/admin-disburse-modal"
 import { PaymentLogsTimeline } from "@/components/admin/payments/payment-logs-timeline"
+import { AdminAccordionSection } from "@/components/admin/orders/admin-accordion-section"
+import { AdminPaymentSettlementCard } from "@/components/admin/orders/admin-payment-settlement-card"
 
 type OrderItem = {
   id: string
@@ -117,8 +119,14 @@ export function AdminRestaurantOrderDetailsClient({ orderId }: { orderId: string
     )
   }
 
+  const foodSubtotal = order.subtotal ?? order.items.reduce((s, i) => s + i.subtotal, 0)
+  const foodDeliveryFee = order.deliveryFee ?? 0
+  const foodCommissionRate = order.commissionRate ?? 10
+  const foodCommissionAmount = order.commissionAmount ?? 0
+  const foodSellerNet = order.sellerNetPayout ?? 0
+
   return (
-    <div className="container mx-auto p-6 space-y-8 animate-in fade-in duration-500 max-w-6xl">
+    <div className="container mx-auto p-4 sm:p-6 space-y-6 sm:space-y-8 animate-in fade-in duration-500 max-w-6xl">
       <div className="flex items-center gap-4">
         <Button asChild variant="ghost" size="icon" className="rounded-full">
           <Link href="/admin/restaurant-orders">
@@ -126,17 +134,24 @@ export function AdminRestaurantOrderDetailsClient({ orderId }: { orderId: string
           </Link>
         </Button>
         <div>
-          <h1 className="text-3xl font-black tracking-tight text-slate-900">Order Details</h1>
-          <p className="text-muted-foreground">Detailed audit of food order #{order.orderNumber}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-slate-900 dark:text-slate-100">
+              Food Order Details
+            </h1>
+            <Badge variant="outline" className="text-[11px] font-bold uppercase tracking-wider">
+              Food
+            </Badge>
+          </div>
+          <p className="text-muted-foreground text-sm">Detailed audit of food order #{order.orderNumber}</p>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 items-start">
-        {/* Left Side: Order items and summary */}
-        <div className="lg:col-span-2 space-y-8">
+      <div className="grid grid-cols-1 lg:grid-cols-5 gap-6 sm:gap-8 items-start">
+        {/* Left Side: Order status and items */}
+        <div className="lg:col-span-3 space-y-6">
           {/* Order Status & Progress */}
-          <Card className="rounded-[2rem] border-none shadow-xl bg-background">
-            <CardHeader className="bg-slate-50/50 border-b border-muted/20 pb-4">
+          <Card className="rounded-3xl border-none shadow-xl bg-background">
+            <CardHeader className="bg-slate-50/50 dark:bg-slate-900/40 border-b border-muted/20 pb-4">
               <div className="flex justify-between items-center flex-wrap gap-2">
                 <CardTitle className="text-base font-bold flex items-center gap-2">
                   <CheckSquare className="w-5 h-5 text-emerald-600" /> Order Status
@@ -151,95 +166,41 @@ export function AdminRestaurantOrderDetailsClient({ orderId }: { orderId: string
                 </Badge>
               </div>
             </CardHeader>
-            <CardContent className="p-6 grid grid-cols-2 md:grid-cols-4 gap-6">
+            <CardContent className="p-5 sm:p-6 grid grid-cols-2 sm:grid-cols-3 gap-4 sm:gap-6">
               <div className="space-y-1">
                 <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">Placed On</p>
-                <div className="flex items-center gap-1.5 text-slate-700 font-bold text-sm">
+                <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200 font-bold text-sm">
                   <Calendar className="h-4 w-4 text-slate-400 shrink-0" />
                   <span>{formatDate(order.createdAt)}</span>
                 </div>
               </div>
               <div className="space-y-1">
                 <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">Placed At</p>
-                <div className="flex items-center gap-1.5 text-slate-700 font-bold text-sm">
+                <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-200 font-bold text-sm">
                   <Clock className="h-4 w-4 text-slate-400 shrink-0" />
                   <span>{new Date(order.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                 </div>
               </div>
-              <div className="space-y-1 col-span-2">
-                <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">Payment Breakdown</p>
-                <div className="text-sm font-semibold space-y-1 text-slate-600 mt-1">
-                  <div className="flex justify-between">
-                    <span>Food Subtotal:</span>
-                    <span className="font-bold text-slate-800">{formatCurrency(order.subtotal ?? order.items.reduce((s, i) => s + i.subtotal, 0))}</span>
-                  </div>
-                  {order.deliveryFee && order.deliveryFee > 0 ? (
-                    <div className="flex justify-between">
-                      <span>Delivery Fee:</span>
-                      <span className="font-bold text-slate-800">+{formatCurrency(order.deliveryFee)}</span>
-                    </div>
-                  ) : null}
-                  {order.couponDiscount && order.couponDiscount > 0 && (
-                    <div className="flex justify-between text-emerald-600">
-                      <span>Discount ({order.couponCode}):</span>
-                      <span className="font-bold">-{formatCurrency(order.couponDiscount)}</span>
-                    </div>
-                  )}
-                  <div className="flex justify-between text-slate-900 pt-1 border-t border-dashed border-slate-200 text-base">
-                    <span>Customer Paid:</span>
-                    <span className="font-black text-rose-600">{formatCurrency(order.totalAmount)}</span>
-                  </div>
-                  <div className="flex justify-between items-center pt-2 text-xs">
-                    <span className="text-slate-400 font-bold uppercase tracking-wider">Payment Method:</span>
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold uppercase text-slate-800">
-                        {order.paymentMethod === "FLOAT"
-                          ? "💳 Float"
-                          : order.paymentMethod === "ORANGE_MONEY"
-                          ? "🟠 Orange Money"
-                          : order.paymentMethod === "AFRIMONEY"
-                          ? "📱 AfriMoney"
-                          : (order.paymentMethod ?? "COD")}
-                      </span>
-                      <Badge variant="outline" className={`text-[10px] font-bold ${order.paymentMethod === "FLOAT" ? "border-blue-300 text-blue-600 bg-blue-50" : order.paymentMethod === "ORANGE_MONEY" ? "border-orange-300 text-orange-700 bg-orange-50" : ""}`}>
-                        {order.paymentStatus ?? "PENDING"}
-                      </Badge>
-                    </div>
-                  </div>
-                  {(order.omTxnId || order.omOrderId) && (
-                    <div className="pt-1 text-[11px] font-semibold text-orange-600 font-mono flex justify-between">
-                      <span>Orange Money Ref:</span>
-                      <span>{order.omTxnId || order.omOrderId}</span>
-                    </div>
-                  )}
-                  {order.afriTxnId && (
-                    <div className="pt-1 text-[11px] font-semibold text-emerald-600 font-mono flex justify-between">
-                      <span>AfriMoney Txn:</span>
-                      <span>{order.afriTxnId}</span>
-                    </div>
-                  )}
-                  {order.flotOrderId && (
-                    <div className="pt-1 text-[11px] font-semibold text-blue-600 font-mono flex justify-between">
-                      <span>Float Order ID:</span>
-                      <span>{order.flotOrderId}</span>
-                    </div>
-                  )}
-                </div>
+              <div className="space-y-1 col-span-2 sm:col-span-1">
+                <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">Customer Total</p>
+                <p className="font-black text-lg text-slate-900 dark:text-slate-100 tabular-nums">
+                  {formatCurrency(order.totalAmount)}
+                </p>
               </div>
             </CardContent>
           </Card>
 
           {/* Ordered Food Items */}
-          <Card className="rounded-[2rem] border-none shadow-xl bg-background overflow-hidden">
-            <CardHeader className="bg-slate-50/50 border-b border-muted/20 pb-4">
+          <Card className="rounded-3xl border-none shadow-xl bg-background overflow-hidden">
+            <CardHeader className="bg-slate-50/50 dark:bg-slate-900/40 border-b border-muted/20 pb-4">
               <CardTitle className="text-base font-bold flex items-center gap-2">
                 <ShoppingBag className="w-5 h-5 text-emerald-600" /> Ordered Items ({order.items.length})
               </CardTitle>
             </CardHeader>
             <CardContent className="p-0">
-              <div className="divide-y divide-slate-100">
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {order.items.map((item) => (
-                  <div key={item.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-6 hover:bg-slate-50/50 transition-colors">
+                  <div key={item.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 sm:p-6 hover:bg-slate-50/50 dark:hover:bg-slate-900/30 transition-colors">
                     <div className="flex gap-4 items-center">
                       <div className="h-20 w-20 shrink-0 rounded-2xl overflow-hidden bg-slate-100 border border-slate-200 shadow-inner">
                         {item.imageUrl ? (
@@ -251,7 +212,7 @@ export function AdminRestaurantOrderDetailsClient({ orderId }: { orderId: string
                         )}
                       </div>
                       <div className="space-y-1">
-                        <h4 className="font-bold text-slate-800 text-base">{item.foodName}</h4>
+                        <h4 className="font-bold text-slate-800 dark:text-slate-100 text-base">{item.foodName}</h4>
                         <div className="flex items-center gap-2 flex-wrap">
                           <Badge variant="secondary" className="rounded-lg font-bold text-[10px] bg-slate-100 text-slate-600 border px-2 py-0.5">
                             {item.category}
@@ -265,9 +226,9 @@ export function AdminRestaurantOrderDetailsClient({ orderId }: { orderId: string
                         </p>
                       </div>
                     </div>
-                    <div className="text-right sm:text-right flex sm:flex-col justify-between items-center sm:items-end gap-2 shrink-0 border-t border-dashed border-slate-100 pt-3 sm:pt-0 sm:border-0">
+                    <div className="text-right flex sm:flex-col justify-between items-center sm:items-end gap-2 shrink-0 border-t border-dashed border-slate-100 dark:border-slate-800 pt-3 sm:pt-0 sm:border-0">
                       <span className="text-xs font-bold text-slate-400 uppercase tracking-wider sm:hidden">Subtotal</span>
-                      <span className="font-black text-slate-900 text-lg tabular-nums">
+                      <span className="font-black text-slate-900 dark:text-slate-100 text-lg tabular-nums">
                         {formatCurrency(item.subtotal)}
                       </span>
                     </div>
@@ -278,39 +239,86 @@ export function AdminRestaurantOrderDetailsClient({ orderId }: { orderId: string
           </Card>
         </div>
 
-        {/* Right Side: Customer and Seller Details cards */}
-        <div className="space-y-8">
-          {/* Customer Card */}
-          <Card className="rounded-[2rem] border-none shadow-xl bg-background">
-            <CardHeader className="bg-slate-50/50 border-b border-muted/20 pb-4">
-              <CardTitle className="text-base font-bold flex items-center gap-2">
-                <User className="w-5 h-5 text-emerald-600" /> Customer Information
+        {/* Right Side: Payment Summary, Customer, Restaurant & Logs */}
+        <div className="lg:col-span-2 space-y-5 lg:sticky lg:top-6">
+          <Card className="rounded-3xl border-none shadow-xl bg-background overflow-hidden">
+            <CardHeader className="bg-slate-900 text-white py-5 px-5">
+              <CardTitle className="text-sm font-bold uppercase tracking-wider flex items-center gap-2">
+                <Banknote className="w-4 h-4 text-emerald-400" />
+                Payment &amp; Restaurant Settlement
               </CardTitle>
             </CardHeader>
-            <CardContent className="p-6 space-y-4">
-              <div className="space-y-1">
-                <h4 className="font-bold text-slate-800 text-sm">{order.customer.name}</h4>
-              </div>
-              <div className="space-y-2 text-xs font-bold text-slate-500">
+            <CardContent className="p-4 sm:p-5">
+              <AdminPaymentSettlementCard
+                sector="FOOD"
+                recipientLabel="Restaurant"
+                paymentMethod={order.paymentMethod}
+                paymentStatus={order.paymentStatus}
+                paidAt={order.paidAt}
+                omTxnId={order.omTxnId}
+                omOrderId={order.omOrderId}
+                afriTxnId={order.afriTxnId}
+                flotOrderId={order.flotOrderId}
+                subtotalLabel="Food Subtotal"
+                subtotal={foodSubtotal}
+                tax={0}
+                deliveryFee={foodDeliveryFee}
+                couponCode={order.couponCode}
+                couponDiscount={order.couponDiscount}
+                customerTotal={order.totalAmount}
+                commissionBase={foodSubtotal}
+                commissionRate={foodCommissionRate}
+                commissionAmount={foodCommissionAmount}
+                deliveryHandling={foodDeliveryFee > 0 ? "RIDER" : "NONE"}
+                riderDeliveryAmount={foodDeliveryFee}
+                netPayout={foodSellerNet}
+                settlementStatus={order.settlementStatus}
+                payoutReference={order.payoutReference}
+                payoutDisbursedAt={order.payoutDisbursedAt}
+                disburseAction={
+                  order.settlementStatus === "YET_TO_PAY" && order.restaurantSellerId ? (
+                    <Button
+                      onClick={() => setDisburseModalOpen(true)}
+                      className="w-full text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center justify-center gap-1.5"
+                    >
+                      <Banknote className="w-4 h-4" /> Mark Payout Disbursed
+                    </Button>
+                  ) : null
+                }
+              />
+            </CardContent>
+          </Card>
+
+          {/* Customer & Delivery Destination Accordion */}
+          <AdminAccordionSection
+            title="Customer &amp; Delivery Destination"
+            subtitle={`${order.customer.name} • ${order.deliveryCity}`}
+            icon={<User className="w-4 h-4" />}
+            defaultOpen={true}
+            className="border-none shadow-lg bg-background"
+          >
+            <div className="space-y-4 pt-2">
+              <div className="space-y-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                <p className="font-bold text-slate-900 dark:text-slate-100 text-sm">{order.customer.name}</p>
                 <div className="flex items-center gap-2">
-                  <Mail className="h-4 w-4 text-slate-400 shrink-0" />
-                  <span className="font-mono">{order.customer.email}</span>
+                  <Mail className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                  <span className="font-mono break-all">{order.customer.email}</span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <Phone className="h-4 w-4 text-slate-400 shrink-0" />
+                  <Phone className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                   <span>{order.customer.phone}</span>
                 </div>
               </div>
 
-              <hr className="border-slate-100" />
+              <hr className="border-slate-100 dark:border-slate-800" />
 
-              <div className="space-y-2">
-                <p className="text-xs font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
+              <div className="space-y-1.5">
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
                   <MapPin className="h-3.5 w-3.5" /> Delivery Destination
                 </p>
-                <div className="text-xs font-bold text-slate-700 space-y-1 pl-4 border-l border-slate-100">
-                  <p>{order.deliveryFullName}</p>
-                  <p className="text-slate-500 font-semibold leading-relaxed">
+                <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 space-y-1 pl-3 border-l-2 border-slate-100 dark:border-slate-800">
+                  <p className="font-bold">{order.deliveryFullName}</p>
+                  <p className="text-slate-500 leading-relaxed">
                     {order.deliveryAddressLine1}
                     {order.deliveryAddressLine2 && `, ${order.deliveryAddressLine2}`}
                     <br />
@@ -321,116 +329,69 @@ export function AdminRestaurantOrderDetailsClient({ orderId }: { orderId: string
                   <p className="text-slate-400">Phone: {order.deliveryPhone}</p>
                 </div>
               </div>
-            </CardContent>
-          </Card>
+            </div>
+          </AdminAccordionSection>
 
-          {/* Restaurant Seller Card */}
-          <Card className="rounded-[2rem] border-none shadow-xl bg-background">
-            <CardHeader className="bg-slate-50/50 border-b border-muted/20 pb-4">
-              <CardTitle className="text-base font-bold flex items-center gap-2">
-                <Store className="w-5 h-5 text-emerald-600" /> Restaurant Information
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="p-6 space-y-4">
-              <div className="space-y-1">
-                <h4 className="font-bold text-slate-800 text-sm">{order.seller.restaurantName}</h4>
+          {/* Restaurant Seller Accordion */}
+          <AdminAccordionSection
+            title="Restaurant Information"
+            subtitle={`${order.seller.restaurantName} • Owner: ${order.seller.ownerName}`}
+            icon={<Store className="w-4 h-4" />}
+            defaultOpen={false}
+            className="border-none shadow-lg bg-background"
+          >
+            <div className="space-y-3 pt-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+              <div>
+                <p className="font-bold text-slate-900 dark:text-slate-100 text-sm">{order.seller.restaurantName}</p>
                 <p className="text-[11px] text-slate-400 font-bold">Owner: {order.seller.ownerName}</p>
               </div>
-              <div className="space-y-2 text-xs font-bold text-slate-500">
-                <div className="flex items-center gap-2">
-                  <Mail className="h-4 w-4 text-slate-400 shrink-0" />
-                  <span className="font-mono">{order.seller.email}</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Phone className="h-4 w-4 text-slate-400 shrink-0" />
-                  <span>{order.seller.phone}</span>
-                </div>
-                {order.seller.address && (
-                  <div className="flex items-start gap-2">
-                    <MapPin className="h-4 w-4 text-slate-400 shrink-0 mt-0.5" />
-                    <span className="font-semibold leading-relaxed text-slate-500">{order.seller.address}</span>
-                  </div>
-                )}
-                {order.seller.bankDetails && (
-                  <div className="pt-2 border-t border-slate-100 text-[11px] text-slate-500 space-y-1">
-                    <p className="font-bold text-slate-700 uppercase tracking-wider text-[10px]">Registered Payout Account:</p>
-                    <p>Method: {order.seller.bankDetails.paymentOption || "AfriMoney / Bank"}</p>
-                    {order.seller.bankDetails.bankName && <p>Bank: {order.seller.bankDetails.bankName}</p>}
-                    {order.seller.bankDetails.accountHolderName && <p>Holder: {order.seller.bankDetails.accountHolderName}</p>}
-                    {order.seller.bankDetails.accountNumber && <p>Acc: {order.seller.bankDetails.accountNumber}</p>}
-                    {order.seller.bankDetails.mobileNumber && <p>Mobile: {order.seller.bankDetails.mobileNumber}</p>}
-                  </div>
-                )}
+              <div className="flex items-center gap-2">
+                <Mail className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                <span className="font-mono break-all">{order.seller.email}</span>
               </div>
-            </CardContent>
-          </Card>
-
-          {/* Settlement & Payout Audit Card */}
-          <Card className="rounded-[2rem] border-none shadow-xl bg-background">
-            <CardHeader className="bg-slate-50/50 border-b border-muted/20 pb-4">
-              <div className="flex justify-between items-center">
-                <CardTitle className="text-base font-bold flex items-center gap-2">
-                  <Banknote className="w-5 h-5 text-emerald-600" /> Platform Settlement
-                </CardTitle>
-                {order.settlementStatus === "PAID_OUT" ? (
-                  <Badge className="bg-emerald-500 text-white font-bold text-[10px] uppercase tracking-wider">
-                    PAID OUT
-                  </Badge>
-                ) : order.settlementStatus === "YET_TO_PAY" ? (
-                  <Badge className="bg-amber-500 text-white font-bold text-[10px] uppercase tracking-wider">
-                    YET TO PAY
-                  </Badge>
-                ) : (
-                  <Badge variant="outline" className="text-slate-500 font-bold text-[10px] uppercase tracking-wider">
-                    ESCROW HELD
-                  </Badge>
-                )}
+              <div className="flex items-center gap-2">
+                <Phone className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                <span>{order.seller.phone}</span>
               </div>
-            </CardHeader>
-            <CardContent className="p-6 space-y-3 text-xs font-semibold">
-              <div className="flex justify-between text-slate-600">
-                <span>Food Gross Subtotal:</span>
-                <span className="font-bold text-slate-900">{formatCurrency(order.subtotal ?? 0)}</span>
-              </div>
-              <div className="flex justify-between text-slate-600">
-                <span>Delivery Charge:</span>
-                <span className="font-bold text-slate-900">{formatCurrency(order.deliveryFee ?? 0)}</span>
-              </div>
-              <div className="flex justify-between text-emerald-600">
-                <span>Platform Commission ({order.commissionRate ?? 10}%):</span>
-                <span className="font-bold">+{formatCurrency(order.commissionAmount ?? 0)}</span>
-              </div>
-              <div className="flex justify-between items-center pt-2 border-t border-slate-100 text-sm">
-                <span className="font-black text-slate-900">Net Restaurant Payout:</span>
-                <span className="font-black text-emerald-600 text-base">{formatCurrency(order.sellerNetPayout ?? 0)}</span>
-              </div>
-              {order.payoutReference && (
-                <div className="pt-2 text-[10px] font-mono text-emerald-600 font-bold">
-                  Payout Reference: {order.payoutReference}
-                  {order.payoutDisbursedAt && ` (${formatDate(order.payoutDisbursedAt)})`}
+              {order.seller.address && (
+                <div className="flex items-start gap-2">
+                  <MapPin className="h-3.5 w-3.5 text-slate-400 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed text-slate-500">{order.seller.address}</span>
                 </div>
               )}
-
-              {order.settlementStatus === "YET_TO_PAY" && order.restaurantSellerId && (
-                <div className="pt-2">
-                  <Button
-                    onClick={() => setDisburseModalOpen(true)}
-                    className="w-full text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center justify-center gap-1.5"
-                  >
-                    <Banknote className="w-4 h-4" /> Mark Payout Disbursed
-                  </Button>
+              {order.seller.bankDetails && (
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-500 space-y-1">
+                  <p className="font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider text-[10px]">
+                    Registered Payout Account
+                  </p>
+                  <p>Method: {order.seller.bankDetails.paymentOption || "AfriMoney / Bank"}</p>
+                  {order.seller.bankDetails.bankName && <p>Bank: {order.seller.bankDetails.bankName}</p>}
+                  {order.seller.bankDetails.accountHolderName && <p>Holder: {order.seller.bankDetails.accountHolderName}</p>}
+                  {order.seller.bankDetails.accountNumber && <p>Acc: {order.seller.bankDetails.accountNumber}</p>}
+                  {order.seller.bankDetails.mobileNumber && <p>Mobile: {order.seller.bankDetails.mobileNumber}</p>}
                 </div>
               )}
-            </CardContent>
-          </Card>
+            </div>
+          </AdminAccordionSection>
 
-          <PaymentLogsTimeline
-            paymentSection="FOOD_ORDER"
-            entityId={order.id}
-            searchFallback={order.orderNumber || order.id}
+          {/* Payment Lifecycle Logs Accordion */}
+          <AdminAccordionSection
             title="Payment Lifecycle Logs"
-            compact
-          />
+            subtitle="Gateway webhooks &amp; audit trail"
+            icon={<History className="w-4 h-4" />}
+            defaultOpen={false}
+            className="border-none shadow-lg bg-background"
+          >
+            <div className="pt-2">
+              <PaymentLogsTimeline
+                paymentSection="FOOD_ORDER"
+                entityId={order.id}
+                searchFallback={order.orderNumber || order.id}
+                title="Payment Lifecycle Logs"
+                compact
+              />
+            </div>
+          </AdminAccordionSection>
         </div>
       </div>
 

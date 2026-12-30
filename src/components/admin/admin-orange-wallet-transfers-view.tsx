@@ -12,16 +12,16 @@ export function AdminOrangeWalletTransfersView() {
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-2xl font-black tracking-tight text-slate-900 dark:text-white">
-              Orange Wallet Transfers
+              Orange Money Wallet Transfers
             </h1>
             <Badge className="bg-orange-500 text-white text-[10px] font-bold">
-              4-Wallet WebPay &amp; Cellcube P2P
+              Live · 4 Wallets
             </Badge>
           </div>
-          <p className="text-xs text-muted-foreground mt-1">
-            Dedicated Orange Money dashboard for MAIN, PRIVATE, GENERAL, and DELIVERY wallet accounting, WebPay collections, Cellcube P2P transfers, and Seller/Rider payout logs.
+          <p className="text-xs sm:text-sm text-muted-foreground mt-1">
+            Check your 4 Orange Money wallet balances, move commission &amp; delivery money from Main, and view all payments and payouts.
           </p>
         </div>
 

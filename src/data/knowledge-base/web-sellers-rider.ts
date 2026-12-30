@@ -428,7 +428,7 @@ export const WEB_SELLERS_RIDER_GROUPS: ApiGroupDoc[] = [
         hasResendOtp: true,
         hasVerifyEmail: true,
         hasLegacySendVerifyOtp: false,
-      }).filter((e) => !e.path.endsWith("/verify-otp")),
+      }).filter((e) => e.path !== "/api/riderapp/auth/verify-otp"),
       ep({ path: "/api/riderapp/onboarding", methods: ["POST"], summary: "Submit Rider KYC & vehicle details", description: "Saves driver license, vehicle type (2/3/4 wheeler), and payout details.", auth: "Rider Session", panel: "Rider", sourceFile: "src/app/api/riderapp/onboarding/route.ts", responseExample: '{\n  "onboardingCompleted": true\n}' }),
       ep({ path: "/api/riderapp/profile", methods: ["GET", "PATCH"], summary: "Get or edit Rider profile", description: "Loads or updates rider name, vehicle info, and photo.", auth: "Rider Session", panel: "Rider", sourceFile: "src/app/api/riderapp/profile/route.ts", responseExample: '{\n  "rider": {}\n}' }),
       ep({ path: "/api/riderapp/status", methods: ["GET", "POST"], summary: "Toggle Rider online/offline status", description: "Sets whether the rider is currently online and available for dispatch.", auth: "Rider Session", panel: "Rider", sourceFile: "src/app/api/riderapp/status/route.ts", requestBody: '{\n  "isOnline": true\n}', responseExample: '{\n  "isOnline": true\n}' }),

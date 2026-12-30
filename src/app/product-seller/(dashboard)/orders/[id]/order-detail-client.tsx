@@ -60,6 +60,8 @@ import { flattenOrderItemsForDisplay } from "@/lib/customer-order-item-order"
 import {
   ORDER_CANCEL_BLOCKED_DELIVERED,
   ORDER_ITEM_LOCKED_AFTER_DELIVERED,
+  SELLER_SELF_DELIVERY_REQUIRED_FOR_FINAL_STATUS,
+  sellerRequiresSelfDeliveryForStatus,
 } from "@/lib/order-cancel-guard"
 import { OrderRiderCard } from "@/components/delivery/order-rider-card"
 import { Switch } from "@/ui/switch"
@@ -324,9 +326,15 @@ export function ProductSellerOrderDetailClient({ orderId }: { orderId: string })
 
   const handleUpdateItemStatus = async (itemId: string) => {
     if (!order || !canUpdateStatus) return
-    const current = order.items.find((item) => item.id === itemId)?.itemStatus
+    const currentItem = order.items.find((item) => item.id === itemId)
+    const current = currentItem?.itemStatus
     const next = itemStatusDrafts[itemId]
     if (!next || !current || next === current) return
+    const itemSelfDelivery = Boolean(currentItem?.isSelfDelivery || isSelfDelivery)
+    if (sellerRequiresSelfDeliveryForStatus(next, itemSelfDelivery)) {
+      setStatusError(SELLER_SELF_DELIVERY_REQUIRED_FOR_FINAL_STATUS)
+      return
+    }
     if (current === "DELIVERED") {
       setStatusError(ORDER_ITEM_LOCKED_AFTER_DELIVERED)
       return
@@ -1318,8 +1326,14 @@ export function ProductSellerOrderDetailClient({ orderId }: { orderId: string })
                               {SELLER_ORDER_STATUSES.map((s) => {
                                 const currentIndex = SELLER_ORDER_STATUSES.indexOf(item.itemStatus as any)
                                 const sIndex = SELLER_ORDER_STATUSES.indexOf(s as any)
+                                const itemSelfDelivery = Boolean(item.isSelfDelivery || isSelfDelivery)
+                                const blockedBySelfDelivery = sellerRequiresSelfDeliveryForStatus(
+                                  s,
+                                  itemSelfDelivery
+                                )
                                 const isDisabled =
                                   sIndex <= currentIndex ||
+                                  blockedBySelfDelivery ||
                                   (s === "CANCELLED" && (item.itemStatus !== "PENDING" || order.orderHasDeliveredLine))
 
                                 return (
@@ -1342,13 +1356,23 @@ export function ProductSellerOrderDetailClient({ orderId }: { orderId: string })
                                           s === "CANCELLED" && "bg-red-500"
                                         )}
                                       />
-                                      {s.replace(/_/g, " ")}
+                                      <span>{s.replace(/_/g, " ")}</span>
+                                      {blockedBySelfDelivery && (
+                                        <span className="ml-auto text-[9px] font-semibold text-amber-600 normal-case tracking-normal">
+                                          (Self-delivery required)
+                                        </span>
+                                      )}
                                     </span>
                                   </SelectItem>
                                 )
                               })}
                             </SelectContent>
                           </Select>
+                          {!(item.isSelfDelivery || isSelfDelivery) && (
+                            <p className="text-[11px] font-medium text-amber-700 dark:text-amber-400 px-2">
+                              Enable <strong>Deliver by Myself (In-House)</strong> to change status to Out for Delivery or Delivered.
+                            </p>
+                          )}
                         </div>
                       </div>
 
@@ -1458,7 +1482,14 @@ export function ProductSellerOrderDetailClient({ orderId }: { orderId: string })
                       <Button
                         className="h-16 w-full rounded-[2rem] bg-foreground text-background text-sm font-bold uppercase tracking-wider shadow-2xl hover:bg-primary hover:text-white transition-all active:scale-95 disabled:opacity-50"
                         onClick={() => handleUpdateItemStatus(item.id)}
-                        disabled={updateLoading || (itemStatusDrafts[item.id] ?? item.itemStatus) === item.itemStatus}
+                        disabled={
+                          updateLoading ||
+                          (itemStatusDrafts[item.id] ?? item.itemStatus) === item.itemStatus ||
+                          sellerRequiresSelfDeliveryForStatus(
+                            itemStatusDrafts[item.id] ?? item.itemStatus,
+                            Boolean(item.isSelfDelivery || isSelfDelivery)
+                          )
+                        }
                       >
                         {updateLoading ? (
                            <div className="flex items-center gap-3">
@@ -1591,7 +1622,13 @@ export function ProductSellerOrderDetailClient({ orderId }: { orderId: string })
                             id="self-delivery-toggle"
                             checked={isSelfDelivery}
                             onCheckedChange={handleToggleSelfDelivery}
-                            disabled={selfDeliveryLoading || order.status === "DELIVERED" || order.status === "CANCELLED"}
+                            disabled={
+                              selfDeliveryLoading ||
+                              order.status === "DELIVERED" ||
+                              order.status === "CANCELLED" ||
+                              (isSelfDelivery &&
+                                order.items.some((i) => i.itemStatus === "OUT_FOR_DELIVERY"))
+                            }
                           />
                         </div>
                       </div>

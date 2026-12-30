@@ -33,6 +33,14 @@ export const BACKOFFICE_MODULES: PermissionModule[] = [
     allowedPrefixes: ["/admin/all-sellers", "/api/admin/all-sellers"],
   },
   {
+    key: "customers",
+    label: "Customers Master",
+    category: "Master",
+    description: "Registered customers, details, purchase history, returns, statements, and general email boost",
+    basePath: "/admin/customers",
+    allowedPrefixes: ["/admin/customers", "/api/admin/customers"],
+  },
+  {
     key: "riders",
     label: "Riders Fleet",
     category: "Master",
@@ -106,7 +114,7 @@ export const BACKOFFICE_MODULES: PermissionModule[] = [
   },
   {
     key: "payment-requests",
-    label: "Payment Change Requests",
+    label: "Bank & Wallet Change Requests",
     category: "Master",
     description: "Partner requests to unlock and change bank info, mobile wallet, or agent number",
     basePath: "/admin/payment-requests",

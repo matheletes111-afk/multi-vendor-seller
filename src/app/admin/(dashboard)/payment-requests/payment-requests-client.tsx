@@ -194,10 +194,10 @@ export function PaymentRequestsClient() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight flex items-center gap-2">
             <ShieldCheck className="h-6 w-6 text-blue-600" />
-            Payment &amp; Bank Change Requests
+            Bank &amp; Wallet Change Requests
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Review official partner requests to unlock and update their payment platform, bank info, or agent number.
+            Approve or reject partner requests to unlock and update their payout bank account, mobile wallet, or agent number.
           </p>
         </div>
         <Button type="button" variant="outline" onClick={() => fetchRequests()} className="gap-2 self-start">
