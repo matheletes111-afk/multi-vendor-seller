@@ -226,7 +226,15 @@ const BUCKET_META: Record<
   },
 }
 
-function InfoHint({ title, text }: { title: string; text: string }) {
+function InfoHint({
+  title,
+  text,
+  example,
+}: {
+  title: string
+  text: string
+  example?: string
+}) {
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -234,14 +242,20 @@ function InfoHint({ title, text }: { title: string; text: string }) {
           type="button"
           title={text}
           aria-label={`Info: ${title}`}
-          className="inline-flex items-center justify-center w-5 h-5 rounded-full text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors shrink-0"
+          className="inline-flex items-center justify-center w-4 h-4 rounded-full text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition-colors shrink-0"
         >
           <Info className="w-3.5 h-3.5" />
         </button>
       </PopoverTrigger>
-      <PopoverContent className="w-72 p-3 text-xs space-y-1">
-        <p className="font-bold text-slate-900">{title}</p>
+      <PopoverContent className="w-80 p-3.5 text-xs space-y-2 shadow-xl rounded-2xl">
+        <p className="font-bold text-slate-900 dark:text-slate-100">{title}</p>
         <p className="text-muted-foreground leading-relaxed">{text}</p>
+        {example && (
+          <div className="rounded-xl bg-blue-50/80 dark:bg-blue-950/40 border border-blue-200/80 dark:border-blue-900/50 p-2.5 text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed">
+            <span className="font-bold text-blue-800 dark:text-blue-300">Example: </span>
+            {example}
+          </div>
+        )}
       </PopoverContent>
     </Popover>
   )
@@ -329,6 +343,9 @@ export function AdminPlatformSplitsPanel({
   const [inspectBatch, setInspectBatch] = useState<SweepBatch | null>(null)
   const [inspectCashIn, setInspectCashIn] = useState<CashInLogItem | null>(null)
   const [expandedWalletCards, setExpandedWalletCards] = useState<Record<string, boolean>>({})
+  const [walletGuideOpen, setWalletGuideOpen] = useState(false)
+  const [stmtSectionOpen, setStmtSectionOpen] = useState(true)
+  const stmtSectionRef = useRef<HTMLDivElement | null>(null)
 
   const activeGateway = lockedGateway || gatewayFilter
   const isOrangeView = activeGateway === "ORANGE_MONEY"
@@ -407,7 +424,7 @@ export function AdminPlatformSplitsPanel({
               })
               .join(" • ")
             setStatusMessage({
-              text: `Live AfriMoney Wallet Balances Refreshed — ${summary}`,
+              text: `${isOrangeView ? "Orange Money" : "Live AfriMoney"} Wallet Balances Refreshed — ${summary}`,
               isError: false,
             })
           }
@@ -521,8 +538,33 @@ export function AdminPlatformSplitsPanel({
     }
   }
 
-  const handleExportSweepCsv = () => {
-    const rows = sweepAnalytics?.sweeps || recentSweeps
+  const handleExportSweepCsv = async () => {
+    let rows = sweepAnalytics?.sweeps || recentSweeps
+    const totalSweeps = sweepAnalytics?.sweepPagination?.total ?? rows.length
+    if (totalSweeps > rows.length) {
+      try {
+        const params = new URLSearchParams({
+          gateway: activeGateway,
+          period: periodFilter,
+          sweepTrigger: sweepTriggerFilter,
+          sweepBucket: sweepBucketFilter,
+          sweepStatus: sweepStatusFilter,
+          sweepPage: "1",
+          sweepLimit: "2000",
+        })
+        if (periodFilter === "CUSTOM") {
+          if (dateFrom) params.set("dateFrom", dateFrom)
+          if (dateTo) params.set("dateTo", dateTo)
+        }
+        const res = await fetch(`/api/admin/payouts/splits?${params.toString()}`, { cache: "no-store" })
+        const json = await res.json().catch(() => null)
+        if (json?.success && json?.data?.sweepAnalytics?.sweeps) {
+          rows = json.data.sweepAnalytics.sweeps
+        }
+      } catch {
+        /* fallback to current page rows */
+      }
+    }
     if (rows.length === 0) return
     const headers = [
       "Sweep Ref",
@@ -841,12 +883,24 @@ export function AdminPlatformSplitsPanel({
         </div>
       )}
 
-      {/* Simple 1-Line Guide */}
-      <div className="rounded-2xl border border-blue-200/70 bg-blue-50/60 dark:bg-blue-950/20 px-4 py-3 text-xs text-slate-700 dark:text-slate-200 flex items-start gap-2.5">
-        <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-        <span>
-          <strong>How wallets work:</strong> Customer payments first arrive in the <strong>Main Wallet</strong>. Once an order is delivered, the platform&apos;s commission moves to the <strong>Commission Wallet</strong> and the rider&apos;s fee moves to the <strong>Rider Delivery Wallet</strong>.
-        </span>
+      {/* Simple 1-Line Guide + Full Example Button */}
+      <div className="rounded-2xl border border-blue-200/70 bg-blue-50/60 dark:bg-blue-950/20 px-4 py-3 text-xs text-slate-700 dark:text-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className="flex items-start gap-2.5">
+          <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+          <span>
+            <strong>How wallets work:</strong> Customer payments first arrive in the <strong>Main Wallet</strong>. Once an order is delivered, the platform&apos;s commission moves to the <strong>Commission Wallet</strong> and the rider&apos;s fee moves to the <strong>Rider Delivery Wallet</strong>.
+          </span>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => setWalletGuideOpen(true)}
+          className="h-7 rounded-xl text-[11px] font-bold border-blue-300 bg-white hover:bg-blue-50 text-blue-800 gap-1 shrink-0 self-start sm:self-auto"
+        >
+          <Info className="w-3.5 h-3.5 text-blue-600" />
+          What means what? (Examples)
+        </Button>
       </div>
 
       {/* 4 Simple Wallet Cards */}
@@ -867,6 +921,61 @@ export function AdminPlatformSplitsPanel({
           const isAfriView =
             activeGateway === "ALL" || activeGateway === "AFRIMONEY" || isOrangeView
           const isCardExpanded = Boolean(expandedWalletCards[b.bucket])
+          const gwLabel = isOrangeView ? "Orange Money" : "AfriMoney"
+
+          const cardInfoMap: Record<
+            BucketSummary["bucket"],
+            { text: string; example: string }
+          > = {
+            MAIN: {
+              text: `All customer ${gwLabel} checkouts (Products, Services, Food, Hotels) land here first. When orders are delivered, you pay Sellers from this wallet and move Commission & Rider fees out.`,
+              example: `Customer pays NLe 102.00 (NLe 50 item + NLe 52 delivery). Before delivery: NLe 102 sits in Main. After delivery: NLe 5 moves to Commission, NLe 52 moves to Delivery, and NLe 45 stays in Main to pay the Seller.`,
+            },
+            PRIVATE: {
+              text: `Holds the platform's commission earnings from delivered ${gwLabel} orders (minus any platform coupon discount absorbed).`,
+              example: `An item is NLe 50.00 with 10% commission. Once delivered, NLe 5.00 becomes ready to move from Main into Commission Wallet.`,
+            },
+            GENERAL: {
+              text: `Receives 100% of direct ${gwLabel} payments from Seller Ads and Subscription Plans. These never go through Main.`,
+              example: `A seller buys an ad for NLe 25.00 or a plan for NLe 50.00 -> that money goes straight into Ads & Plans Wallet.`,
+            },
+            DELIVERY: {
+              text: `Holds customer delivery fees from delivered ${gwLabel} orders so you can pay Delivery Riders separately from seller money.`,
+              example: `Customer paid NLe 52.00 for delivery. After delivery, NLe 52.00 moves from Main to Delivery Wallet to pay the rider.`,
+            },
+          }
+
+          const balanceInfoMap: Record<
+            BucketSummary["bucket"],
+            { text: string; example: string }
+          > = {
+            MAIN: {
+              text: isOrangeView
+                ? `Calculated ${gwLabel} balance for Main (${b.walletMsisdn}) based on all recorded WebPay collections, P2P transfers, and payouts.`
+                : `Real live money currently sitting inside AfriMoney SIM/account ${b.walletMsisdn}. Includes waiting-delivery orders, seller payables, and any manual/test funds.`,
+              example: isOrangeView
+                ? `Received NLe 102.00 from WebPay − NLe 0.00 moved out = NLe 102.00.`
+                : `If Tracked Net is NLe 102.00 and Live Balance shows NLe 112.30, the extra NLe 10.30 was already in the AfriMoney wallet before or came from an outside transfer.`,
+            },
+            PRIVATE: {
+              text: isOrangeView
+                ? `Calculated ${gwLabel} Commission Wallet balance (${b.walletMsisdn}).`
+                : `Real live balance currently sitting inside AfriMoney Commission account ${b.walletMsisdn}.`,
+              example: `Once you move NLe 5.00 commission from Main, this balance increases by NLe 5.00.`,
+            },
+            GENERAL: {
+              text: isOrangeView
+                ? `Calculated ${gwLabel} Ads & Plans Wallet balance (${b.walletMsisdn}).`
+                : `Real live balance inside AfriMoney Ads & Plans account ${b.walletMsisdn}.`,
+              example: `Seller pays NLe 30.00 for an ad -> balance increases by NLe 30.00.`,
+            },
+            DELIVERY: {
+              text: isOrangeView
+                ? `Calculated ${gwLabel} Rider Delivery Wallet balance (${b.walletMsisdn}).`
+                : `Real live balance inside AfriMoney Rider Delivery account ${b.walletMsisdn}.`,
+              example: `NLe 52.00 moved from Main − NLe 52.00 paid to rider = NLe 0.00 left.`,
+            },
+          }
 
           return (
             <Card
@@ -876,9 +985,16 @@ export function AdminPlatformSplitsPanel({
               <div className="space-y-3">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <p className="text-xs font-black tracking-tight text-slate-900 dark:text-slate-100">
-                      {meta.title}
-                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <p className="text-xs font-black tracking-tight text-slate-900 dark:text-slate-100">
+                        {meta.title}
+                      </p>
+                      <InfoHint
+                        title={`What is ${meta.shortName}?`}
+                        text={cardInfoMap[b.bucket].text}
+                        example={cardInfoMap[b.bucket].example}
+                      />
+                    </div>
                     <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
                       {meta.subtitle}
                     </p>
@@ -896,12 +1012,9 @@ export function AdminPlatformSplitsPanel({
                         {isOrangeView ? "Wallet Balance" : "Live Wallet Balance"}
                       </span>
                       <InfoHint
-                        title={`${meta.shortName} (${b.walletMsisdn})`}
-                        text={
-                          isOrangeView
-                            ? `Calculated balance from Orange Money payments and transfers for ${meta.shortName}.`
-                            : `Current real balance inside AfriMoney account ${b.walletMsisdn}. Paid orders waiting for delivery stay in Main until delivered.`
-                        }
+                        title={`${meta.shortName} Balance (${b.walletMsisdn})`}
+                        text={balanceInfoMap[b.bucket].text}
+                        example={balanceInfoMap[b.bucket].example}
                       />
                     </div>
                     {live ? (
@@ -926,24 +1039,41 @@ export function AdminPlatformSplitsPanel({
 
                     {/* Single clear status line */}
                     {b.bucket === "MAIN" && (sweepAnalytics?.escrowSummary?.pendingDeliveryAmount || 0) > 0 && (
-                      <p className="text-[11px] text-sky-700 font-semibold mt-1.5">
-                        {formatCurrency(sweepAnalytics?.escrowSummary?.pendingDeliveryAmount || 0)} waiting for order delivery
+                      <p className="text-[11px] text-sky-700 font-semibold mt-1.5 flex items-center gap-1">
+                        <span>
+                          {formatCurrency(sweepAnalytics?.escrowSummary?.pendingDeliveryAmount || 0)} waiting for order delivery
+                        </span>
+                        <InfoHint
+                          title="Waiting for Order Delivery"
+                          text="Paid orders that are not marked Delivered yet. Until delivered, the full amount stays inside Main Wallet."
+                          example="Order #150 (NLe 102.00) is Processing. Once Delivered, it automatically splits into Seller Payable (NLe 45), Commission (NLe 5), and Delivery (NLe 52)."
+                        />
                       </p>
                     )}
                     {(b.bucket === "PRIVATE" || b.bucket === "DELIVERY") && (
-                      <p className="text-[11px] font-semibold mt-1.5 text-muted-foreground">
+                      <p className="text-[11px] font-semibold mt-1.5 text-muted-foreground flex items-center gap-1">
                         {b.readyForSweep > 0 ? (
                           <span className="text-amber-700">
                             {formatCurrency(b.readyForSweep)} ready to move from Main
                           </span>
                         ) : (
-                          "Nothing pending to transfer from Main"
+                          <span>Nothing pending to transfer from Main</span>
                         )}
+                        <InfoHint
+                          title="Ready to Move from Main"
+                          text={`Delivered ${b.bucket === "PRIVATE" ? "platform commissions" : "rider delivery fees"} currently sitting in Main that are ready to transfer into ${meta.shortName}.`}
+                          example={`If an order with ${b.bucket === "PRIVATE" ? "NLe 5.00 commission" : "NLe 52.00 delivery"} is delivered, it shows here until moved via button or Daily Cron.`}
+                        />
                       </p>
                     )}
                     {b.bucket === "GENERAL" && (
-                      <p className="text-[11px] font-semibold text-muted-foreground mt-1.5">
-                        Ads &amp; plans collected: {formatCurrency(b.directRevenue)}
+                      <p className="text-[11px] font-semibold text-muted-foreground mt-1.5 flex items-center gap-1">
+                        <span>Ads &amp; plans collected: {formatCurrency(b.directRevenue)}</span>
+                        <InfoHint
+                          title="Ads & Plans Collected"
+                          text="Direct revenue collected from seller ads and subscription plans."
+                          example="Seller pays NLe 25.00 for an ad -> shows NLe 25.00 here."
+                        />
                       </p>
                     )}
                   </div>
@@ -972,7 +1102,7 @@ export function AdminPlatformSplitsPanel({
                   </Button>
                 )}
 
-                {/* Optional Collapsible Breakdown (Hidden by default so card stays clean) */}
+                {/* Optional Collapsible Breakdown (Each row has its own ⓘ + example) */}
                 <div className="pt-2 border-t border-muted/40">
                   <button
                     type="button"
@@ -988,31 +1118,72 @@ export function AdminPlatformSplitsPanel({
                   </button>
 
                   {isCardExpanded && (
-                    <div className="grid grid-cols-2 gap-1 text-[11px] pt-2 mt-2 border-t border-muted/30">
+                    <div className="grid grid-cols-2 gap-y-1.5 gap-x-1 text-[11px] pt-2 mt-2 border-t border-muted/30">
                       {isAfriView && recon && (
                         <>
-                          <span className="text-muted-foreground">Money In (+):</span>
+                          <span className="text-muted-foreground flex items-center gap-1">
+                            Money In (+):
+                            <InfoHint
+                              title="Money In (+)"
+                              text={`Total completed ${gwLabel} payments and incoming transfers received into ${meta.shortName}.`}
+                              example={
+                                b.bucket === "MAIN"
+                                  ? "Customer paid NLe 102.00 for an order -> Money In increases by +NLe 102.00."
+                                  : `NLe 5.00 transferred into ${meta.shortName} -> Money In shows +NLe 5.00.`
+                              }
+                            />
+                          </span>
                           <span className="font-bold text-emerald-700 text-right tabular-nums">
                             +{formatCurrency(recon.inflowTotal)}
                           </span>
-                          <span className="text-muted-foreground">Money Out (−):</span>
+
+                          <span className="text-muted-foreground flex items-center gap-1">
+                            Money Out (−):
+                            <InfoHint
+                              title="Money Out (−)"
+                              text={`Total money sent out from ${meta.shortName} (seller/rider payouts or wallet-to-wallet transfers).`}
+                              example={
+                                b.bucket === "MAIN"
+                                  ? "Paid NLe 45.00 to seller + moved NLe 5.00 to Commission -> Money Out shows −NLe 50.00."
+                                  : "Paid NLe 52.00 to a rider -> Money Out shows −NLe 52.00."
+                              }
+                            />
+                          </span>
                           <span className="font-bold text-rose-600 text-right tabular-nums">
                             −{formatCurrency(recon.outflowTotal)}
                           </span>
-                          <span className="text-muted-foreground">Tracked Net:</span>
+
+                          <span className="text-muted-foreground flex items-center gap-1">
+                            Tracked Net:
+                            <InfoHint
+                              title="Tracked Net (Platform Calculation)"
+                              text="Money In (+) minus Money Out (−) tracked by our system database. Click the number to filter the transaction list below to this wallet."
+                              example="Money In NLe 102.00 − Money Out NLe 0.00 = Tracked Net NLe 102.00."
+                            />
+                          </span>
                           <button
                             type="button"
                             onClick={() => {
                               setStmtBucketFilter(b.bucket)
                               setStmtPage(1)
+                              setStmtSectionOpen(true)
+                              stmtSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })
                             }}
                             className="font-bold text-indigo-700 text-right tabular-nums underline decoration-dotted"
                           >
                             {formatCurrency(recon.netCalculatedBalance)}
                           </button>
+
                           {reconDiff !== null && (
                             <>
-                              <span className="text-muted-foreground">Match Check:</span>
+                              <span className="text-muted-foreground flex items-center gap-1">
+                                Match Check:
+                                <InfoHint
+                                  title="Match Check (Live vs Tracked)"
+                                  text="Compares the real wallet balance with the system's Tracked Net. 'Exact Match' means NLe 0.00 difference. A positive diff means extra pre-existing or outside balance sits in that SIM."
+                                  example="Live NLe 112.30 − Tracked NLe 102.00 = +NLe 10.30 (meaning NLe 10.30 was already in the wallet from before or from an unrecorded transfer)."
+                                />
+                              </span>
                               <span className={`font-bold text-right ${liveMatchesRecon ? "text-emerald-700" : "text-amber-700"}`}>
                                 {liveMatchesRecon ? "✓ Exact Match" : `${reconDiff > 0 ? "+" : ""}${formatCurrency(reconDiff)}`}
                               </span>
@@ -1020,33 +1191,85 @@ export function AdminPlatformSplitsPanel({
                           )}
                         </>
                       )}
+
                       {b.bucket === "MAIN" && (
                         <>
-                          <span className="text-muted-foreground">Waiting Delivery:</span>
+                          <span className="text-muted-foreground flex items-center gap-1">
+                            Waiting Delivery:
+                            <InfoHint
+                              title="Waiting Delivery (Escrow)"
+                              text={`Customer ${gwLabel} payments already received for orders that are NOT delivered yet. Once delivered, these split into Seller Owed, Commission, and Rider Pool.`}
+                              example="Order #150 (NLe 102.00) is still Processing -> shows NLe 102.00 here until Delivered."
+                            />
+                          </span>
                           <span className="font-bold text-sky-700 text-right tabular-nums">
                             {formatCurrency(sweepAnalytics?.escrowSummary?.pendingDeliveryAmount || 0)}
                           </span>
-                          <span className="text-muted-foreground">Owed to Sellers:</span>
+
+                          <span className="text-muted-foreground flex items-center gap-1">
+                            Owed to Sellers:
+                            <InfoHint
+                              title="Owed to Sellers (Unpaid)"
+                              text="Money from DELIVERED orders that belongs to sellers and is still waiting for you to pay them."
+                              example="NLe 50.00 item delivered − NLe 5.00 (10% commission) = NLe 45.00 owed to the seller."
+                            />
+                          </span>
                           <span className="font-bold text-right tabular-nums">{formatCurrency(b.allocated)}</span>
-                          <span className="text-muted-foreground">Paid to Sellers:</span>
+
+                          <span className="text-muted-foreground flex items-center gap-1">
+                            Paid to Sellers:
+                            <InfoHint
+                              title="Paid to Sellers"
+                              text="Total amount already disbursed/sent to sellers from Main Wallet."
+                              example="You paid NLe 45.00 to Seller A -> Paid to Sellers becomes NLe 45.00 and Owed becomes NLe 0.00."
+                            />
+                          </span>
                           <span className="font-bold text-emerald-600 text-right tabular-nums">
                             {formatCurrency(b.disbursed)}
                           </span>
                         </>
                       )}
+
                       {(b.bucket === "PRIVATE" || b.bucket === "DELIVERY") && (
                         <>
-                          <span className="text-muted-foreground">Pending from Main:</span>
+                          <span className="text-muted-foreground flex items-center gap-1">
+                            Pending from Main:
+                            <InfoHint
+                              title="Pending from Main"
+                              text={`Delivered ${b.bucket === "PRIVATE" ? "platform commission" : "rider delivery fees"} still sitting in Main Wallet waiting to be moved here.`}
+                              example={
+                                b.bucket === "PRIVATE"
+                                  ? "Order delivered with NLe 5.00 commission -> shows NLe 5.00 here until transferred."
+                                  : "Order delivered with NLe 52.00 delivery fee -> shows NLe 52.00 here until transferred."
+                              }
+                            />
+                          </span>
                           <span className="font-bold text-amber-600 text-right tabular-nums">
                             {formatCurrency(b.readyForSweep)}
                           </span>
-                          <span className="text-muted-foreground">Already Moved:</span>
+
+                          <span className="text-muted-foreground flex items-center gap-1">
+                            Already Moved:
+                            <InfoHint
+                              title="Already Moved to This Wallet"
+                              text={`Total funds already moved from Main into ${meta.shortName} via Auto Daily Cron or Manual Transfer.`}
+                              example={`Cron moved NLe ${b.bucket === "PRIVATE" ? "5.00" : "52.00"} from Main -> shows here.`}
+                            />
+                          </span>
                           <span className="font-bold text-indigo-600 text-right tabular-nums">
                             {formatCurrency(b.swept)}
                           </span>
+
                           {b.bucket === "DELIVERY" && (
                             <>
-                              <span className="text-muted-foreground">Paid to Riders:</span>
+                              <span className="text-muted-foreground flex items-center gap-1">
+                                Paid to Riders:
+                                <InfoHint
+                                  title="Paid to Riders"
+                                  text="Total delivery fees already paid out to delivery riders from Rider Delivery Wallet."
+                                  example="Paid NLe 52.00 to Rider -> shows NLe 52.00 here."
+                                />
+                              </span>
                               <span className="font-bold text-emerald-600 text-right tabular-nums">
                                 {formatCurrency(b.disbursed)}
                               </span>
@@ -1054,17 +1277,33 @@ export function AdminPlatformSplitsPanel({
                           )}
                         </>
                       )}
+
                       {b.bucket === "GENERAL" && (
                         <>
-                          <span className="text-muted-foreground">Ads &amp; Plans:</span>
+                          <span className="text-muted-foreground flex items-center gap-1">
+                            Ads &amp; Plans:
+                            <InfoHint
+                              title="Ads & Plans Revenue"
+                              text="100% direct revenue from seller ads and subscription plans received into this wallet."
+                              example="Seller bought a NLe 25.00 ad -> shows NLe 25.00."
+                            />
+                          </span>
                           <span className="font-bold text-amber-700 text-right tabular-nums">
                             {formatCurrency(b.directRevenue)}
                           </span>
                         </>
                       )}
+
                       {b.codTestOnly !== 0 && (
                         <>
-                          <span className="text-muted-foreground">COD (Test Only):</span>
+                          <span className="text-muted-foreground flex items-center gap-1">
+                            COD (Test Only):
+                            <InfoHint
+                              title="Cash on Delivery (Reference Only)"
+                              text="Orders paid in cash (COD). No online wallet transfer happens for these."
+                              example="Customer paid NLe 50 cash to rider directly."
+                            />
+                          </span>
                           <span className="font-semibold text-slate-500 text-right tabular-nums">
                             {formatCurrency(b.codTestOnly)}
                           </span>
@@ -1114,7 +1353,9 @@ export function AdminPlatformSplitsPanel({
                   onClick={() => {
                     setGatewayFilter(gw)
                     setPage(1)
+                    setStmtPage(1)
                     setSweepPage(1)
+                    setCashInPage(1)
                   }}
                 >
                   {gw === "COD" ? "COD (Test)" : gw === "ORANGE_MONEY" ? "Orange Money" : gw === "AFRIMONEY" ? "AfriMoney" : gw}
@@ -1184,6 +1425,7 @@ export function AdminPlatformSplitsPanel({
 
       {/* 1. All Wallet Transactions (Simple Passbook & Filters) */}
       {(activeGateway === "ALL" || activeGateway === "AFRIMONEY" || activeGateway === "ORANGE_MONEY") && walletStatement && (
+        <div ref={stmtSectionRef}>
         <AdminAccordionSection
           title={isOrangeView ? "All Orange Money Transactions" : "All AfriMoney Transactions"}
           subtitle="Customer payments, ads, subscriptions, wallet transfers &amp; payouts in one simple list"
@@ -1193,7 +1435,8 @@ export function AdminPlatformSplitsPanel({
               {walletStatement.pagination.total} total
             </Badge>
           }
-          defaultOpen={true}
+          open={stmtSectionOpen}
+          onOpenChange={setStmtSectionOpen}
           className="rounded-2xl border shadow-sm bg-background"
           contentClassName="p-0"
         >
@@ -1253,6 +1496,7 @@ export function AdminPlatformSplitsPanel({
                     setPeriodFilter(p)
                     setStmtPage(1)
                     setSweepPage(1)
+                    setCashInPage(1)
                   }}
                 >
                   {p === "ALL" ? "All Time" : p === "TODAY" ? "Today" : p === "WEEK" ? "This Week" : p === "MONTH" ? "This Month" : "Custom Dates"}
@@ -1267,6 +1511,7 @@ export function AdminPlatformSplitsPanel({
                       setDateFrom(e.target.value)
                       setStmtPage(1)
                       setSweepPage(1)
+                      setCashInPage(1)
                     }}
                     className="h-7 w-36 text-xs"
                   />
@@ -1278,6 +1523,7 @@ export function AdminPlatformSplitsPanel({
                       setDateTo(e.target.value)
                       setStmtPage(1)
                       setSweepPage(1)
+                      setCashInPage(1)
                     }}
                     className="h-7 w-36 text-xs"
                   />
@@ -1652,6 +1898,7 @@ export function AdminPlatformSplitsPanel({
             </div>
           )}
         </AdminAccordionSection>
+        </div>
       )}
 
       {/* 2. Wallet-to-Wallet Transfer Logs (Accordion) */}
@@ -1681,7 +1928,9 @@ export function AdminPlatformSplitsPanel({
                       className="h-7 rounded-lg text-[11px] font-bold"
                       onClick={() => {
                         setPeriodFilter(p)
+                        setStmtPage(1)
                         setSweepPage(1)
+                        setCashInPage(1)
                       }}
                     >
                       {p === "ALL" ? "All Time" : p === "TODAY" ? "Today" : p === "WEEK" ? "This Week" : p === "MONTH" ? "This Month" : "Custom Dates"}
@@ -1694,7 +1943,9 @@ export function AdminPlatformSplitsPanel({
                         value={dateFrom}
                         onChange={(e) => {
                           setDateFrom(e.target.value)
+                          setStmtPage(1)
                           setSweepPage(1)
+                          setCashInPage(1)
                         }}
                         className="h-7 w-36 text-xs"
                       />
@@ -1704,7 +1955,9 @@ export function AdminPlatformSplitsPanel({
                         value={dateTo}
                         onChange={(e) => {
                           setDateTo(e.target.value)
+                          setStmtPage(1)
                           setSweepPage(1)
+                          setCashInPage(1)
                         }}
                         className="h-7 w-36 text-xs"
                       />
@@ -2631,6 +2884,74 @@ export function AdminPlatformSplitsPanel({
               title={isOrangeView || inspectCashIn?.payoutChannel?.startsWith("ORANGE_MONEY") ? "Orange Money Payout Audit Timeline" : "AfriMoney CashIn Audit Timeline"}
             />
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Wallet Guide & Examples Dialog */}
+      <Dialog open={walletGuideOpen} onOpenChange={setWalletGuideOpen}>
+        <DialogContent className="max-w-2xl max-h-[88vh] overflow-y-auto rounded-3xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-lg font-black">
+              <Info className="w-5 h-5 text-blue-600" />
+              {isOrangeView ? "Orange Money 4 Wallets — Simple Guide & Example" : "AfriMoney 4 Wallets — Simple Guide & Example"}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Step-by-step example showing how a customer order splits across all 4 {isOrangeView ? "Orange Money" : "AfriMoney"} wallets.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 text-xs">
+            <div className="rounded-2xl bg-blue-50/80 dark:bg-blue-950/30 border border-blue-200 p-3.5 space-y-1.5">
+              <p className="font-bold text-blue-900 dark:text-blue-200">
+                Real Example: Customer pays NLe 102.00 via {isOrangeView ? "Orange Money" : "AfriMoney"}
+              </p>
+              <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                Suppose a customer buys a <strong>NLe 50.00</strong> product (10% platform commission = <strong>NLe 5.00</strong>) with <strong>NLe 52.00</strong> delivery charge.
+              </p>
+              <ul className="list-disc pl-5 space-y-1 text-slate-700 dark:text-slate-300">
+                <li><strong>Step 1 (Order Placed / Processing):</strong> Full <strong>NLe 102.00</strong> lands in <strong>Main Wallet</strong> and shows under <em>Waiting Delivery</em>.</li>
+                <li><strong>Step 2 (Order Delivered):</strong> System splits it automatically: <strong>NLe 45.00</strong> stays in Main as <em>Owed to Sellers</em>, <strong>NLe 5.00</strong> becomes <em>Pending from Main</em> for Commission Wallet, and <strong>NLe 52.00</strong> becomes <em>Pending from Main</em> for Rider Delivery Wallet.</li>
+                <li><strong>Step 3 (Wallet Transfers &amp; Payouts):</strong> Daily Auto Cron (or you clicking Move) sends <strong>NLe 5.00</strong> to Commission Wallet and <strong>NLe 52.00</strong> to Rider Delivery Wallet. You pay <strong>NLe 45.00</strong> to the Seller from Main.</li>
+              </ul>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="rounded-2xl border p-3.5 space-y-1">
+                <p className="font-bold text-blue-700">1. Main · Customer Payments</p>
+                <p className="text-muted-foreground">Collects all customer orders and pays sellers.</p>
+                <p className="text-[11px] bg-muted/40 rounded-lg p-2">
+                  <strong>Terms:</strong> <em>Waiting Delivery</em> = paid orders not delivered yet. <em>Owed to Sellers</em> = delivered seller share not paid yet. <em>Match Check</em> = difference between live SIM balance and tracked platform total.
+                </p>
+              </div>
+              <div className="rounded-2xl border p-3.5 space-y-1">
+                <p className="font-bold text-indigo-700">2. Commission · Platform Earnings</p>
+                <p className="text-muted-foreground">Stores platform % commission from delivered orders.</p>
+                <p className="text-[11px] bg-muted/40 rounded-lg p-2">
+                  <strong>Terms:</strong> <em>Pending from Main</em> = delivered commission waiting to move. <em>Already Moved</em> = commission already transferred in.
+                </p>
+              </div>
+              <div className="rounded-2xl border p-3.5 space-y-1">
+                <p className="font-bold text-amber-700">3. Ads &amp; Plans · Direct Revenue</p>
+                <p className="text-muted-foreground">Collects 100% of Seller Ads &amp; Subscription Plan payments.</p>
+                <p className="text-[11px] bg-muted/40 rounded-lg p-2">
+                  <strong>Example:</strong> Seller pays NLe 25.00 for an ad → goes straight here without passing through Main.
+                </p>
+              </div>
+              <div className="rounded-2xl border p-3.5 space-y-1">
+                <p className="font-bold text-emerald-700">4. Delivery · Rider Pool</p>
+                <p className="text-muted-foreground">Holds customer delivery fees to pay riders.</p>
+                <p className="text-[11px] bg-muted/40 rounded-lg p-2">
+                  <strong>Terms:</strong> <em>Pending from Main</em> = delivery fees waiting to move. <em>Paid to Riders</em> = fees already disbursed to riders.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <DialogFooter>
+            <Button type="button" onClick={() => setWalletGuideOpen(false)} className="rounded-xl text-xs font-bold">
+              Got it
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

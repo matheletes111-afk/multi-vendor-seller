@@ -309,11 +309,27 @@ export async function GET(
     (sum, item) => sum + (item.subtotalInclGst ?? item.subtotal + item.gstAmount),
     0
   )
-  const isPackageSelfDelivery = order.items.length > 0 && order.items.every((i) => i.isSelfDelivery)
-  const deliveryBoyCharges = isPackageSelfDelivery ? 0 : sellerShippingTotal
-  const sellerNetPayout = isPackageSelfDelivery
-    ? Math.max(0, sellerGrossTotal + sellerShippingTotal - sellerCommissionTotal)
-    : Math.max(0, sellerGrossTotal - sellerCommissionTotal)
+  const activeOrderItems = order.items.filter(
+    (i) => !["DELIVERED", "CANCELLED", "REFUNDED", "EXCHANGED"].includes(i.itemStatus)
+  )
+  const isPackageSelfDelivery =
+    order.items.length > 0 &&
+    (activeOrderItems.length > 0 ? activeOrderItems : order.items).every((i) =>
+      Boolean((i as any).isSelfDelivery)
+    )
+  const deliveryBoyCharges = order.items
+    .filter((i) => !Boolean((i as any).isSelfDelivery))
+    .reduce((sum, item) => sum + item.shippingAmount, 0)
+  const sellerNetPayout = Number(
+    Math.max(
+      0,
+      order.items.reduce((sum, item) => {
+        const gross = item.subtotalInclGst ?? item.subtotal + item.gstAmount
+        const ship = Boolean((item as any).isSelfDelivery) ? item.shippingAmount : 0
+        return sum + (gross + ship - item.commissionAmount)
+      }, 0)
+    ).toFixed(2)
+  )
 
   const assignments = (order.deliveryAssignments || []).filter(
     (a: any) => a.sellerId === seller.id || (!a.sellerId && (!order.sellerId || order.sellerId === seller.id))
@@ -568,27 +584,8 @@ export async function PATCH(
   const status = typeof payload.status === "string" ? payload.status.trim().toUpperCase() : null
   let deliveryProofImage =
     typeof payload.deliveryProofImage === "string" ? payload.deliveryProofImage.trim() : ""
-
-  if (status === "DELIVERED" && payload.deliveryProofImageFile instanceof File) {
-    try {
-      const file = payload.deliveryProofImageFile
-      const bytes = await file.arrayBuffer()
-      const buffer = Buffer.from(bytes)
-      const fileContentType = file.type || "image/jpeg"
-      const ext = path.extname(file.name) || ".jpg"
-
-      deliveryProofImage = await uploadPublicFile({
-        folder: "review-images/orders/delivery-proof",
-        ext,
-        contentType: fileContentType,
-        buffer,
-        prefix: "delivery-proof",
-      })
-    } catch (err) {
-      console.error("Delivery proof upload error:", err)
-      return NextResponse.json({ error: "Failed to upload delivery proof image" }, { status: 500 })
-    }
-  }
+  const hasDeliveryProofFile =
+    status === "DELIVERED" && payload.deliveryProofImageFile instanceof File
 
   const location = typeof payload.location === "string" ? payload.location.trim() : ""
   const note = typeof payload.note === "string" ? payload.note.trim() : ""
@@ -636,7 +633,7 @@ export async function PATCH(
       { status: 400 }
     )
   }
-  if (status === "DELIVERED" && !deliveryProofImage) {
+  if (status === "DELIVERED" && !deliveryProofImage && !hasDeliveryProofFile) {
     return NextResponse.json({ error: "Delivery proof image is required when marking delivered" }, { status: 400 })
   }
 
@@ -709,6 +706,27 @@ export async function PATCH(
       }
       if (item.deliveryOtpExpires && new Date() > item.deliveryOtpExpires) {
         return NextResponse.json({ error: "Delivery OTP has expired", itemId: item.id }, { status: 400 })
+      }
+    }
+
+    if (!deliveryProofImage && hasDeliveryProofFile) {
+      try {
+        const file = payload.deliveryProofImageFile as File
+        const bytes = await file.arrayBuffer()
+        const buffer = Buffer.from(bytes)
+        const fileContentType = file.type || "image/jpeg"
+        const ext = path.extname(file.name) || ".jpg"
+
+        deliveryProofImage = await uploadPublicFile({
+          folder: "review-images/orders/delivery-proof",
+          ext,
+          contentType: fileContentType,
+          buffer,
+          prefix: "delivery-proof",
+        })
+      } catch (err) {
+        console.error("Delivery proof upload error:", err)
+        return NextResponse.json({ error: "Failed to upload delivery proof image" }, { status: 500 })
       }
     }
   }

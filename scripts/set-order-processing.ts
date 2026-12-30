@@ -26,23 +26,46 @@ function parseOrderId(): string {
 async function main(): Promise<void> {
   ensureDatabaseUrlFromEnvFile()
   const orderId = parseOrderId()
+  const force = process.argv.includes("--force")
 
-  const existing = await prisma.order.findUnique({
-    where: { id: orderId },
-    include: {
-      items: {
-        include: {
-          statusHistory: { orderBy: { createdAt: "asc" } },
+  const [existing, creditTxns] = await Promise.all([
+    prisma.order.findUnique({
+      where: { id: orderId },
+      include: {
+        items: {
+          include: {
+            statusHistory: { orderBy: { createdAt: "asc" } },
+          },
+        },
+        deliveryAssignments: {
+          orderBy: { attemptNumber: "asc" },
         },
       },
-      deliveryAssignments: {
-        orderBy: { attemptNumber: "asc" },
-      },
-    },
-  })
+    }),
+    prisma.sellerBalanceTransaction.findMany({
+      where: { orderId, kind: "CREDIT" },
+      select: { id: true, sellerId: true, amount: true, reason: true },
+    }),
+  ])
 
   if (!existing) {
     throw new Error(`Order not found: ${orderId}`)
+  }
+
+  const hasTerminalOrSettled =
+    ["DELIVERED", "CANCELLED", "REFUNDED"].includes(existing.status) ||
+    existing.items.some(
+      (i) =>
+        ["DELIVERED", "CANCELLED", "REFUNDED", "EXCHANGED"].includes(i.itemStatus) ||
+        i.settlementStatus === "PAID_OUT" ||
+        i.settlementStatus === "YET_TO_PAY"
+    ) ||
+    creditTxns.length > 0
+
+  if (hasTerminalOrSettled && !force) {
+    throw new Error(
+      `Refusing to revert order ${existing.orderNumber} (${orderId}) because it is already DELIVERED/CANCELLED/REFUNDED or settled in seller balance ledger. Pass --force only if you have manually reversed seller credits/splits.`
+    )
   }
 
   console.log("Before update:", {

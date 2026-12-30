@@ -70,12 +70,22 @@ function renderPaymentMethodLabel(
   return paymentMethod
 }
 
-function renderSettlementBadge(status?: string | null) {
+function renderSettlementBadge(
+  status?: string | null,
+  paymentMethod?: string | null,
+  sector?: AdminPaymentSettlementCardProps["sector"]
+) {
   switch (status) {
     case "PAID_OUT":
       return (
         <Badge className="bg-emerald-600 text-white font-bold text-[10px] uppercase tracking-wider border-none">
           PAID OUT
+        </Badge>
+      )
+    case "PARTIALLY_PAID":
+      return (
+        <Badge className="bg-blue-600 text-white font-bold text-[10px] uppercase tracking-wider border-none">
+          PARTIALLY PAID
         </Badge>
       )
     case "YET_TO_PAY":
@@ -90,7 +100,20 @@ function renderSettlementBadge(status?: string | null) {
           COD COLLECTED
         </Badge>
       )
-    default:
+    default: {
+      const normalizedMethod = (paymentMethod || "").toUpperCase()
+      const isOfflineCod =
+        !normalizedMethod || normalizedMethod === "COD" || normalizedMethod === "PAY_AT_HOTEL"
+      if (isOfflineCod) {
+        return (
+          <Badge
+            variant="outline"
+            className="text-slate-600 dark:text-slate-300 font-bold text-[10px] uppercase tracking-wider"
+          >
+            {sector === "HOTEL" ? "PAY AT HOTEL" : "CASH ON DELIVERY"}
+          </Badge>
+        )
+      }
       return (
         <Badge
           variant="outline"
@@ -99,6 +122,7 @@ function renderSettlementBadge(status?: string | null) {
           ESCROW HELD
         </Badge>
       )
+    }
   }
 }
 
@@ -241,7 +265,7 @@ export function AdminPaymentSettlementCard({
             <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300 truncate">
               {actor} Gets (Net)
             </p>
-            {renderSettlementBadge(settlementStatus)}
+            {renderSettlementBadge(settlementStatus, paymentMethod, sector)}
           </div>
           <p className="text-lg font-black tabular-nums text-emerald-700 dark:text-emerald-300 mt-1">
             {formatCurrency(netPayout)}
@@ -303,7 +327,9 @@ export function AdminPaymentSettlementCard({
 
           {(safeTax > 0 || sector === "PRODUCT" || sector === "SERVICE") && (
             <div className="flex justify-between items-center gap-2">
-              <span className="text-muted-foreground">GST / Tax (Included)</span>
+              <span className="text-muted-foreground">
+                {safeTax > 0 ? "GST / Tax (Added)" : "GST / Tax"}
+              </span>
               <span className="font-semibold text-emerald-600 tabular-nums">
                 +{formatCurrency(safeTax)}
               </span>
@@ -381,7 +407,7 @@ export function AdminPaymentSettlementCard({
         title={`${actor} Payout & Commission`}
         subtitle={`${actor} gets ${formatCurrency(netPayout)} • Platform gets ${formatCurrency(commissionAmount)} (${commissionRate}%)`}
         icon={<Banknote className="h-4 w-4" />}
-        badge={renderSettlementBadge(settlementStatus)}
+        badge={renderSettlementBadge(settlementStatus, paymentMethod, sector)}
         defaultOpen={true}
       >
         <div className="space-y-2.5 pt-2 text-xs sm:text-sm">

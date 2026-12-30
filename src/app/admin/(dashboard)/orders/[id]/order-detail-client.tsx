@@ -88,6 +88,7 @@ export function AdminOrderDetailClient({ orderId }: { orderId: string }) {
     sellerId: string
     sellerName: string
     suggestedAmount: number
+    maxRemainingBalance?: number
     payoutMethod?: string
     accountSnapshot?: string
   } | null>(null)
@@ -293,9 +294,10 @@ export function AdminOrderDetailClient({ orderId }: { orderId: string }) {
   const lineTotal = (item: AdminOrderDetailApi["items"][number]) =>
     item.subtotalInclGst ?? item.subtotal + item.gstAmount
 
-  const isServiceOrder =
-    order.items.length > 0 && order.items.every((i) => !!i.serviceNameSnapshot)
+  const hasServiceItems = order.items.some((i) => !!i.serviceNameSnapshot)
   const productItems = order.items.filter((i) => !i.serviceNameSnapshot)
+  const isServiceOrder = order.items.length > 0 && productItems.length === 0
+  const isMixedOrder = hasServiceItems && productItems.length > 0
   const sellerDeliveryAmount = Math.max(0, order.shipping - order.deliveryBoyCharges)
   const deliveryHandling: "RIDER" | "SELF_DELIVERY" | "MIXED" | "NONE" = (() => {
     if (isServiceOrder || order.shipping <= 0) return "NONE"
@@ -310,6 +312,22 @@ export function AdminOrderDetailClient({ orderId }: { orderId: string }) {
     state: order.shippingState,
   })
   const singleGroup = order.sellerGroups.length === 1 ? order.sellerGroups[0] : null
+  const aggregateSettlementStatus = (() => {
+    if (singleGroup) return singleGroup.settlementStatus
+    if (order.sellerGroups.length === 0) return undefined
+    const statuses = order.sellerGroups.map((g) => g.settlementStatus)
+    if (statuses.every((s) => s === "PAID_OUT")) return "PAID_OUT"
+    if (statuses.some((s) => s === "PAID_OUT") && statuses.some((s) => s === "YET_TO_PAY")) {
+      return "PARTIALLY_PAID"
+    }
+    if (statuses.some((s) => s === "YET_TO_PAY")) return "YET_TO_PAY"
+    if (statuses.every((s) => s === "COD_COLLECTED_BY_SELLER")) return "COD_COLLECTED_BY_SELLER"
+    return "ESCROW_HELD"
+  })()
+  const aggregatePayoutReference =
+    singleGroup?.payoutReference ||
+    order.sellerGroups.map((g) => g.payoutReference).filter(Boolean).join(", ") ||
+    undefined
 
   return (
     <div className="container mx-auto p-4 sm:p-6 space-y-6">
@@ -338,10 +356,14 @@ export function AdminOrderDetailClient({ orderId }: { orderId: string }) {
       <div className="flex flex-col gap-2 mb-6 sm:mb-8">
         <div className="flex flex-wrap items-center gap-2.5">
           <h1 className="text-2xl sm:text-3xl font-bold text-foreground">
-            {isServiceOrder ? "Service Order Fulfillment" : "Order Fulfillment"}
+            {isServiceOrder
+              ? "Service Order Fulfillment"
+              : isMixedOrder
+              ? "Product & Service Order Fulfillment"
+              : "Order Fulfillment"}
           </h1>
           <Badge variant="outline" className="text-[11px] font-bold uppercase tracking-wider">
-            {isServiceOrder ? "Service" : "Product"}
+            {isServiceOrder ? "Service" : isMixedOrder ? "Product + Service" : "Product"}
           </Badge>
         </div>
         <div className="flex flex-wrap items-center gap-3 mt-1">
@@ -754,7 +776,13 @@ export function AdminOrderDetailClient({ orderId }: { orderId: string }) {
               {/* Plain-English Payment & Settlement Card with Accordions */}
               <AdminPaymentSettlementCard
                 sector={isServiceOrder ? "SERVICE" : "PRODUCT"}
-                recipientLabel={isServiceOrder ? "Service Provider" : "Seller"}
+                recipientLabel={
+                  isServiceOrder
+                    ? "Service Provider"
+                    : isMixedOrder
+                    ? "Seller / Provider"
+                    : "Seller"
+                }
                 paymentMethod={order.paymentMethod}
                 paymentStatus={order.paymentStatus}
                 paidAt={order.paidAt}
@@ -763,7 +791,13 @@ export function AdminOrderDetailClient({ orderId }: { orderId: string }) {
                 omOrderId={order.omOrderId}
                 afriTxnId={order.afriTxnId}
                 flotOrderId={order.flotOrderId}
-                subtotalLabel={isServiceOrder ? "Service Subtotal" : "Item Price Subtotal"}
+                subtotalLabel={
+                  isServiceOrder
+                    ? "Service Subtotal"
+                    : isMixedOrder
+                    ? "Items & Services Subtotal"
+                    : "Item Price Subtotal"
+                }
                 subtotal={order.subtotal}
                 tax={order.tax}
                 deliveryFee={order.shipping}
@@ -787,8 +821,8 @@ export function AdminOrderDetailClient({ orderId }: { orderId: string }) {
                 riderDeliveryAmount={order.deliveryBoyCharges}
                 sellerDeliveryAmount={sellerDeliveryAmount}
                 netPayout={order.sellerNetPayout}
-                settlementStatus={singleGroup?.settlementStatus}
-                payoutReference={singleGroup?.payoutReference}
+                settlementStatus={aggregateSettlementStatus}
+                payoutReference={aggregatePayoutReference}
               />
 
               {/* Customer & Merchant Info Accordion */}
@@ -1037,17 +1071,23 @@ export function AdminOrderDetailClient({ orderId }: { orderId: string }) {
                       {group.settlementStatus === "YET_TO_PAY" && group.sellerId && (
                         <Button
                           size="sm"
-                          onClick={() =>
+                          onClick={() => {
+                            const sellerRem =
+                              typeof group.sellerCurrentNetBalance === "number" &&
+                              group.sellerCurrentNetBalance > 0
+                                ? group.sellerCurrentNetBalance
+                                : groupSellerNet
                             setDisburseModal({
                               isOpen: true,
                               sellerSector: group.sellerSector || "PRODUCT",
                               sellerId: group.sellerId!,
                               sellerName: group.sellerStoreName || "Store",
-                              suggestedAmount: groupSellerNet,
+                              suggestedAmount: Math.min(groupSellerNet, sellerRem),
+                              maxRemainingBalance: sellerRem,
                               payoutMethod: group.payoutMethod || undefined,
                               accountSnapshot: group.payoutAccountSnapshot || undefined,
                             })
-                          }
+                          }}
                           className="w-full text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center justify-center gap-1.5 mt-2"
                         >
                           <Banknote className="w-3.5 h-3.5" /> Mark Payout Disbursed
@@ -1146,6 +1186,7 @@ export function AdminOrderDetailClient({ orderId }: { orderId: string }) {
           sellerId={disburseModal.sellerId}
           sellerName={disburseModal.sellerName}
           suggestedAmount={disburseModal.suggestedAmount}
+          maxRemainingBalance={disburseModal.maxRemainingBalance}
           defaultPayoutMethod={disburseModal.payoutMethod}
           defaultAccountSnapshot={disburseModal.accountSnapshot}
           orderId={order.id}

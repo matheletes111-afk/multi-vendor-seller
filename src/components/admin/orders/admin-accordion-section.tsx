@@ -10,6 +10,8 @@ interface AdminAccordionSectionProps {
   icon?: ReactNode
   badge?: ReactNode
   defaultOpen?: boolean
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
   className?: string
   headerClassName?: string
   contentClassName?: string
@@ -25,12 +27,20 @@ export function AdminAccordionSection({
   icon,
   badge,
   defaultOpen = true,
+  open: controlledOpen,
+  onOpenChange,
   className,
   headerClassName,
   contentClassName,
   children,
 }: AdminAccordionSectionProps) {
-  const [open, setOpen] = useState(defaultOpen)
+  const [internalOpen, setInternalOpen] = useState(defaultOpen)
+  const open = controlledOpen !== undefined ? controlledOpen : internalOpen
+  const handleToggle = () => {
+    const next = !open
+    if (controlledOpen === undefined) setInternalOpen(next)
+    onOpenChange?.(next)
+  }
 
   return (
     <div
@@ -42,7 +52,7 @@ export function AdminAccordionSection({
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={handleToggle}
         className={cn(
           "w-full flex items-center justify-between gap-3 px-4 py-3.5 sm:px-5 text-left hover:bg-muted/30 transition-colors",
           headerClassName

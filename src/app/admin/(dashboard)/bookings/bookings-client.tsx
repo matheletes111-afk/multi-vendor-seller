@@ -54,6 +54,7 @@ type Booking = {
     hotelSellerId?: string
     hotelSeller?: {
       id: string
+      netBalance?: number | string
       bankDetails?: any
       businessInfo?: any
       user?: { name: string | null; email: string; phone?: string | null }
@@ -556,7 +557,16 @@ export function AdminBookingsClient() {
                 sector="HOTEL"
                 recipientLabel="Hotel"
                 paymentMethod={selectedBooking.paymentMethod}
-                paymentStatus={selectedBooking.paymentStatus || "PAID"}
+                paymentStatus={
+                  selectedBooking.paymentStatus ||
+                  (selectedBooking.paidAt
+                    ? "PAID"
+                    : !selectedBooking.paymentMethod ||
+                      selectedBooking.paymentMethod === "COD" ||
+                      selectedBooking.paymentMethod === "PAY_AT_HOTEL"
+                    ? "PENDING"
+                    : "PAID")
+                }
                 paidAt={selectedBooking.paidAt}
                 omTxnId={selectedBooking.omTxnId}
                 omOrderId={selectedBooking.omOrderId}
@@ -726,8 +736,25 @@ export function AdminBookingsClient() {
           sellerSector="HOTEL"
           sellerId={disburseModalBooking.hotel.hotelSeller?.id || disburseModalBooking.hotel.hotelSellerId || ""}
           sellerName={disburseModalBooking.hotel.name}
-          suggestedAmount={disburseModalBooking.sellerNetPayout ?? (disburseModalBooking.totalPrice * 0.9)}
-          defaultPayoutMethod={disburseModalBooking.hotel.hotelSeller?.bankDetails?.paymentOption || "AfriMoney"}
+          suggestedAmount={(() => {
+            const bookingNet =
+              disburseModalBooking.sellerNetPayout ?? disburseModalBooking.totalPrice * 0.9
+            const sellerBal = Number(disburseModalBooking.hotel.hotelSeller?.netBalance ?? 0)
+            return sellerBal > 0 ? Math.min(bookingNet, sellerBal) : bookingNet
+          })()}
+          maxRemainingBalance={(() => {
+            const sellerBal = Number(disburseModalBooking.hotel.hotelSeller?.netBalance ?? 0)
+            return sellerBal > 0 ? sellerBal : undefined
+          })()}
+          defaultPayoutMethod={
+            [
+              disburseModalBooking.hotel.hotelSeller?.bankDetails?.preferredPayoutMethod,
+              disburseModalBooking.hotel.hotelSeller?.bankDetails?.mobileMoneyOption,
+              disburseModalBooking.hotel.hotelSeller?.bankDetails?.paymentOption,
+            ]
+              .filter(Boolean)
+              .join(" ") || "AfriMoney"
+          }
           defaultAccountSnapshot={
             disburseModalBooking.hotel.hotelSeller?.bankDetails
               ? [
