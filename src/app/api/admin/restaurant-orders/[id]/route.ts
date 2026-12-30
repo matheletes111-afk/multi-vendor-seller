@@ -97,7 +97,13 @@ export async function GET(
       orderNumber: order.orderNumber,
       status: order.status,
       totalAmount: order.totalAmount,
-      subtotal: order.subtotal > 0 ? order.subtotal : order.totalAmount,
+      subtotal:
+        order.subtotal > 0
+          ? order.subtotal
+          : Math.max(
+              0,
+              order.totalAmount - ((order as any).deliveryFee ?? 0) + (order.couponDiscount ?? 0)
+            ),
       deliveryFee: (order as any).deliveryFee ?? 0,
       commissionRate: (order as any).commissionRate ?? 10.0,
       commissionAmount: (order as any).commissionAmount ?? 0,
@@ -136,6 +142,7 @@ export async function GET(
         phone: order.restaurantSeller.user.phone ? `${order.restaurantSeller.user.phoneCountryCode || ""}${order.restaurantSeller.user.phone}` : "N/A",
         address: `${order.restaurantSeller.businessInfo?.street || ""}, ${order.restaurantSeller.businessInfo?.city || ""}, ${order.restaurantSeller.businessInfo?.state || ""}`,
         bankDetails: order.restaurantSeller.bankDetails || null,
+        netBalance: Number(order.restaurantSeller.netBalance ?? 0),
       },
       items
     }

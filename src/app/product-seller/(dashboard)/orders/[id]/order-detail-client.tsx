@@ -185,7 +185,11 @@ export function ProductSellerOrderDetailClient({ orderId }: { orderId: string })
 
   const isSelfDelivery = useMemo(() => {
     if (!order) return false
-    return Boolean(order.isSelfDelivery ?? (order.items.length > 0 && order.items.every((i) => i.isSelfDelivery)))
+    const active = order.items.filter(
+      (i) => !["DELIVERED", "CANCELLED", "REFUNDED", "EXCHANGED"].includes(i.itemStatus)
+    )
+    const pool = active.length > 0 ? active : order.items
+    return Boolean(order.isSelfDelivery ?? (pool.length > 0 && pool.every((i) => i.isSelfDelivery)))
   }, [order])
 
   const handleToggleSelfDelivery = async (checked: boolean) => {
@@ -330,7 +334,7 @@ export function ProductSellerOrderDetailClient({ orderId }: { orderId: string })
     const current = currentItem?.itemStatus
     const next = itemStatusDrafts[itemId]
     if (!next || !current || next === current) return
-    const itemSelfDelivery = Boolean(currentItem?.isSelfDelivery || isSelfDelivery)
+    const itemSelfDelivery = Boolean(currentItem?.isSelfDelivery)
     if (sellerRequiresSelfDeliveryForStatus(next, itemSelfDelivery)) {
       setStatusError(SELLER_SELF_DELIVERY_REQUIRED_FOR_FINAL_STATUS)
       return
@@ -1326,7 +1330,7 @@ export function ProductSellerOrderDetailClient({ orderId }: { orderId: string })
                               {SELLER_ORDER_STATUSES.map((s) => {
                                 const currentIndex = SELLER_ORDER_STATUSES.indexOf(item.itemStatus as any)
                                 const sIndex = SELLER_ORDER_STATUSES.indexOf(s as any)
-                                const itemSelfDelivery = Boolean(item.isSelfDelivery || isSelfDelivery)
+                                const itemSelfDelivery = Boolean(item.isSelfDelivery)
                                 const blockedBySelfDelivery = sellerRequiresSelfDeliveryForStatus(
                                   s,
                                   itemSelfDelivery
@@ -1368,7 +1372,7 @@ export function ProductSellerOrderDetailClient({ orderId }: { orderId: string })
                               })}
                             </SelectContent>
                           </Select>
-                          {!(item.isSelfDelivery || isSelfDelivery) && (
+                          {!item.isSelfDelivery && (
                             <p className="text-[11px] font-medium text-amber-700 dark:text-amber-400 px-2">
                               Enable <strong>Deliver by Myself (In-House)</strong> to change status to Out for Delivery or Delivered.
                             </p>
@@ -1487,7 +1491,7 @@ export function ProductSellerOrderDetailClient({ orderId }: { orderId: string })
                           (itemStatusDrafts[item.id] ?? item.itemStatus) === item.itemStatus ||
                           sellerRequiresSelfDeliveryForStatus(
                             itemStatusDrafts[item.id] ?? item.itemStatus,
-                            Boolean(item.isSelfDelivery || isSelfDelivery)
+                            Boolean(item.isSelfDelivery)
                           )
                         }
                       >

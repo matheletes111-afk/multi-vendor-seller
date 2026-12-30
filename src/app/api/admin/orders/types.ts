@@ -98,6 +98,7 @@ export type AdminOrderSellerGroupApi = {
   itemCount: number
   isSelfDelivery?: boolean
   sellerNetPayout?: number
+  sellerCurrentNetBalance?: number
   sellerSector?: "PRODUCT" | "SERVICE"
   settlementStatus?: string
   payoutReference?: string | null

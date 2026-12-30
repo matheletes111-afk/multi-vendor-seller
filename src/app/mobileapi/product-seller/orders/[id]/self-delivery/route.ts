@@ -71,18 +71,16 @@ export async function PATCH(
     )
   }
 
-  // Guard against changing terminal items
-  const isTerminal = sellerItems.some(
-    (i) => i.itemStatus === "DELIVERED" || i.itemStatus === "CANCELLED" || i.itemStatus === "REFUNDED"
-  )
-  if (isTerminal) {
+  const terminalStatuses = new Set(["DELIVERED", "CANCELLED", "REFUNDED", "EXCHANGED"])
+  const activeItems = sellerItems.filter((i) => !terminalStatuses.has(i.itemStatus))
+  if (activeItems.length === 0) {
     return NextResponse.json(
       { error: "Cannot change delivery mode for delivered, cancelled, or refunded items" },
       { status: 400 }
     )
   }
 
-  if (!isSelfDelivery && sellerItems.some((i) => i.itemStatus === "OUT_FOR_DELIVERY")) {
+  if (!isSelfDelivery && activeItems.some((i) => i.itemStatus === "OUT_FOR_DELIVERY")) {
     return NextResponse.json(
       { error: "Cannot disable self-delivery after items are already Out for Delivery." },
       { status: 400 }
@@ -106,14 +104,14 @@ export async function PATCH(
     }
   }
 
+  const activeItemIds = activeItems.map((i) => i.id)
+
   // Update in transaction
   await prisma.$transaction(async (tx) => {
-    // 1. Update OrderItem.isSelfDelivery
+    // 1. Update OrderItem.isSelfDelivery for active items
     await tx.orderItem.updateMany({
       where: {
-        orderId,
-        sellerId: seller.id,
-        productId: { not: null },
+        id: { in: activeItemIds },
       },
       data: {
         isSelfDelivery,
@@ -158,7 +156,7 @@ export async function PATCH(
 
   // If turning OFF self-delivery (restoring platform riders) and order is ready/in-progress, trigger auto-dispatch
   if (!isSelfDelivery) {
-    const isReadyForDispatch = sellerItems.some((i) =>
+    const isReadyForDispatch = activeItems.some((i) =>
       ["READY_FOR_PICKUP", "SHIPPED"].includes(i.itemStatus)
     )
     if (isReadyForDispatch) {

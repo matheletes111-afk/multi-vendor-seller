@@ -913,13 +913,67 @@ export function resolveAllowedGatewaysForPayoutChannel(
   return undefined
 }
 
-export async function computeUnsettledNonAfriSplitLiabilityTx(
+export interface UnsettledGatewayBreakdown {
+  afrimoney: number
+  orangeMoney: number
+  floatAmount: number
+  codAmount: number
+  total: number
+}
+
+/**
+ * Rebalances raw per-gateway split sums (which may contain negative refund adjustments)
+ * so each bucket is non-negative and their sum never exceeds the true net settled/payable total.
+ */
+export function rebalanceGatewayTotals(
+  rawAfri: number,
+  rawOrange: number,
+  rawFloat: number,
+  maxCap?: number
+): { afrimoney: number; orangeMoney: number; floatAmount: number; total: number } {
+  const netRaw = Math.max(0, roundMoney2(rawAfri + rawOrange + rawFloat))
+  const targetTotal =
+    typeof maxCap === "number" ? Math.min(netRaw, Math.max(0, roundMoney2(maxCap))) : netRaw
+
+  const buckets = [
+    { key: 0, val: Math.max(0, roundMoney2(rawAfri)) },
+    { key: 1, val: Math.max(0, roundMoney2(rawOrange)) },
+    { key: 2, val: Math.max(0, roundMoney2(rawFloat)) },
+  ]
+  const posSum = roundMoney2(buckets.reduce((s, b) => s + b.val, 0))
+  let excess = roundMoney2(posSum - targetTotal)
+  if (excess > 0.001) {
+    const sorted = [...buckets].sort((a, b) => b.val - a.val)
+    for (const item of sorted) {
+      if (excess <= 0.001) break
+      const deduct = Math.min(item.val, excess)
+      item.val = roundMoney2(item.val - deduct)
+      excess = roundMoney2(excess - deduct)
+    }
+  }
+
+  const afrimoney = buckets[0].val
+  const orangeMoney = buckets[1].val
+  const floatAmount = buckets[2].val
+  return {
+    afrimoney,
+    orangeMoney,
+    floatAmount,
+    total: roundMoney2(afrimoney + orangeMoney + floatAmount),
+  }
+}
+
+/**
+ * Computes unsettled gateway-by-gateway payable amounts from PlatformSplitLedger
+ * for a given seller or rider.
+ */
+export async function computeUnsettledGatewayBreakdownTx(
   db: SplitDbClient,
   params: {
     sellerSector: "PRODUCT" | "SERVICE" | "HOTEL" | "RESTAURANT" | "RIDER"
     sellerId: string
   }
-): Promise<{ total: number; floatAmount: number; orangeMoneyAmount: number }> {
+): Promise<UnsettledGatewayBreakdown> {
   const bucket =
     params.sellerSector === "RIDER" ? PlatformAccountBucket.DELIVERY : PlatformAccountBucket.MAIN
   const ownerWhere: Prisma.PlatformSplitLedgerWhereInput =
@@ -935,7 +989,6 @@ export async function computeUnsettledNonAfriSplitLiabilityTx(
     where: {
       ...ownerWhere,
       bucket,
-      gateway: { in: [PaymentGateway.FLOAT, PaymentGateway.ORANGE_MONEY] },
       payoutRequestId: null,
       settlementState: {
         in:
@@ -951,19 +1004,57 @@ export async function computeUnsettledNonAfriSplitLiabilityTx(
     select: { gateway: true, splitAmount: true },
   })
 
-  let floatRaw = 0
+  let afriRaw = 0
   let orangeRaw = 0
+  let floatRaw = 0
+  let codRaw = 0
   for (const r of rows) {
     const amt = Number(r.splitAmount)
-    if (r.gateway === PaymentGateway.ORANGE_MONEY) orangeRaw += amt
-    else floatRaw += amt
+    if (r.gateway === PaymentGateway.AFRIMONEY) afriRaw += amt
+    else if (r.gateway === PaymentGateway.ORANGE_MONEY) orangeRaw += amt
+    else if (r.gateway === PaymentGateway.FLOAT) floatRaw += amt
+    else codRaw += amt
   }
-  const floatAmount = Math.max(0, roundMoney2(floatRaw))
-  const orangeMoneyAmount = Math.max(0, roundMoney2(orangeRaw))
+
+  const balanced = rebalanceGatewayTotals(afriRaw, orangeRaw, floatRaw)
+  const codAmount = Math.max(0, roundMoney2(codRaw))
+
   return {
-    total: roundMoney2(floatAmount + orangeMoneyAmount),
-    floatAmount,
-    orangeMoneyAmount,
+    afrimoney: balanced.afrimoney,
+    orangeMoney: balanced.orangeMoney,
+    floatAmount: balanced.floatAmount,
+    codAmount,
+    total: balanced.total,
+  }
+}
+
+export async function computeUnsettledNonAfriSplitLiabilityTx(
+  db: SplitDbClient,
+  params: {
+    sellerSector: "PRODUCT" | "SERVICE" | "HOTEL" | "RESTAURANT" | "RIDER"
+    sellerId: string
+  }
+): Promise<{ total: number; floatAmount: number; orangeMoneyAmount: number }> {
+  const b = await computeUnsettledGatewayBreakdownTx(db, params)
+  return {
+    total: roundMoney2(b.floatAmount + b.orangeMoney),
+    floatAmount: b.floatAmount,
+    orangeMoneyAmount: b.orangeMoney,
+  }
+}
+
+export async function computeUnsettledNonOrangeSplitLiabilityTx(
+  db: SplitDbClient,
+  params: {
+    sellerSector: "PRODUCT" | "SERVICE" | "HOTEL" | "RESTAURANT" | "RIDER"
+    sellerId: string
+  }
+): Promise<{ total: number; floatAmount: number; afrimoneyAmount: number }> {
+  const b = await computeUnsettledGatewayBreakdownTx(db, params)
+  return {
+    total: roundMoney2(b.floatAmount + b.afrimoney),
+    floatAmount: b.floatAmount,
+    afrimoneyAmount: b.afrimoney,
   }
 }
 
@@ -1010,7 +1101,7 @@ export async function computeUnsettledFloatSplitLiabilityTx(
   )
 }
 
-async function markBucketSplitsDisbursedTx(
+async function markBucketSplitsPassTx(
   db: SplitDbClient,
   params: {
     whereOwner: Prisma.PlatformSplitLedgerWhereInput
@@ -1022,7 +1113,7 @@ async function markBucketSplitsDisbursedTx(
     transferRef?: string | null
     disbursedAmount: number
   }
-): Promise<number> {
+): Promise<{ updatedCount: number; settledAmount: number }> {
   const candidates = await db.platformSplitLedger.findMany({
     where: {
       ...params.whereOwner,
@@ -1061,7 +1152,7 @@ async function markBucketSplitsDisbursedTx(
     },
   })
 
-  if (candidates.length === 0) return 0
+  if (candidates.length === 0) return { updatedCount: 0, settledAmount: 0 }
 
   const now = new Date()
   const totalNet = roundMoney2(
@@ -1071,9 +1162,11 @@ async function markBucketSplitsDisbursedTx(
   let matchedIds: string[] = []
   let partialSplitRow: (typeof candidates)[number] | null = null
   let partialDisburseAmount = 0
+  let settledAmount = 0
 
   if (totalNet <= params.disbursedAmount + 0.01) {
     matchedIds = candidates.map((c) => c.id)
+    settledAmount = Math.max(0, totalNet)
   } else {
     // Consume all unsettled negative adjustments first so net payable stays conserved.
     const negRows = candidates.filter((c) => Number(c.splitAmount) < 0)
@@ -1082,23 +1175,27 @@ async function markBucketSplitsDisbursedTx(
     let neededPositive = roundMoney2(params.disbursedAmount - negSum)
 
     if (neededPositive <= EPS) {
-      return 0
+      return { updatedCount: 0, settledAmount: 0 }
     }
 
     matchedIds.push(...negRows.map((r) => r.id))
+    let posSettled = 0
     for (const row of posRows) {
       if (neededPositive <= EPS) break
       const amt = roundMoney2(Number(row.splitAmount))
       if (amt <= neededPositive + 0.01) {
         matchedIds.push(row.id)
+        posSettled = roundMoney2(posSettled + amt)
         neededPositive = roundMoney2(neededPositive - amt)
       } else {
         partialSplitRow = row
         partialDisburseAmount = neededPositive
+        posSettled = roundMoney2(posSettled + neededPositive)
         neededPositive = 0
         break
       }
     }
+    settledAmount = roundMoney2(Math.max(0, posSettled + negSum))
   }
 
   let updatedCount = 0
@@ -1191,7 +1288,50 @@ async function markBucketSplitsDisbursedTx(
     }
   }
 
-  return updatedCount
+  return { updatedCount, settledAmount }
+}
+
+async function markBucketSplitsDisbursedTx(
+  db: SplitDbClient,
+  params: {
+    whereOwner: Prisma.PlatformSplitLedgerWhereInput
+    bucket: PlatformAccountBucket
+    allowedStates: PlatformSplitSettlementState[]
+    allowedGateways?: PaymentGateway[]
+    allowCrossGatewayFallback?: boolean
+    payoutRequestId: string
+    payoutChannel: string
+    transferRef?: string | null
+    disbursedAmount: number
+  }
+): Promise<number> {
+  const firstPass = await markBucketSplitsPassTx(db, params)
+  let totalUpdated = firstPass.updatedCount
+  const remaining = roundMoney2(params.disbursedAmount - firstPass.settledAmount)
+
+  if (
+    params.allowCrossGatewayFallback &&
+    params.allowedGateways?.length &&
+    remaining > 0.01
+  ) {
+    const secondPass = await markBucketSplitsPassTx(db, {
+      whereOwner: params.whereOwner,
+      bucket: params.bucket,
+      allowedStates: params.allowedStates,
+      allowedGateways: [
+        PaymentGateway.ORANGE_MONEY,
+        PaymentGateway.AFRIMONEY,
+        PaymentGateway.FLOAT,
+      ],
+      payoutRequestId: params.payoutRequestId,
+      payoutChannel: params.payoutChannel,
+      transferRef: params.transferRef,
+      disbursedAmount: remaining,
+    })
+    totalUpdated += secondPass.updatedCount
+  }
+
+  return totalUpdated
 }
 
 /**
@@ -1205,6 +1345,7 @@ export async function markMainSplitsDisbursedForPayoutTx(
     sellerRecordId: string
     payoutRequestId: string
     payoutChannel: string
+    allowCrossGatewayFallback?: boolean
     transferRef?: string | null
     disbursedAmount: number
   }
@@ -1223,6 +1364,7 @@ export async function markMainSplitsDisbursedForPayoutTx(
     payoutRequestId: params.payoutRequestId,
     payoutChannel: params.payoutChannel,
     allowedGateways: resolveAllowedGatewaysForPayoutChannel(params.payoutChannel),
+    allowCrossGatewayFallback: params.allowCrossGatewayFallback,
     transferRef: params.transferRef,
     disbursedAmount: params.disbursedAmount,
   })
@@ -1265,6 +1407,7 @@ export async function markDeliverySplitsDisbursedForRiderTx(
     riderId: string
     payoutRequestId: string
     payoutChannel: string
+    allowCrossGatewayFallback?: boolean
     transferRef?: string | null
     disbursedAmount: number
   }
@@ -1278,6 +1421,7 @@ export async function markDeliverySplitsDisbursedForRiderTx(
       PlatformSplitSettlementState.READY_FOR_SWEEP,
     ],
     allowedGateways: resolveAllowedGatewaysForPayoutChannel(params.payoutChannel),
+    allowCrossGatewayFallback: params.allowCrossGatewayFallback,
     payoutRequestId: params.payoutRequestId,
     payoutChannel: params.payoutChannel,
     transferRef: params.transferRef,

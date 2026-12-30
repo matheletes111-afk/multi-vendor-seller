@@ -282,6 +282,7 @@ export async function GET(
       sellerStoreName: string | null
       sellerSector: "PRODUCT" | "SERVICE"
       bankDetails: any
+      sellerCurrentNetBalance: number
       subtotal: number
       tax: number
       shipping: number
@@ -301,6 +302,7 @@ export async function GET(
       sellerStoreName: item.seller?.store?.name ?? null,
       sellerSector: item.seller?.type === "SERVICE" ? "SERVICE" : "PRODUCT",
       bankDetails: item.seller?.bankDetails ?? null,
+      sellerCurrentNetBalance: Number(item.seller?.netBalance ?? 0),
       subtotal: 0,
       tax: 0,
       shipping: 0,
@@ -342,7 +344,14 @@ export async function GET(
       aggregatedSettlement = "COD_COLLECTED_BY_SELLER"
     }
 
-    const payoutMethod = group.bankDetails?.paymentOption || group.bankDetails?.preferredPayoutMethod || "AfriMoney / Bank"
+    const payoutMethod =
+      [
+        group.bankDetails?.preferredPayoutMethod,
+        group.bankDetails?.mobileMoneyOption,
+        group.bankDetails?.paymentOption,
+      ]
+        .filter(Boolean)
+        .join(" ") || "AfriMoney / Bank"
 
     return {
       sellerId: group.sellerId,
@@ -356,6 +365,7 @@ export async function GET(
         total: group.total,
       },
       sellerNetPayout: group.sellerNetPayout,
+      sellerCurrentNetBalance: group.sellerCurrentNetBalance,
       settlementStatus: aggregatedSettlement,
       payoutReference: group.payoutReference,
       payoutAccountSnapshot: formatBankSnapshot(group.bankDetails),

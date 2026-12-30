@@ -194,7 +194,7 @@ export async function GET(request: NextRequest) {
     const sweepBucketParam = (searchParams.get("sweepBucket") || "ALL").toUpperCase()
     const sweepStatusParam = (searchParams.get("sweepStatus") || "ALL").toUpperCase()
     const sweepPage = Math.max(1, Number(searchParams.get("sweepPage") || 1) || 1)
-    const sweepLimit = Math.min(100, Math.max(1, Number(searchParams.get("sweepLimit") || 20) || 20))
+    const sweepLimit = Math.min(2000, Math.max(1, Number(searchParams.get("sweepLimit") || 20) || 20))
     const cashInPage = Math.max(1, Number(searchParams.get("cashInPage") || 1) || 1)
     const cashInLimit = Math.min(100, Math.max(1, Number(searchParams.get("cashInLimit") || 20) || 20))
     const stmtBucketParam = (searchParams.get("stmtBucket") || "ALL").toUpperCase()

@@ -315,7 +315,14 @@ export async function GET(
     regionCharges,
   })
 
-  const isPackageSelfDelivery = order.items.length > 0 && order.items.every((i) => i.isSelfDelivery)
+  const activeOrderItems = order.items.filter(
+    (i) => !["DELIVERED", "CANCELLED", "REFUNDED", "EXCHANGED"].includes(i.itemStatus)
+  )
+  const isPackageSelfDelivery =
+    order.items.length > 0 &&
+    (activeOrderItems.length > 0 ? activeOrderItems : order.items).every((i) =>
+      Boolean((i as any).isSelfDelivery)
+    )
   const sellerShippingTotal = order.items.reduce((sum, item) => sum + item.shippingAmount, 0)
   const sellerCommissionTotal = order.items.reduce((sum, item) => sum + item.commissionAmount, 0)
   const sellerGrossTotal = order.items.reduce(
@@ -325,10 +332,19 @@ export async function GET(
 
   // When self-delivery is enabled, customer-paid delivery fee is earned by seller.
   // For platform delivery, delivery fee is paid by customer to the platform for the rider (not deducted from seller product revenue).
-  const deliveryBoyCharges = isPackageSelfDelivery ? 0 : sellerShippingTotal
-  const sellerNetPayout = isPackageSelfDelivery
-    ? Math.max(0, sellerGrossTotal + sellerShippingTotal - sellerCommissionTotal)
-    : Math.max(0, sellerGrossTotal - sellerCommissionTotal)
+  const deliveryBoyCharges = order.items
+    .filter((i) => !Boolean((i as any).isSelfDelivery))
+    .reduce((sum, item) => sum + item.shippingAmount, 0)
+  const sellerNetPayout = Number(
+    Math.max(
+      0,
+      order.items.reduce((sum, item) => {
+        const gross = item.subtotalInclGst ?? item.subtotal + item.gstAmount
+        const ship = Boolean((item as any).isSelfDelivery) ? item.shippingAmount : 0
+        return sum + (gross + ship - item.commissionAmount)
+      }, 0)
+    ).toFixed(2)
+  )
 
 
   const assignments = (order.deliveryAssignments || []).filter(

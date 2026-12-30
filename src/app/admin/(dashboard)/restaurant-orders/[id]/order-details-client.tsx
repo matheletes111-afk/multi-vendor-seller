@@ -73,6 +73,7 @@ type OrderDetails = {
     phone: string
     address: string
     bankDetails?: any
+    netBalance?: number
   }
   items: OrderItem[]
 }
@@ -404,8 +405,25 @@ export function AdminRestaurantOrderDetailsClient({ orderId }: { orderId: string
           sellerSector="RESTAURANT"
           sellerId={order.restaurantSellerId}
           sellerName={order.seller.restaurantName}
-          suggestedAmount={order.sellerNetPayout ?? 0}
-          defaultPayoutMethod={order.seller.bankDetails?.paymentOption || "AfriMoney"}
+          suggestedAmount={
+            typeof order.seller.netBalance === "number" && order.seller.netBalance > 0
+              ? Math.min(order.sellerNetPayout ?? 0, order.seller.netBalance)
+              : (order.sellerNetPayout ?? 0)
+          }
+          maxRemainingBalance={
+            typeof order.seller.netBalance === "number" && order.seller.netBalance > 0
+              ? order.seller.netBalance
+              : undefined
+          }
+          defaultPayoutMethod={
+            [
+              order.seller.bankDetails?.preferredPayoutMethod,
+              order.seller.bankDetails?.mobileMoneyOption,
+              order.seller.bankDetails?.paymentOption,
+            ]
+              .filter(Boolean)
+              .join(" ") || "AfriMoney"
+          }
           defaultAccountSnapshot={
             order.seller.bankDetails
               ? [
