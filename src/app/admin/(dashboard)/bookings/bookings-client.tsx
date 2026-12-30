@@ -2,17 +2,18 @@
 
 import { useState, useEffect, useCallback } from "react"
 import { useSearchParams, useRouter } from "next/navigation"
-import { Search, Calendar, MapPin, Eye, RefreshCw, X, ShoppingCart, User, Phone, CheckCircle2, Users, Filter, FileSpreadsheet, Banknote } from "lucide-react"
+import { Search, Calendar, MapPin, Eye, RefreshCw, X, ShoppingCart, User, Phone, Users, FileSpreadsheet, Banknote, History, Building2 } from "lucide-react"
 import { Input } from "@/ui/input"
 import { Button } from "@/ui/button"
-import { Card, CardContent } from "@/ui/card"
 import { Badge } from "@/ui/badge"
-import { formatCurrency, formatDate } from "@/lib/utils"
+import { formatCurrency } from "@/lib/utils"
 import { buildAdminPageUrl } from "@/lib/admin-pagination"
 import { AdminPagination } from "@/components/admin/admin-pagination"
 import { exportBookingsToExcel } from "@/lib/admin-module-export"
 import { AdminDisburseModal } from "@/components/admin/admin-disburse-modal"
 import { PaymentLogsTimeline } from "@/components/admin/payments/payment-logs-timeline"
+import { AdminAccordionSection } from "@/components/admin/orders/admin-accordion-section"
+import { AdminPaymentSettlementCard } from "@/components/admin/orders/admin-payment-settlement-card"
 
 type Booking = {
   id: string
@@ -501,193 +502,217 @@ export function AdminBookingsClient() {
       )}
 
       {/* Details Modal */}
-      {selectedBooking && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 animate-in fade-in duration-300">
-          <div className="bg-white rounded-[2rem] border border-slate-100 max-w-2xl w-full max-h-[88vh] overflow-y-auto shadow-2xl p-6 sm:p-8 space-y-6 relative">
-            <button
-              onClick={() => setSelectedBooking(null)}
-              className="absolute top-6 right-6 h-8 w-8 flex items-center justify-center rounded-full bg-slate-50 text-slate-400 hover:text-slate-600 transition-colors"
-            >
-              <X className="h-4.5 w-4.5" />
-            </button>
+      {selectedBooking && (() => {
+        const discountAmt =
+          selectedBooking.couponDiscount && selectedBooking.couponDiscount > 0
+            ? selectedBooking.couponDiscount
+            : 0
+        const baseFare =
+          selectedBooking.subtotal && selectedBooking.subtotal > 0
+            ? selectedBooking.subtotal
+            : selectedBooking.totalPrice + discountAmt
+        const hotelCommissionRate = selectedBooking.commissionRate ?? 10
+        const hotelCommissionAmt =
+          selectedBooking.commissionAmount ??
+          selectedBooking.totalPrice * (hotelCommissionRate / 100)
+        const hotelNetPayout =
+          selectedBooking.sellerNetPayout ??
+          Math.max(0, selectedBooking.totalPrice - hotelCommissionAmt)
+        const canDisburseHotel =
+          selectedBooking.settlementStatus === "YET_TO_PAY" &&
+          Boolean(selectedBooking.hotel.hotelSeller?.id || selectedBooking.hotel.hotelSellerId)
 
-            <div>
-              <h3 className="text-lg font-black text-slate-900">Booking Details</h3>
-              <p className="text-slate-400 text-xs font-semibold mt-1">Full stay breakdown and occupant configurations.</p>
-            </div>
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-3 sm:p-4 animate-in fade-in duration-300">
+            <div className="bg-white dark:bg-slate-950 rounded-3xl border border-slate-100 dark:border-slate-800 max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-2xl p-5 sm:p-7 space-y-5 relative">
+              <button
+                type="button"
+                onClick={() => setSelectedBooking(null)}
+                className="absolute top-5 right-5 h-8 w-8 flex items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-700 transition-colors"
+                aria-label="Close booking details"
+              >
+                <X className="h-4 w-4" />
+              </button>
 
-            <div className="bg-slate-50 border border-slate-100 rounded-2xl p-5 space-y-4 text-sm font-semibold text-slate-600">
-              <div className="flex justify-between border-b border-slate-100 pb-2.5">
-                <span>Guest Name:</span>
-                <span className="font-bold text-slate-900 flex items-center gap-1">
-                  <User className="h-4 w-4 text-slate-400" /> {selectedBooking.guestName}
-                </span>
-              </div>
-              <div className="flex justify-between border-b border-slate-100 pb-2.5">
-                <span>Phone Number:</span>
-                <span className="font-bold text-slate-900 flex items-center gap-1">
-                  <Phone className="h-4 w-4 text-slate-400" /> {selectedBooking.guestPhone}
-                </span>
-              </div>
-              <div className="flex justify-between border-b border-slate-100 pb-2.5">
-                <span>Registered Email:</span>
-                <span className="font-bold text-slate-900 text-xs font-mono">{selectedBooking.user.email}</span>
-              </div>
-              <div className="flex justify-between border-b border-slate-100 pb-2.5">
-                <span>Hotel / Property:</span>
-                <span className="font-bold text-slate-900">{selectedBooking.hotel.name}</span>
-              </div>
-              <div className="flex justify-between border-b border-slate-100 pb-2.5">
-                <span>Suite Category:</span>
-                <span className="font-bold text-slate-900">{selectedBooking.room.name}</span>
-              </div>
-              <div className="grid grid-cols-2 gap-4 border-b border-slate-100 pb-2.5">
-                <div>
-                  <span className="text-[10px] text-slate-400 block font-bold uppercase tracking-wider">Check-in</span>
-                  <span className="font-bold text-slate-900 text-sm mt-0.5 block">{new Date(selectedBooking.checkIn).toLocaleDateString()}</span>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-400 block font-bold uppercase tracking-wider">Check-out</span>
-                  <span className="font-bold text-slate-900 text-sm mt-0.5 block">{new Date(selectedBooking.checkOut).toLocaleDateString()}</span>
-                </div>
-              </div>
-              <div className="flex justify-between border-b border-slate-100 pb-2.5">
-                <span>Occupants:</span>
-                <span className="font-bold text-slate-900 flex items-center gap-1">
-                  <Users className="h-4 w-4 text-slate-400" />
-                  {selectedBooking.adults} Adults {selectedBooking.children > 0 ? `, ${selectedBooking.children} Children` : ""}
-                </span>
-              </div>
-              {selectedBooking.couponDiscount && selectedBooking.couponDiscount > 0 ? (
-                <>
-                  <div className="flex justify-between border-b border-slate-100 pb-2.5">
-                    <span>Base Fare:</span>
-                    <span className="font-bold text-slate-900">{formatCurrency(selectedBooking.totalPrice + selectedBooking.couponDiscount)}</span>
-                  </div>
-                  <div className="flex justify-between border-b border-slate-100 pb-2.5 text-emerald-600 font-bold">
-                    <span>Coupon Discount ({selectedBooking.couponCode}):</span>
-                    <span>-{formatCurrency(selectedBooking.couponDiscount)}</span>
-                  </div>
-                </>
-              ) : null}
-              <div className="flex justify-between border-b border-slate-100 pb-2.5">
-                <span>Total Cost Paid:</span>
-                <span className="font-black text-emerald-600 text-base">{formatCurrency(selectedBooking.totalPrice)}</span>
-              </div>
-
-              {/* Settlement & Payout Details */}
-              <div className="pt-2 border-t border-dashed border-slate-200 space-y-2">
-                <div className="flex justify-between items-center text-xs">
-                  <span className="font-bold text-slate-500 uppercase tracking-wider">Settlement Status:</span>
-                  {selectedBooking.settlementStatus === "PAID_OUT" ? (
-                    <Badge className="bg-emerald-500 text-white font-bold text-[10px] uppercase tracking-wider">
-                      PAID OUT
-                    </Badge>
-                  ) : selectedBooking.settlementStatus === "YET_TO_PAY" ? (
-                    <Badge className="bg-amber-500 text-white font-bold text-[10px] uppercase tracking-wider">
-                      YET TO PAY
-                    </Badge>
-                  ) : (
-                    <Badge variant="outline" className="text-slate-500 font-bold text-[10px] uppercase tracking-wider">
-                      ESCROW HELD
-                    </Badge>
-                  )}
-                </div>
-                <div className="flex justify-between text-xs text-emerald-600 font-bold">
-                  <span>Platform Commission ({selectedBooking.commissionRate ?? 10}%):</span>
-                  <span>+{formatCurrency(selectedBooking.commissionAmount ?? (selectedBooking.totalPrice * 0.1))}</span>
-                </div>
-                <div className="flex justify-between text-xs font-black text-slate-900">
-                  <span>Hotel Net Payout:</span>
-                  <span className="text-emerald-700 text-sm">
-                    {formatCurrency(selectedBooking.sellerNetPayout ?? (selectedBooking.totalPrice * 0.9))}
+              <div className="pr-10">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-lg sm:text-xl font-black text-slate-900 dark:text-slate-100">
+                    Hotel Booking Details
+                  </h3>
+                  <Badge variant="outline" className="text-[10px] font-bold uppercase tracking-wider">
+                    Hotel
+                  </Badge>
+                  <span className={`inline-flex items-center border rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${getStatusBadgeClass(selectedBooking.status)}`}>
+                    {selectedBooking.status}
                   </span>
                 </div>
-                {selectedBooking.payoutReference && (
-                  <div className="text-[10px] font-mono text-emerald-600 font-bold">
-                    Payout Ref: {selectedBooking.payoutReference}
-                  </div>
-                )}
-                {selectedBooking.paymentMethod && (
-                  <div className="flex justify-between text-[11px] text-slate-500 font-semibold pt-1">
-                    <span>Payment Method:</span>
-                    <span className="uppercase font-bold text-slate-700">
-                      {selectedBooking.paymentMethod === "FLOAT"
-                        ? "💳 Float"
-                        : selectedBooking.paymentMethod === "ORANGE_MONEY"
-                        ? "🟠 Orange Money"
-                        : selectedBooking.paymentMethod === "AFRIMONEY"
-                        ? "📱 AfriMoney"
-                        : selectedBooking.paymentMethod} ({selectedBooking.paymentStatus || "PAID"})
+                <p className="text-slate-500 text-xs font-medium mt-1">
+                  {selectedBooking.hotel.name} • {selectedBooking.room.name}
+                </p>
+              </div>
+
+              {/* Payment & Hotel Settlement Card (Plain English + Accordions) */}
+              <AdminPaymentSettlementCard
+                sector="HOTEL"
+                recipientLabel="Hotel"
+                paymentMethod={selectedBooking.paymentMethod}
+                paymentStatus={selectedBooking.paymentStatus || "PAID"}
+                paidAt={selectedBooking.paidAt}
+                omTxnId={selectedBooking.omTxnId}
+                omOrderId={selectedBooking.omOrderId}
+                afriTxnId={selectedBooking.afriTxnId}
+                flotOrderId={selectedBooking.flotOrderId}
+                subtotalLabel="Room Fare"
+                subtotal={baseFare}
+                tax={0}
+                deliveryFee={0}
+                couponCode={selectedBooking.couponCode}
+                couponDiscount={discountAmt}
+                customerTotal={selectedBooking.totalPrice}
+                commissionBase={selectedBooking.totalPrice}
+                commissionRate={hotelCommissionRate}
+                commissionAmount={hotelCommissionAmt}
+                deliveryHandling="NONE"
+                netPayout={hotelNetPayout}
+                settlementStatus={selectedBooking.settlementStatus}
+                payoutReference={selectedBooking.payoutReference}
+                payoutDisbursedAt={selectedBooking.payoutDisbursedAt}
+                disburseAction={
+                  canDisburseHotel ? (
+                    <Button
+                      onClick={() => {
+                        const b = selectedBooking
+                        setSelectedBooking(null)
+                        setDisburseModalBooking(b)
+                      }}
+                      className="w-full bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl h-10 px-4 text-xs font-bold flex items-center justify-center gap-1.5"
+                    >
+                      <Banknote className="w-4 h-4" /> Mark Payout Disbursed
+                    </Button>
+                  ) : null
+                }
+              />
+
+              {/* Guest & Stay Details Accordion */}
+              <AdminAccordionSection
+                title="Guest &amp; Stay Details"
+                subtitle={`${selectedBooking.guestName} • ${new Date(selectedBooking.checkIn).toLocaleDateString()} → ${new Date(selectedBooking.checkOut).toLocaleDateString()}`}
+                icon={<User className="h-4 w-4" />}
+                defaultOpen={true}
+              >
+                <div className="space-y-2.5 pt-2 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300">
+                  <div className="flex justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
+                    <span>Guest Name</span>
+                    <span className="font-bold text-slate-900 dark:text-slate-100 text-right">
+                      {selectedBooking.guestName}
                     </span>
                   </div>
-                )}
-                {(selectedBooking.omTxnId || selectedBooking.omOrderId) && (
-                  <div className="flex justify-between text-[11px] font-mono text-orange-600 font-semibold">
-                    <span>Orange Money Ref:</span>
-                    <span>{selectedBooking.omTxnId || selectedBooking.omOrderId}</span>
-                  </div>
-                )}
-                {selectedBooking.afriTxnId && (
-                  <div className="flex justify-between text-[11px] font-mono text-emerald-600 font-semibold">
-                    <span>AfriMoney Txn:</span>
-                    <span>{selectedBooking.afriTxnId}</span>
-                  </div>
-                )}
-                {selectedBooking.flotOrderId && (
-                  <div className="flex justify-between text-[11px] font-mono text-blue-600 font-semibold">
-                    <span>Float Order ID:</span>
-                    <span>{selectedBooking.flotOrderId}</span>
-                  </div>
-                )}
-                {selectedBooking.hotel.hotelSeller?.bankDetails && (
-                  <div className="pt-2 text-[10px] text-slate-500 font-medium">
-                    <span className="font-bold text-slate-700 block mb-0.5">Hotel Payout Details:</span>
-                    <span>
-                      {[
-                        selectedBooking.hotel.hotelSeller.bankDetails.paymentOption && `Method: ${selectedBooking.hotel.hotelSeller.bankDetails.paymentOption}`,
-                        selectedBooking.hotel.hotelSeller.bankDetails.bankName && `Bank: ${selectedBooking.hotel.hotelSeller.bankDetails.bankName}`,
-                        selectedBooking.hotel.hotelSeller.bankDetails.accountHolderName && `Holder: ${selectedBooking.hotel.hotelSeller.bankDetails.accountHolderName}`,
-                        selectedBooking.hotel.hotelSeller.bankDetails.accountNumber && `Acc: ${selectedBooking.hotel.hotelSeller.bankDetails.accountNumber}`,
-                        selectedBooking.hotel.hotelSeller.bankDetails.mobileNumber && `Mobile: ${selectedBooking.hotel.hotelSeller.bankDetails.mobileNumber}`,
-                      ].filter(Boolean).join(" • ")}
+                  <div className="flex justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
+                    <span>Phone Number</span>
+                    <span className="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1">
+                      <Phone className="h-3.5 w-3.5 text-slate-400" /> {selectedBooking.guestPhone}
                     </span>
                   </div>
-                )}
+                  <div className="flex justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
+                    <span>Registered Email</span>
+                    <span className="font-bold text-slate-900 dark:text-slate-100 text-xs font-mono break-all text-right">
+                      {selectedBooking.user.email}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
+                    <span>Hotel / Property</span>
+                    <span className="font-bold text-slate-900 dark:text-slate-100 text-right">
+                      {selectedBooking.hotel.name}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
+                    <span>Suite Category</span>
+                    <span className="font-bold text-slate-900 dark:text-slate-100 text-right">
+                      {selectedBooking.room.name} ({selectedBooking.numberOfRooms} Room{selectedBooking.numberOfRooms > 1 ? "s" : ""})
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-4 border-b border-slate-100 dark:border-slate-800 pb-2">
+                    <div>
+                      <span className="text-[10px] text-slate-400 block font-bold uppercase tracking-wider">Check-in</span>
+                      <span className="font-bold text-slate-900 dark:text-slate-100 text-xs sm:text-sm mt-0.5 block">
+                        {new Date(selectedBooking.checkIn).toLocaleDateString()}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-400 block font-bold uppercase tracking-wider">Check-out</span>
+                      <span className="font-bold text-slate-900 dark:text-slate-100 text-xs sm:text-sm mt-0.5 block">
+                        {new Date(selectedBooking.checkOut).toLocaleDateString()}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span>Occupants</span>
+                    <span className="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1">
+                      <Users className="h-3.5 w-3.5 text-slate-400" />
+                      {selectedBooking.adults} Adults{selectedBooking.children > 0 ? `, ${selectedBooking.children} Children` : ""}
+                    </span>
+                  </div>
+                </div>
+              </AdminAccordionSection>
+
+              {/* Hotel Bank / Payout Account Accordion */}
+              {selectedBooking.hotel.hotelSeller?.bankDetails && (
+                <AdminAccordionSection
+                  title="Hotel Payout Account"
+                  subtitle={selectedBooking.hotel.hotelSeller.bankDetails.paymentOption || "Registered bank / wallet"}
+                  icon={<Building2 className="h-4 w-4" />}
+                  defaultOpen={false}
+                >
+                  <div className="pt-2 text-xs text-slate-600 dark:text-slate-300 space-y-1">
+                    {selectedBooking.hotel.hotelSeller.bankDetails.paymentOption && (
+                      <p><strong>Method:</strong> {selectedBooking.hotel.hotelSeller.bankDetails.paymentOption}</p>
+                    )}
+                    {selectedBooking.hotel.hotelSeller.bankDetails.bankName && (
+                      <p><strong>Bank:</strong> {selectedBooking.hotel.hotelSeller.bankDetails.bankName}</p>
+                    )}
+                    {selectedBooking.hotel.hotelSeller.bankDetails.accountHolderName && (
+                      <p><strong>Account Holder:</strong> {selectedBooking.hotel.hotelSeller.bankDetails.accountHolderName}</p>
+                    )}
+                    {selectedBooking.hotel.hotelSeller.bankDetails.accountNumber && (
+                      <p><strong>Account No:</strong> {selectedBooking.hotel.hotelSeller.bankDetails.accountNumber}</p>
+                    )}
+                    {selectedBooking.hotel.hotelSeller.bankDetails.mobileNumber && (
+                      <p><strong>Mobile:</strong> {selectedBooking.hotel.hotelSeller.bankDetails.mobileNumber}</p>
+                    )}
+                  </div>
+                </AdminAccordionSection>
+              )}
+
+              {/* Payment Lifecycle Logs Accordion */}
+              <AdminAccordionSection
+                title="Payment Lifecycle Logs"
+                subtitle="Gateway webhooks &amp; audit trail"
+                icon={<History className="h-4 w-4" />}
+                defaultOpen={false}
+              >
+                <div className="pt-2">
+                  <PaymentLogsTimeline
+                    paymentSection="HOTEL_BOOKING"
+                    entityId={selectedBooking.id}
+                    gatewayTxnId={selectedBooking.afriTxnId || null}
+                    gatewayFtxnId={(selectedBooking as any).afriFtxnId || null}
+                    flotOrderId={selectedBooking.flotOrderId || null}
+                    searchFallback={selectedBooking.id}
+                    title="Payment Lifecycle Logs"
+                    compact
+                  />
+                </div>
+              </AdminAccordionSection>
+
+              <div className="pt-1 flex justify-end">
+                <Button onClick={() => setSelectedBooking(null)} className="bg-slate-950 hover:bg-slate-900 text-white rounded-xl h-10 px-5">
+                  Close Details
+                </Button>
               </div>
             </div>
-
-            <PaymentLogsTimeline
-              paymentSection="HOTEL_BOOKING"
-              entityId={selectedBooking.id}
-              gatewayTxnId={selectedBooking.afriTxnId || null}
-              gatewayFtxnId={(selectedBooking as any).afriFtxnId || null}
-              flotOrderId={selectedBooking.flotOrderId || null}
-              searchFallback={selectedBooking.id}
-              title="Payment Lifecycle Logs"
-              compact
-            />
-
-            <div className="pt-2 flex flex-col sm:flex-row justify-between gap-2">
-              {selectedBooking.settlementStatus === "YET_TO_PAY" && (selectedBooking.hotel.hotelSeller?.id || selectedBooking.hotel.hotelSellerId) && (
-                <Button
-                  onClick={() => {
-                    const b = selectedBooking
-                    setSelectedBooking(null)
-                    setDisburseModalBooking(b)
-                  }}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl h-10 px-4 text-xs font-bold flex items-center justify-center gap-1.5"
-                >
-                  <Banknote className="w-4 h-4" /> Mark Payout Disbursed
-                </Button>
-              )}
-              <Button onClick={() => setSelectedBooking(null)} className="bg-slate-950 hover:bg-slate-900 text-white rounded-xl h-10 px-5 sm:ml-auto">
-                Close Details
-              </Button>
-            </div>
           </div>
-        </div>
-      )}
+        )
+      })()}
 
       {/* Disburse Modal */}
       {disburseModalBooking && (

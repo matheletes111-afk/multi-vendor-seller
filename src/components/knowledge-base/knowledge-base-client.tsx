@@ -84,6 +84,7 @@ export function KnowledgeBaseClient({
               ep.summary.toLowerCase().includes(q) ||
               ep.description.toLowerCase().includes(q) ||
               ep.panel.toLowerCase().includes(q) ||
+              ep.auth.toLowerCase().includes(q) ||
               (ep.tags || []).some((t) => t.toLowerCase().includes(q))
             )
           }).length,

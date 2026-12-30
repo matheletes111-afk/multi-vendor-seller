@@ -299,7 +299,7 @@ export const FOLDER_MAP: FolderMapItem[] = [
   },
   {
     path: "src/app/api/",
-    purpose: "415 Next.js backend API routes for Web panels, payment webhooks, cron jobs, and internal tools.",
+    purpose: "422 Next.js backend API routes for Web panels, payment webhooks, cron jobs, and internal tools.",
   },
   {
     path: "src/app/mobileapi/",

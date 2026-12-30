@@ -8,6 +8,21 @@ export const ORDER_CANCEL_BLOCKED_DELIVERED =
 export const ORDER_ITEM_LOCKED_AFTER_DELIVERED =
   "Cannot change status after this item has been delivered."
 
+/** Shown when a product seller tries to set OUT_FOR_DELIVERY or DELIVERED without self-delivery enabled. */
+export const SELLER_SELF_DELIVERY_REQUIRED_FOR_FINAL_STATUS =
+  "Self-delivery must be enabled before changing status to Out for Delivery or Delivered."
+
+/**
+ * Returns true if the target status requires seller in-house self-delivery to be active.
+ */
+export function sellerRequiresSelfDeliveryForStatus(
+  status: string,
+  isSelfDelivery: boolean
+): boolean {
+  const normalized = status.trim().toUpperCase()
+  return (normalized === "OUT_FOR_DELIVERY" || normalized === "DELIVERED") && !isSelfDelivery
+}
+
 type PrismaWithOrderItem = Pick<PrismaClient, "orderItem">
 
 export async function getOrderHasDeliveredLine(

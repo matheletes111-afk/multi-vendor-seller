@@ -82,6 +82,13 @@ export async function PATCH(
     )
   }
 
+  if (!isSelfDelivery && sellerItems.some((i) => i.itemStatus === "OUT_FOR_DELIVERY")) {
+    return NextResponse.json(
+      { error: "Cannot disable self-delivery after items are already Out for Delivery." },
+      { status: 400 }
+    )
+  }
+
   // Guard if rider has already picked up package
   if (isSelfDelivery) {
     const activeInFlightRider = await prisma.riderDeliveryAssignment.findFirst({

@@ -21,6 +21,8 @@ import {
   getOrderHasDeliveredLine,
   ORDER_CANCEL_BLOCKED_DELIVERED,
   ORDER_ITEM_LOCKED_AFTER_DELIVERED,
+  SELLER_SELF_DELIVERY_REQUIRED_FOR_FINAL_STATUS,
+  sellerRequiresSelfDeliveryForStatus,
 } from "@/lib/order-cancel-guard"
 import { applySellerCreditForOrderLineDelivered } from "@/lib/seller-order-line-settlement"
 import { sendDeliveryOtp } from "@/lib/delivery-otp"
@@ -580,6 +582,12 @@ export async function PATCH(
   }
   if (status === "CANCELLED" && ownItems.some((row) => row.itemStatus !== "PENDING")) {
     return NextResponse.json({ error: "Can only cancel items that are PENDING" }, { status: 400 })
+  }
+  if (ownItems.some((row) => sellerRequiresSelfDeliveryForStatus(status, Boolean(row.isSelfDelivery)))) {
+    return NextResponse.json(
+      { error: SELLER_SELF_DELIVERY_REQUIRED_FOR_FINAL_STATUS },
+      { status: 400 }
+    )
   }
   if (status === "DELIVERED" && !deliveryProofImage) {
     return NextResponse.json({ error: "Delivery proof image is required when marking delivered" }, { status: 400 })

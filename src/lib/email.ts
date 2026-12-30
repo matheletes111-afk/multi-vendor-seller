@@ -2192,6 +2192,136 @@ MEEEM Marketplace
   })
 }
 
+// ── ADMIN CUSTOM DIRECT / BOOST EMAIL TO CUSTOMER ────────────────────────────
+export async function sendAdminCustomCustomerEmail({
+  to,
+  customerName,
+  subject,
+  message,
+  campaignLabel,
+  ctaText,
+  ctaUrl,
+  adminName,
+}: {
+  to?: string | null
+  customerName?: string | null
+  subject: string
+  message: string
+  campaignLabel?: string | null
+  ctaText?: string | null
+  ctaUrl?: string | null
+  adminName?: string | null
+}) {
+  if (!to || !to.trim()) {
+    return { success: false, error: new Error("Customer email address is missing.") }
+  }
+
+  const displayName = customerName?.trim() || "Valued Customer"
+  const badgeText = campaignLabel?.trim() || "Customer Message"
+  const senderLabel = adminName ? `${adminName} — MEEEM Team` : "MEEEM Marketplace Team"
+
+  const escapeHtml = (s: string) =>
+    s
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+
+  const safeSubject = escapeHtml(subject.trim())
+  const safeMessageHtml = message
+    .split(/\n\s*\n/)
+    .map((para) => {
+      const escaped = escapeHtml(para).replace(/\n/g, "<br />")
+      return `<p style="margin: 0 0 14px 0; font-size: 15px; line-height: 1.65; color: #334155;">${escaped}</p>`
+    })
+    .join("")
+
+  const safeCtaUrl =
+    ctaUrl && /^https?:\/\//i.test(ctaUrl.trim()) ? ctaUrl.trim() : ""
+  const safeCtaText = ctaText?.trim() || "Visit MEEEM"
+  const ctaBlock = safeCtaUrl
+    ? `
+      <div style="margin: 20px 0 8px 0;">
+        <a href="${escapeHtml(safeCtaUrl)}" style="display: inline-block; background-color: #2563eb; color: #ffffff; font-weight: 700; font-size: 14px; text-decoration: none; padding: 12px 22px; border-radius: 10px;">
+          ${escapeHtml(safeCtaText)}
+        </a>
+      </div>
+    `
+    : ""
+
+  const html = `
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1.0">
+      <title>${safeSubject}</title>
+    </head>
+    <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; margin: 0; padding: 0; background-color: #f8fafc; color: #1e293b;">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #f8fafc; padding: 28px 12px;">
+        <tr>
+          <td align="center">
+            <table role="presentation" width="100%" style="max-width: 600px; background-color: #ffffff; border-radius: 16px; overflow: hidden; border: 1px solid #e2e8f0; box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.05);">
+              <tr>
+                <td style="background: linear-gradient(135deg, #0f172a 0%, #1d4ed8 100%); padding: 24px 28px; text-align: left;">
+                  <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                    <tr>
+                      <td>
+                        <h1 style="margin: 0; color: #ffffff; font-size: 20px; font-weight: 800;">
+                          MEEEM <span style="font-weight: 400; color: #bfdbfe; font-size: 13px;">Marketplace</span>
+                        </h1>
+                      </td>
+                      <td align="right">
+                        <span style="display: inline-block; background-color: rgba(255,255,255,0.16); color: #ffffff; font-size: 11px; font-weight: 700; text-transform: uppercase; padding: 4px 10px; border-radius: 12px;">
+                          ${escapeHtml(badgeText)}
+                        </span>
+                      </td>
+                    </tr>
+                  </table>
+                </td>
+              </tr>
+              <tr>
+                <td style="padding: 24px 28px 10px 28px; border-bottom: 1px solid #f1f5f9;">
+                  <h2 style="margin: 0; font-size: 18px; font-weight: 700; color: #0f172a; line-height: 1.4;">
+                    ${safeSubject}
+                  </h2>
+                </td>
+              </tr>
+              <tr>
+                <td style="padding: 22px 28px;">
+                  <p style="margin: 0 0 14px 0; font-size: 15px; font-weight: 600; color: #0f172a;">
+                    Hello ${escapeHtml(displayName)},
+                  </p>
+                  <div style="background-color: #f8fafc; border-left: 4px solid #2563eb; padding: 16px 18px; border-radius: 0 12px 12px 0; margin-bottom: 16px;">
+                    ${safeMessageHtml}
+                  </div>
+                  ${ctaBlock}
+                  <p style="margin: 18px 0 0 0; font-size: 13px; color: #64748b;">
+                    Sent by ${escapeHtml(senderLabel)}. Need help? Contact support@meeemsl.com.
+                  </p>
+                </td>
+              </tr>
+              <tr>
+                <td style="background-color: #f8fafc; padding: 18px 28px; border-top: 1px solid #e2e8f0; text-align: center; font-size: 12px; color: #64748b;">
+                  <p style="margin: 0 0 4px 0; font-weight: 600; color: #475569;">MEEEM Marketplace</p>
+                  <p style="margin: 0;">
+                    <a href="https://meeemsl.com" style="color: #2563eb; text-decoration: none;">meeemsl.com</a> • Freetown, Sierra Leone
+                  </p>
+                </td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+      </table>
+    </body>
+    </html>
+  `
+
+  const text = `Hello ${displayName},\n\n${subject}\n\n${message}\n${safeCtaUrl ? `\n${safeCtaText}: ${safeCtaUrl}\n` : ""}\n---\n${senderLabel}\nhttps://meeemsl.com`
+
+  return sendEmail({ to: to.trim(), subject, html, text })
+}
+
 
 
 

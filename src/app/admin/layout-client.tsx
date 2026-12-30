@@ -50,6 +50,14 @@ import {
   ReceiptText,
   Activity,
   BookOpen,
+  UserCheck,
+  ChevronDown,
+  ChevronRight,
+  RotateCcw,
+  FileSpreadsheet,
+  Megaphone,
+  History,
+  Contact,
 } from "lucide-react"
 import { DashboardFooter } from "@/components/layout/dashboard-footer"
 import { NotificationBell } from "@/components/layout/notification-bell"
@@ -148,6 +156,12 @@ export function AdminLayoutClient({
   useEffect(() => setMounted(true), [])
 
   const pathname = usePathname()
+  const [customerMenuOpen, setCustomerMenuOpen] = useState(false)
+  useEffect(() => {
+    if (pathname?.startsWith("/admin/customers")) {
+      setCustomerMenuOpen(true)
+    }
+  }, [pathname])
   const userInitials =
     user?.name?.split(" ").map((n) => n[0]).join("").toUpperCase().slice(0, 2) ||
     user?.email?.[0].toUpperCase() ||
@@ -180,6 +194,7 @@ export function AdminLayoutClient({
       {canSeeSection([
         "dashboard",
         "all-sellers",
+        "customers",
         "riders",
         "support",
         "banners",
@@ -202,10 +217,118 @@ export function AdminLayoutClient({
           <div className="space-y-0.5">
             <NavItem href="/admin" label="Dashboard" icon={<LayoutDashboard className="h-4 w-4" />} moduleKey="dashboard" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/all-sellers" label="All Sellers" icon={<Users className="h-4 w-4" />} moduleKey="all-sellers" isSuperAdmin={isSuper} permissions={permissions} />
+
+            {/* Master Customer Expandable Menu & Submenus */}
+            {(isSuper || permissions.includes("customers")) && (
+              <div className="space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => setCustomerMenuOpen((prev) => !prev)}
+                  className={cn(
+                    "w-full flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors text-left",
+                    pathname?.startsWith("/admin/customers")
+                      ? "bg-blue-50 text-blue-700 font-bold dark:bg-blue-950/40 dark:text-blue-300"
+                      : "text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                  )}
+                >
+                  <span className="h-4 min-w-4 shrink-0 inline-flex items-center justify-center">
+                    <UserCheck className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                  </span>
+                  <span className="flex-1 truncate">Customer</span>
+                  {customerMenuOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                </button>
+                {customerMenuOpen && (
+                  <div className="ml-4 pl-2 border-l border-slate-200 dark:border-slate-800 space-y-0.5">
+                    <Link
+                      href="/admin/customers"
+                      prefetch={false}
+                      className={cn(
+                        "flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors",
+                        pathname === "/admin/customers"
+                          ? "bg-blue-50 text-blue-700 font-bold dark:bg-blue-950/40 dark:text-blue-300"
+                          : "text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                      )}
+                    >
+                      <Users className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">Registered Customers</span>
+                    </Link>
+                    <Link
+                      href="/admin/customers/details"
+                      prefetch={false}
+                      className={cn(
+                        "flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors",
+                        pathname === "/admin/customers/details" || pathname?.startsWith("/admin/customers/details/")
+                          ? "bg-blue-50 text-blue-700 font-bold dark:bg-blue-950/40 dark:text-blue-300"
+                          : "text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                      )}
+                    >
+                      <Contact className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">Customer Details</span>
+                    </Link>
+                    <Link
+                      href="/admin/customers/purchase-history"
+                      prefetch={false}
+                      className={cn(
+                        "flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors",
+                        pathname === "/admin/customers/purchase-history"
+                          ? "bg-blue-50 text-blue-700 font-bold dark:bg-blue-950/40 dark:text-blue-300"
+                          : "text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                      )}
+                    >
+                      <History className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">Purchase History</span>
+                    </Link>
+                    <Link
+                      href="/admin/customers/returns"
+                      prefetch={false}
+                      className={cn(
+                        "flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors",
+                        pathname === "/admin/customers/returns"
+                          ? "bg-blue-50 text-blue-700 font-bold dark:bg-blue-950/40 dark:text-blue-300"
+                          : "text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                      )}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">Customer Returns</span>
+                    </Link>
+                    <Link
+                      href="/admin/customers/statement"
+                      prefetch={false}
+                      className={cn(
+                        "flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors",
+                        pathname === "/admin/customers/statement"
+                          ? "bg-blue-50 text-blue-700 font-bold dark:bg-blue-950/40 dark:text-blue-300"
+                          : "text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                      )}
+                    >
+                      <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">Customer Statement</span>
+                    </Link>
+                    <Link
+                      href="/admin/customers/email-boost"
+                      prefetch={false}
+                      className={cn(
+                        "flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors",
+                        pathname === "/admin/customers/email-boost"
+                          ? "bg-blue-50 text-blue-700 font-bold dark:bg-blue-950/40 dark:text-blue-300"
+                          : "text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                      )}
+                    >
+                      <Megaphone className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span className="truncate">General Email Boost</span>
+                    </Link>
+                  </div>
+                )}
+              </div>
+            )}
             <NavItem href="/admin/payouts" label="Seller Payouts" icon={<Banknote className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />} moduleKey="payouts" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/payouts/wallet-transfers" label="Afri Wallet Transfers" icon={<ArrowRightLeft className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />} moduleKey="payouts" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/payouts/orange-wallet-transfers" label="Orange Wallet Transfers" icon={<ArrowRightLeft className="h-4 w-4 text-orange-500 dark:text-orange-400" />} moduleKey="payouts" isSuperAdmin={isSuper} permissions={permissions} />
-            <NavItem href="/admin/payment-requests" label="Payment Requests" icon={<KeyRound className="h-4 w-4 text-amber-600 dark:text-amber-400" />} moduleKeys={PAYMENT_REQUEST_REVIEW_MODULES} isSuperAdmin={isSuper} permissions={permissions} />
+            <NavItem href="/admin/payment-requests" label="Bank / Wallet Change" icon={<KeyRound className="h-4 w-4 text-amber-600 dark:text-amber-400" />} moduleKeys={PAYMENT_REQUEST_REVIEW_MODULES} isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/riders" label="Riders" icon={<Bike className="h-4 w-4" />} moduleKey="riders" isSuperAdmin={isSuper} permissions={permissions} />
             <NavItem href="/admin/riders/live-track" label="Live Tracking" icon={<Radio className="h-4 w-4 text-emerald-600 animate-pulse" />} moduleKey="riders" isSuperAdmin={isSuper} permissions={permissions} />
             {isSuper && (
